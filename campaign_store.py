@@ -72,7 +72,7 @@ class CampaignStore:
         return self.connection.execute(CAMPAIGNS + " WHERE c.id = ?", (campaign_id,)).fetchone()
 
     def person(self, person_id):
-        return self.connection.execute("SELECT * FROM people WHERE id = ?", (person_id,)).fetchone()
+        return self.connection.execute("SELECT * FROM people WHERE id = ? AND deleted_at IS NULL", (person_id,)).fetchone()
 
     def create_view(self, name, account_type, platform, actor_id, occurred_at):
         cursor = self.connection.execute("""
@@ -108,12 +108,12 @@ class CampaignStore:
                    COUNT(CASE WHEN event.event_type IN ('bounced', 'unsubscribed') THEN 1 END) AS blocked
             FROM campaign_members m JOIN people p ON p.id = m.person_id JOIN accounts a ON a.id = p.account_id
             LEFT JOIN sequence_events event ON event.member_id = m.id
-            WHERE m.campaign_id = ? GROUP BY m.id, p.name, a.id, a.name
+            WHERE m.campaign_id = ? AND a.deleted_at IS NULL AND p.deleted_at IS NULL GROUP BY m.id, p.name, a.id, a.name
         """, (campaign_id,)).fetchall()
 
     def available_people(self, campaign_id):
         return self.connection.execute("""
-            SELECT p.* FROM people p WHERE p.unlocked = 1 AND p.email_verified = 1 AND NOT EXISTS (
+            SELECT p.* FROM people p WHERE p.deleted_at IS NULL AND p.unlocked = 1 AND p.email_verified = 1 AND NOT EXISTS (
                 SELECT 1 FROM campaign_members m WHERE m.person_id = p.id AND (m.campaign_id = ? OR m.status = 'active')
             ) ORDER BY p.name
         """, (campaign_id,)).fetchall()

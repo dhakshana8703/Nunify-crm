@@ -67,6 +67,10 @@
     <header class="panel-header">
       <h2 id="assignments-heading">Account owners</h2>
       <span class="count-tag" data-assignment-count role="status">{{ pagination.total }} {{ 'account' if pagination.total == 1 else 'accounts' }}</span>
+      <form method="post" action="{{ url_for('account_exports.export_accounts') }}">
+        {{ csrf() }}
+        <button type="submit">{{ 'Export team accounts' if current_user.role == 'manager' else 'Export accounts' }} (CSV)</button>
+      </form>
     </header>
     <form id="assignment-filters" class="workflow-filters" action="{{ url_for('workflow.assignment') }}" method="get" data-assignment-filters>
       <label class="company-picker">Choose a company

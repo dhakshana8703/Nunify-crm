@@ -92,7 +92,7 @@ def authenticate_request():
         if request.path.startswith("/api/"):
             abort(401)
         return redirect(url_for("workflow.login"))
-    if request.method == "POST":
+    if request.method not in {"GET", "HEAD", "OPTIONS"}:
         received = request.form.get("csrf_token", "") or request.headers.get("X-CSRF-Token", "")
         if not hmac.compare_digest(received.encode(), csrf_token().encode()):
             abort(400, "This form expired. Reload the page and try again.")
@@ -168,15 +168,17 @@ def list_params(rows, get_text, sort_keys, default_sort, *, search=None):
     return {"items": items, "pagination": pagination, "search": search, "query": search, "sort": sort}
 
 
-def account_list(rows, *, include_fit_score=False, search=None):
+def account_list(rows, *, include_fit_score=False, search=None, pool=False):
     def by_name(row):
         return row["name"].casefold()
 
     sort_keys = {
         "name": by_name,
         "next_event": lambda row: (row["next_event"] or "9999", by_name(row)),
-        "stage": lambda row: (row["stage"], by_name(row)),
     }
+    if pool:
+        return list_params(rows, lambda row: row["name"], sort_keys, "name", search=search)
+    sort_keys["stage"] = lambda row: (row["stage"], by_name(row))
     if include_fit_score:
         sort_keys["fit_score"] = lambda row: (row["fit_score"] is None, -(row["fit_score"] or 0), by_name(row))
     return list_params(
@@ -281,12 +283,12 @@ def my_accounts():
     pool = uses_unassigned_pool(g.crm_user, selected)
     include_suppressed = show_suppressed() and not pool
     if pool:
-        rows = pool_accounts(account_rows(db(), user_day().isoformat()))
+        rows = pool_accounts(account_rows(db(), user_day().isoformat()), SqlWorkStore(db()).qualification_scores())
     else:
         rows = readable_accounts(include_suppressed=include_suppressed)
     if selected in {"owned", "coverage"}:
         rows = [row for row in rows if row["relation"].casefold() == selected]
-    context = account_list(rows)
+    context = account_list(rows, pool=pool)
     visible_sources = {} if pool else account_sources(db(), (row["id"] for row in context["items"]))
     return render_template("my_accounts.html", **context, selected=selected, filter=selected,
                            show_suppressed=include_suppressed, sources_by_account=visible_sources)

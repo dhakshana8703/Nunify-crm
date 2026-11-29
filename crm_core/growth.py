@@ -390,7 +390,7 @@ def enrich_next(store: GrowthStore, provider: EnrichmentProvider, *, clock, job_
         job_id, account_id, person_id = job["id"], job["account_id"], job["person_id"]
         account = store.account(account_id, observed.date().isoformat())
         actor = {"id": job["actor_id"], "role": job["role"]}
-        lost_access = not job["active"] or job["role"] == "ae" or (
+        lost_access = account is None or not job["active"] or job["role"] == "ae" or (
             job["role"] == "sdr" and store.account_relation(account, actor, observed) not in {"Owned", "Coverage"}
         )
         if lost_access:

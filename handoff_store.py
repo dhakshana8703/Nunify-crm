@@ -102,7 +102,7 @@ class SqlHandoffStore:
 
     def contact(self, account_id, person_id):
         return self.connection.execute("""
-            SELECT id, name, title, email, persona FROM people WHERE id = ? AND account_id = ?
+            SELECT id, name, title, email, persona FROM people WHERE id = ? AND account_id = ? AND deleted_at IS NULL
         """, (person_id, account_id)).fetchone()
 
     def conversation(self, account_id, person_id):
@@ -192,11 +192,12 @@ class SqlHandoffStore:
 
     def account_contacts(self, account_id):
         return self.connection.execute("""
-            SELECT id, name, persona FROM people WHERE account_id = ? AND do_not_contact = 0 ORDER BY name, id
+            SELECT id, name, persona FROM people
+            WHERE account_id = ? AND do_not_contact = 0 AND deleted_at IS NULL ORDER BY name, id
         """, (account_id,)).fetchall()
 
     def list_handoffs(self, role, user_id, observed, filters, page):
-        clauses = []
+        clauses = ["a.deleted_at IS NULL", "p.deleted_at IS NULL"]
         params = []
         if role == "ae":
             clauses.append("h.ae_id = ? AND h.status = 'delivered'")
@@ -236,8 +237,9 @@ class SqlHandoffStore:
         return self.connection.execute("""
             SELECT h.*, a.name AS account_name, ae.name AS ae_name, actor.name AS requester_name
             FROM handoffs h JOIN accounts a ON a.id = h.account_id
+            JOIN people p ON p.id = h.person_id
             JOIN users ae ON ae.id = h.ae_id JOIN users actor ON actor.id = h.requested_by
-            WHERE h.id = ?
+            WHERE h.id = ? AND a.deleted_at IS NULL AND p.deleted_at IS NULL
         """, (handoff_id,)).fetchone()
 
 

@@ -37,6 +37,14 @@
             <div><button class="button button-small" type="submit">Save type</button></div>
           </form>
         </details>
+        <details class="event-details">
+          <summary>Delete company</summary>
+          <form class="workflow-form" method="post" action="{{ url_for('record_deletion.account', account_id=account.id) }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <p>Remove this company and its contacts from active work. Their linked history is retained.</p>
+            <div><button class="button button-small" type="submit">Delete company</button></div>
+          </form>
+        </details>
       {% endif %}
     </header>
 

@@ -12,7 +12,7 @@
     </div>
     <form class="workflow-filters" action="{{ url_for('workflow.my_accounts') }}" method="get">
       <label class="grow">Search accounts
-        <input type="search" name="search" value="{{ request.args.get('search', '') }}" placeholder="Name or domain">
+        <input type="search" name="search" value="{{ request.args.get('search', '') }}" placeholder="{{ 'Company name' if selected == 'pool' else 'Name or domain' }}">
       </label>
       <label>Access
         <select name="filter">
@@ -26,7 +26,8 @@
       </label>
       <label>Sort by
         <select name="sort">
-          {% for value, text in (('name', 'Name'), ('next_event', 'Next event'), ('stage', 'Stage')) %}
+          {% set sorts = [('name', 'Name'), ('next_event', 'Next event')] %}
+          {% for value, text in sorts + ([] if selected == 'pool' else [('stage', 'Stage')]) %}
             <option value="{{ value }}"{% if request.args.get('sort', 'name') == value %} selected{% endif %}>{{ text }}</option>
           {% endfor %}
         </select>
@@ -49,7 +50,7 @@
           <dl class="assignment-details">
             {% if in_pool %}
               {% if item.platform is defined %}<div><dt>Platform</dt><dd>{{ item.platform }}</dd></div>{% endif %}
-              {% if item.score is defined %}<div><dt>Fit score</dt><dd>{{ item.score }}</dd></div>{% endif %}
+              <div><dt>Fit score</dt><dd>{{ item.score if item.score is not none else 'Unscored' }}</dd></div>
             {% else %}
               <div><dt>Stage</dt><dd>{{ label(item.stage) }}</dd></div>
               <div><dt>Account owner</dt><dd>{{ item.owner_name or 'Unassigned' }}{% if item.relation == 'Coverage' %} <span class="workflow-badge">Coverage</span>{% endif %}</dd></div>

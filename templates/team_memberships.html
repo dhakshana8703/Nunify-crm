@@ -1,0 +1,26 @@
+{% extends 'base.html' %}
+{% from 'workflow_ui.html' import csrf with context %}
+
+{% block title %}Manager teams | Nunify CRM{% endblock %}
+
+{% block content %}
+  <header class="page-header"><h1>Manager teams</h1></header>
+  <p>Managers can export accounts owned by SDRs on their team and view those SDRs' Apollo credits.</p>
+  {% for team in teams %}
+    <section class="source-panel workflow-section">
+      <header class="panel-header"><h2>{{ team.manager.name }}</h2></header>
+      <form class="workflow-filters" method="post" action="{{ url_for('account_exports.save_team_memberships', manager_id=team.manager.id) }}">
+        {{ csrf() }}
+        <input type="hidden" name="revision" value="{{ team.revision }}">
+        {% for sdr in sdrs %}
+          <label><input type="checkbox" name="sdr_id" value="{{ sdr.id }}"{% if sdr.id in team.members %} checked{% endif %}> {{ sdr.name }}</label>
+        {% else %}
+          <p>No active SDRs are available.</p>
+        {% endfor %}
+        <button type="submit">Save team</button>
+      </form>
+    </section>
+  {% else %}
+    <p>No active managers are available.</p>
+  {% endfor %}
+{% endblock %}

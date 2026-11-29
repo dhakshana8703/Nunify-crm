@@ -15,7 +15,7 @@ class SqlActivityStore:
 
     def person_for(self, account_id, person_id):
         return self.connection.execute(
-            "SELECT id, name, email, do_not_contact FROM people WHERE id = ? AND account_id = ?",
+            "SELECT id, name, email, do_not_contact FROM people WHERE id = ? AND account_id = ? AND deleted_at IS NULL",
             (person_id, account_id),
         ).fetchone()
 

@@ -16,7 +16,9 @@ class CreditReportingStore(Protocol):
 
     def user_total(self, user_id, day=None): ...
 
-    def team_totals(self): ...
+    def team_totals(self, manager_id=None): ...
+
+    def is_team_member(self, manager_id, sdr_id): ...
 
 
 def credit_overview(store: CreditReportingStore, viewer):
@@ -24,11 +26,12 @@ def credit_overview(store: CreditReportingStore, viewer):
         return None
     if viewer["role"] == "sdr":
         return {"scope": "own", "total": store.user_total(viewer["id"])}
-    totals = store.team_totals()
+    manager = viewer["role"] == "manager"
+    totals = store.team_totals(viewer["id"] if manager else None)
     return {
         "scope": "team", "total": sum((row["credits"] for row in totals), Decimal(0)),
         "users": [row for row in totals if row["user_id"] is not None],
-        "unattributed": next((row["credits"] for row in totals if row["user_id"] is None), Decimal(0)),
+        "unattributed": None if manager else next((row["credits"] for row in totals if row["user_id"] is None), Decimal(0)),
     }
 
 
@@ -45,11 +48,11 @@ def daily_credits(store: CreditReportingStore, viewer, requested_id, requested_d
         raise ValueError("Enter a valid user ID.")
     if user_id != viewer["id"] and viewer["role"] == "sdr":
         raise PermissionError("You can only view your own credits.")
+    if user_id != viewer["id"] and viewer["role"] == "manager" and not store.is_team_member(viewer["id"], user_id):
+        raise PermissionError("You can only view credits for SDRs on your team.")
     target = store.active_user(user_id)
     if target is None:
         raise LookupError("Active user was not found.")
-    if user_id != viewer["id"] and viewer["role"] == "manager" and target["role"] != "sdr":
-        raise PermissionError("Managers can view their own and SDR credits.")
     if requested_date is None:
         day = local_day(target, observed).isoformat()
     else:

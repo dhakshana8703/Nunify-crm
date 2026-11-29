@@ -21,9 +21,12 @@ class SqlAssignmentStore:
     def rep_workloads(self, observed_at):
         return self.connection.execute("""
             SELECT u.id, u.name,
-                   (SELECT COUNT(*) FROM account_work w WHERE w.owner_id = u.id
+                   (SELECT COUNT(*) FROM account_work w JOIN accounts a ON a.id = w.account_id
+                    WHERE w.owner_id = u.id AND a.deleted_at IS NULL
                     AND NOT EXISTS (SELECT 1 FROM account_merges WHERE from_id = w.account_id)) AS account_count,
-                   (SELECT COUNT(*) FROM tasks WHERE owner_id = u.id AND status != 'done') AS open_tasks,
+                   (SELECT COUNT(*) FROM tasks t JOIN accounts a ON a.id = t.account_id
+                    LEFT JOIN people p ON p.id = t.person_id WHERE t.owner_id = u.id AND t.status != 'done'
+                    AND a.deleted_at IS NULL AND p.deleted_at IS NULL) AS open_tasks,
                    (SELECT COUNT(*) FROM activities WHERE actor_id = u.id AND direction = 'outbound'
                      AND occurred_at BETWEEN ? AND ?) AS touches
             FROM users u WHERE u.role = 'sdr' AND u.active = 1 ORDER BY u.name COLLATE NOCASE, u.id

@@ -162,7 +162,8 @@ def index():
         apollo=apollo_web_status(),
         last_worker_pass=last_pass(connection),
         coverage=store.coverage(local_day(viewer, observed).isoformat()), config=store.rules(),
-        funnel=store.source_funnel(), qualification_jobs=store.qualification_jobs(),
+        funnel=store.source_funnel(viewer["id"] if viewer["role"] == "manager" else None),
+        qualification_jobs=store.qualification_jobs(),
         qualification_scopes=QUALIFICATION_SCOPES, qualification_active=bool(store.active_qualification_job()),
     )
 

@@ -8,7 +8,9 @@
       {% else %}
         <li>No attributed Apollo credits.</li>
       {% endfor %}
-      <li>Unattributed history and adjustments - {{ credit_overview.unattributed|credit_amount }} credits</li>
+      {% if credit_overview.unattributed is not none %}
+        <li>Unattributed history and adjustments - {{ credit_overview.unattributed|credit_amount }} credits</li>
+      {% endif %}
     </ul>
   </div>
 </section>

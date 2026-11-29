@@ -39,7 +39,7 @@ def get_all_cvent_events(
     scoped_ids=None,
 ):
     """Fetch a page of legacy Cvent event records from the local CRM projection."""
-    conditions = []
+    conditions = ["EXISTS (SELECT 1 FROM accounts a WHERE a.id = cvent_read.company_id AND a.deleted_at IS NULL)"]
     params = {"limit": limit, "offset": offset}
     if search:
         conditions.append("""(

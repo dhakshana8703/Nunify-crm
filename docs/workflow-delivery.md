@@ -287,27 +287,29 @@ The local acceptance checks and the 50-test PostgreSQL fixture rehearsal on the 
 
 - [x] `users.role` supports: admin, manager, sdr, ae
 
-  **Verified locally.** SQLite enforces all four roles and role-specific sign-ins were exercised (workflow_store.py, tests/test_workflow.py, tests/test_sales_extensions.py). (Original line 19.)
+  **Verified locally.** The schema enforces all four roles and role-specific sign-ins were exercised. (Original line 19.)
 
-- [ ] Middleware checks role and ownership on every route; UI hiding alone is not acceptable
+- [x] Middleware checks role and ownership on every route; UI hiding alone is not acceptable
 
-  **Partial.** Central login and CSRF checks plus account and coverage scope protect tested routes. The complete route-by-route permission matrix has not been exercised (workflow_web.py, tests/test_workflow.py). (Original line 20.)
+  **Verified locally.** The test inventory covers every registered route and checks browser authentication and CSRF, machine authentication, role gates, and stored record scope. (Original line 20.)
 
-- [ ] Permission matrix from architecture doc section 5.2 implemented; key rules:
+- [x] Permission matrix from architecture doc section 5.2 implemented; key rules:
   - SDR reads / writes only accounts where `owner_id = self` and their people
   - SDR can view the unassigned pool read-only (name, type, platform, next event, score - no contact details)
   - SDR cannot export, delete, edit config, run sources or reassign
   - Manager has admin rights except sources, config, suppression and user management
 
-  **Partial.** Core SDR, staff and AE scope is enforced. The read-only SDR pool still lacks platform and fit score fields, and the full matrix is incomplete (workflow_web.py, templates/my_accounts.html). (Original line 21.)
+  **Verified locally for CRM workflows.** The read-only SDR pool displays platform, next event and the saved score. Admin can soft-delete companies and contacts with audit history. Manager account CSVs and Apollo credit visibility are scoped to explicitly configured teams. (Original line 21.)
 
-- [ ] Automated tests: an SDR token calling another SDR's account, export, delete and config endpoints gets 403
+- [x] Automated tests: an SDR token calling another SDR's account, export, delete and config endpoints gets 403
 
-  **Partial.** The account and events API return 403 for a peer. Staff export and config are separate protected endpoints, and the specified delete route and complete four-way test are absent (tests/test_workflow.py, growth_ops.py). (Original line 26.)
+  **Verified locally.** Signed-in SDR requests with valid CSRF receive 403 for peer account access, CSV export, account deletion and configuration editing. The checks verify that denied mutations leave data and audit history intact. (Original line 26.)
 
-- [ ] Admin can change a user's role from the Team screen
+- [x] Admin can change a user's role from the Team screen
 
-  **Open.** No Team screen role editor. Active local users and roles are seeded or managed outside the app. (Original line 27.)
+  **Verified locally.** The Admin Team screen saves an audited role change that applies on the next request and survives restart. (Original line 27.)
+
+  The five checks passed locally, and the migration rehearsal passed on the designated `r2-01` Neon branch. Two schema initializations preserved existing CRM records, and all 13 PostgreSQL checks passed. See `docs/r2-01-permissions.md` for the evidence and product decisions.
 
 ##### R2-02 Person outreach status [migration]
 

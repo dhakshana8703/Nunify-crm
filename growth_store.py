@@ -5,6 +5,7 @@ from decimal import Decimal
 
 from account_facts_store import refresh_account_facts
 from credit_ledger_store import initialize_credit_ledger
+from account_export_store import ACTIVE_SDR_TEAM
 from credit_reporting_store import credit_sum_function
 from crm_core.credit_ledger import parse_credits
 from crm_core.growth import APOLLO_EMPTY_SEARCH, DEFAULT_RULES, local_day
@@ -151,7 +152,7 @@ class SqlGrowthStore:
             SELECT r.account_id, q.score, q.override, w.owner_id, COALESCE(w.stage, 'discovered') AS stage,
                    COUNT(CASE WHEN r.source = 'cvent' THEN 1 END) AS has_cvent,
                    COUNT(CASE WHEN r.source = 'directory' THEN 1 END) AS has_directory
-            FROM source_records r
+            FROM source_records r JOIN accounts a ON a.id = r.account_id AND a.deleted_at IS NULL
             LEFT JOIN qualifications q ON q.account_id = r.account_id
             LEFT JOIN account_work w ON w.account_id = r.account_id
             WHERE r.account_id IS NOT NULL
@@ -202,7 +203,7 @@ class SqlGrowthStore:
         return suppression_reason(self.connection, account_id, person_id, candidate_email=candidate_email)
 
     def person(self, account_id, person_id):
-        return self.connection.execute("SELECT * FROM people WHERE id = ? AND account_id = ?",
+        return self.connection.execute("SELECT * FROM people WHERE id = ? AND account_id = ? AND deleted_at IS NULL",
                                        (person_id, account_id)).fetchone()
 
     def has_credit_job(self, account_id, action, person_id):
@@ -397,14 +398,16 @@ class SqlGrowthStore:
         result = []
         for user in self.connection.execute("""
             SELECT u.id, u.name, u.timezone, u.daily_credit_quota,
-                   (SELECT COUNT(*) FROM account_work w WHERE w.owner_id = u.id
+                   (SELECT COUNT(*) FROM account_work w JOIN accounts a ON a.id = w.account_id
+                    WHERE w.owner_id = u.id AND a.deleted_at IS NULL
                     AND NOT EXISTS (SELECT 1 FROM account_merges WHERE from_id = w.account_id)) AS accounts
             FROM users u WHERE u.role = 'sdr' AND u.active = 1 ORDER BY u.name
         """):
             day = local_day(user, observed).isoformat()
             counts = self.connection.execute("""
                 SELECT COUNT(*) AS open_count, COUNT(CASE WHEN due_on < ? THEN 1 END) AS overdue
-                FROM tasks WHERE owner_id = ? AND status != 'done'
+                FROM tasks t JOIN accounts a ON a.id = t.account_id LEFT JOIN people p ON p.id = t.person_id
+                WHERE t.owner_id = ? AND t.status != 'done' AND a.deleted_at IS NULL AND p.deleted_at IS NULL
             """, (day, user["id"])).fetchone()
             result.append(dict(user, **dict(counts)))
         return result
@@ -418,12 +421,16 @@ class SqlGrowthStore:
     def coverage(self, day):
         return self.connection.execute("""
             SELECT (SELECT COUNT(*) FROM accounts a
-                    WHERE NOT EXISTS (SELECT 1 FROM account_merges WHERE from_id = a.id)) AS accounts,
-                   (SELECT COUNT(*) FROM account_work w WHERE w.owner_id IS NOT NULL
+                    WHERE a.deleted_at IS NULL
+                    AND NOT EXISTS (SELECT 1 FROM account_merges WHERE from_id = a.id)) AS accounts,
+                   (SELECT COUNT(*) FROM account_work w JOIN accounts a ON a.id = w.account_id
+                    WHERE w.owner_id IS NOT NULL AND a.deleted_at IS NULL
                     AND NOT EXISTS (SELECT 1 FROM account_merges WHERE from_id = w.account_id)) AS assigned,
-                   (SELECT COUNT(DISTINCT account_id) FROM people
-                    WHERE origin NOT IN ('demo', 'apollo_offline')) AS accounts_with_contacts,
-                   (SELECT COUNT(DISTINCT company_id) FROM cvent_read WHERE start_date_iso >= ?) AS upcoming
+                   (SELECT COUNT(DISTINCT p.account_id) FROM people p JOIN accounts a ON a.id = p.account_id
+                    WHERE a.deleted_at IS NULL AND p.deleted_at IS NULL
+                    AND p.origin NOT IN ('demo', 'apollo_offline')) AS accounts_with_contacts,
+                   (SELECT COUNT(DISTINCT e.company_id) FROM cvent_read e JOIN accounts a ON a.id = e.company_id
+                    WHERE a.deleted_at IS NULL AND e.start_date_iso >= ?) AS upcoming
         """, (day,)).fetchone()
 
     def qualification_jobs(self):
@@ -432,8 +439,10 @@ class SqlGrowthStore:
             JOIN users u ON u.id = j.requested_by ORDER BY j.id DESC LIMIT 10
         """).fetchall()
 
-    def source_funnel(self):
+    def source_funnel(self, manager_id=None):
         credit_sum = credit_sum_function(self.connection)
+        team_scope = f" AND l.user_id IN ({ACTIVE_SDR_TEAM})" if manager_id is not None else ""
+        params = (manager_id,) if manager_id is not None else ()
         rows = self.connection.execute(f"""
             WITH evidence AS (
                 SELECT source AS source_name, account_id FROM source_records WHERE account_id IS NOT NULL
@@ -441,7 +450,7 @@ class SqlGrowthStore:
                 SELECT source_slug AS source_name, account_id FROM imported_source_evidence
             ), spend AS (
                 SELECT e.source_name, {credit_sum}(l.credits) AS credits FROM evidence e
-                JOIN credit_ledger l ON l.account_id = e.account_id AND l.source <> 'offline'
+                JOIN credit_ledger l ON l.account_id = e.account_id AND l.source <> 'offline' {team_scope}
                 GROUP BY e.source_name
             )
             SELECT e.source_name, COUNT(*) AS discovered,
@@ -460,7 +469,7 @@ class SqlGrowthStore:
                    COALESCE(s.credits, '0') AS credits
             FROM evidence e LEFT JOIN spend s ON s.source_name = e.source_name
             GROUP BY e.source_name, s.credits ORDER BY e.source_name
-        """).fetchall()
+        """, params).fetchall()
         return [dict(row, credits=Decimal(str(row["credits"]))) for row in rows]
 
 

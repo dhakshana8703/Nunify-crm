@@ -154,8 +154,12 @@ def apply_round_robin(store: AssignmentStore, groups, snapshot, expected, actor_
             assign_account(store, account, actor_id, group["id"], changed_at, method="round_robin")
 
 
-def pool_accounts(accounts):
-    return [dict(row, relation="Unassigned") for row in accounts if not row["owner_id"] and not row["suppressed"]]
+def pool_accounts(accounts, scores):
+    return [
+        dict(id=row["id"], name=row["name"], relation="Unassigned", organization_type=row["organization_type"],
+             platform=row["platform"], next_event=row["next_event"], score=scores.get(row["id"]))
+        for row in accounts if not row["owner_id"] and not row["suppressed"]
+    ]
 
 
 def assignment_rows(accounts, sources_by_account, scores_by_account, selected, source, owner, stage, organization_type):

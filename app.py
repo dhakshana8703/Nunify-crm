@@ -9,16 +9,21 @@ from contextlib import closing
 from flask import Flask, abort, g, jsonify, redirect, render_template, request, url_for
 from werkzeug.exceptions import HTTPException
 
+import account_export_ops
+import account_export_store
 import account_merges_web
 import account_names
 import account_profile
 import campaigns
 import credit_reporting_web
 import growth_ops
+import record_deletion_web
 import sales_extensions
 import scraper_ingest
 import source_ops
 import source_review
+import team_store
+import team_web
 import workflow_store
 import workflow_web
 from account_facts_store import initialize_account_facts
@@ -50,6 +55,8 @@ def create_app(database_path=None, *, demo=False):
     with closing(connect(database_path)) as connection:
         account_names.initialize(connection)
         workflow_store.initialize(connection)
+        team_store.initialize(connection)
+        account_export_store.initialize(connection)
         initialize_cvent_evidence(connection)
         sales_extensions.initialize(connection)
         source_ops.initialize(connection)
@@ -60,6 +67,9 @@ def create_app(database_path=None, *, demo=False):
         if demo:
             workflow_store.seed_demo_users(connection)
     app.register_blueprint(workflow_web.bp)
+    app.register_blueprint(record_deletion_web.bp)
+    app.register_blueprint(team_web.bp)
+    app.register_blueprint(account_export_ops.bp)
     app.register_blueprint(account_merges_web.bp)
     app.register_blueprint(account_names.bp)
     app.register_blueprint(account_profile.bp)

@@ -89,7 +89,7 @@ class ReviewStore:
 
     def account(self, account_id):
         return self.connection.execute("""
-            SELECT a.id, a.name, a.domain FROM accounts a WHERE a.id = ?
+            SELECT a.id, a.name, a.domain FROM accounts a WHERE a.id = ? AND a.deleted_at IS NULL
             AND NOT EXISTS (SELECT 1 FROM account_merges m WHERE m.from_id = a.id)
         """, (account_id,)).fetchone()
 
@@ -172,12 +172,12 @@ class ReviewStore:
         if search:
             return self.connection.execute("""
                 SELECT a.id, a.name, a.domain FROM accounts a WHERE INSTR(LOWER(a.name || ' ' || a.domain), LOWER(?)) > 0
-                AND NOT EXISTS (SELECT 1 FROM account_merges m WHERE m.from_id = a.id)
+                AND a.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM account_merges m WHERE m.from_id = a.id)
                 ORDER BY name COLLATE NOCASE LIMIT 30
             """, (search,)).fetchall()
         return self.connection.execute("""
             SELECT a.id, a.name, a.domain FROM accounts a
             WHERE (LOWER(a.domain) IN (?, ?) OR LOWER(a.name) = LOWER(?))
-            AND NOT EXISTS (SELECT 1 FROM account_merges m WHERE m.from_id = a.id)
+            AND a.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM account_merges m WHERE m.from_id = a.id)
             ORDER BY name COLLATE NOCASE LIMIT 30
         """, (host, "www." + host, organizer)).fetchall()

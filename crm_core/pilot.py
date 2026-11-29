@@ -25,15 +25,16 @@ class PilotStore(Protocol):
 def provision_pilot_users(store: PilotStore, sign_ins, verify_password, hash_password):
     for sign_in in sign_ins:
         matches = store.find(sign_in.email, sign_in.legacy_email)
-        if len(matches) > 1 or (matches and matches[0]["role"] != sign_in.role):
+        user = dict(matches[0]) if matches else None
+        # Team edits advance the revision. Role defaults still guard adoption of legacy sign-ins.
+        if len(matches) > 1 or (user and user["role"] != sign_in.role and not user.get("role_revision")):
             raise ValueError(f"Resolve the conflicting pilot sign-in for {sign_in.email}.")
-        if not matches:
+        if user is None:
             if not sign_in.password:
                 raise ValueError(f"Set {sign_in.password_variable} to provision {sign_in.email}.")
             store.add(sign_in, hash_password(sign_in.password), "Asia/Kolkata", 0)
             continue
 
-        user = matches[0]
         password_hash = user["password_hash"]
         if sign_in.password and not verify_password(password_hash, sign_in.password):
             password_hash = hash_password(sign_in.password)

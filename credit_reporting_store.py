@@ -2,6 +2,7 @@
 
 from decimal import Decimal
 
+from account_export_store import ACTIVE_SDR_TEAM
 from account_store import active_session_user
 
 
@@ -43,11 +44,17 @@ class SqlCreditReportingStore:
             values += (day,)
         return Decimal(str(self.connection.execute(query, values).fetchone()[0]))
 
-    def team_totals(self):
+    def is_team_member(self, manager_id, sdr_id):
+        return bool(self.connection.execute(f"SELECT 1 WHERE ? IN ({ACTIVE_SDR_TEAM})",
+                                            (sdr_id, manager_id)).fetchone())
+
+    def team_totals(self, manager_id=None):
         credit_sum = credit_sum_function(self.connection)
+        team_scope = f" AND l.user_id IN ({ACTIVE_SDR_TEAM})" if manager_id is not None else ""
+        params = (manager_id,) if manager_id is not None else ()
         return [dict(row, credits=Decimal(str(row["credits"]))) for row in self.connection.execute(f"""
             SELECT l.user_id, u.name, u.active, {credit_sum}(l.credits) AS credits
             FROM credit_ledger l LEFT JOIN users u ON u.id = l.user_id
-            WHERE l.source <> 'offline'
+            WHERE l.source <> 'offline' {team_scope}
             GROUP BY l.user_id, u.name, u.active ORDER BY u.name, l.user_id
-        """)]
+        """, params)]

@@ -95,7 +95,7 @@ def _refresh(connection, day, account_ids):
         params = (json.dumps(ids),)
     accounts = connection.execute(f"""
         SELECT a.id, {", ".join(f"a.{name}" for name in FACT_COLUMNS)}
-        FROM accounts a WHERE NOT EXISTS (SELECT 1 FROM account_merges WHERE from_id = a.id)
+        FROM accounts a WHERE a.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM account_merges WHERE from_id = a.id)
         {selected} ORDER BY a.id
     """, params).fetchall()
     if not accounts:

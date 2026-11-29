@@ -79,7 +79,9 @@ CREATE TABLE IF NOT EXISTS people (
     email_verified INTEGER NOT NULL DEFAULT 0 CHECK (email_verified IN (0, 1)),
     phone TEXT NOT NULL DEFAULT '',
     linkedin_url TEXT NOT NULL DEFAULT '' COLLATE NOCASE,
-    details_revision INTEGER NOT NULL DEFAULT 0 CHECK (details_revision >= 0)
+    details_revision INTEGER NOT NULL DEFAULT 0 CHECK (details_revision >= 0),
+    deleted_at TEXT,
+    deleted_by INTEGER REFERENCES users(id)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS people_account_email ON people(account_id, email) WHERE email != '';
 CREATE TABLE IF NOT EXISTS activities (
@@ -139,7 +141,7 @@ ACCOUNT_QUERY = """
     FROM accounts a
     LEFT JOIN account_work w ON w.account_id = a.id
     LEFT JOIN users u ON u.id = w.owner_id
-    WHERE NOT EXISTS (SELECT 1 FROM account_merges WHERE from_id = a.id)
+    WHERE a.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM account_merges WHERE from_id = a.id)
 """
 
 DEMO_PASSWORD = "nunify-demo"
@@ -256,6 +258,11 @@ def initialize(connection):
                 "phone": "TEXT NOT NULL DEFAULT ''",
                 "linkedin_url": "TEXT NOT NULL DEFAULT '' COLLATE NOCASE",
                 "details_revision": "INTEGER NOT NULL DEFAULT 0 CHECK (details_revision >= 0)",
+                "deleted_at": "TEXT",
+                "deleted_by": "INTEGER REFERENCES users(id)",
+            },
+            "accounts": {
+                "deleted_by": "INTEGER REFERENCES users(id)",
             },
             "tasks": {
                 "created_by": "INTEGER REFERENCES users(id)",
@@ -359,12 +366,16 @@ def save_suppression_rule(connection, kind, value, reason, actor_id, observed_at
 
 
 def suppression_reason(connection, account_id, person_id=None, *, candidate_email=None):
-    account = connection.execute("SELECT domain FROM accounts WHERE id = ?", (account_id,)).fetchone()
+    account = connection.execute("SELECT domain, deleted_at FROM accounts WHERE id = ?", (account_id,)).fetchone()
     if account is None:
         return None
+    if account["deleted_at"]:
+        return "Company deleted"
     person = connection.execute(
-        "SELECT email, do_not_contact FROM people WHERE id = ? AND account_id = ?", (person_id, account_id),
+        "SELECT email, do_not_contact, deleted_at FROM people WHERE id = ? AND account_id = ?", (person_id, account_id),
     ).fetchone() if person_id is not None else None
+    if person and person["deleted_at"]:
+        return "Contact deleted"
     if person and person["do_not_contact"]:
         return "Contact marked do not contact"
     emails = (person["email"] if person else "", candidate_email)

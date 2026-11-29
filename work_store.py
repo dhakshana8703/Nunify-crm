@@ -19,7 +19,7 @@ class SqlWorkStore:
 
     def person_for(self, account_id, person_id):
         return self.connection.execute(
-            "SELECT * FROM people WHERE account_id = ? AND id = ?", (account_id, person_id),
+            "SELECT * FROM people WHERE account_id = ? AND id = ? AND deleted_at IS NULL", (account_id, person_id),
         ).fetchone()
 
     def restriction_for(self, account_id, person_id=None, *, candidate_email=None):
@@ -35,7 +35,10 @@ class SqlWorkStore:
         }, occurred_at)
 
     def task(self, task_id):
-        return self.connection.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+        return self.connection.execute("""
+            SELECT t.* FROM tasks t LEFT JOIN people p ON p.id = t.person_id
+            WHERE t.id = ? AND p.deleted_at IS NULL
+        """, (task_id,)).fetchone()
 
     def complete_task(self, task_id):
         self.connection.execute("UPDATE tasks SET status = 'done' WHERE id = ?", (task_id,))
@@ -45,7 +48,10 @@ class SqlWorkStore:
                                 (due_on, task_id))
 
     def activity(self, activity_id):
-        return self.connection.execute("SELECT * FROM activities WHERE id = ?", (activity_id,)).fetchone()
+        return self.connection.execute("""
+            SELECT a.* FROM activities a LEFT JOIN people p ON p.id = a.person_id
+            WHERE a.id = ? AND p.deleted_at IS NULL
+        """, (activity_id,)).fetchone()
 
     def acknowledge_reply(self, activity_id, actor_id, occurred_at):
         self.connection.execute("""
@@ -134,14 +140,16 @@ class SqlWorkStore:
                                        (account_id, assigned_at)).fetchone() is not None
 
     def people_on_account(self, account_id):
-        return self.connection.execute("SELECT * FROM people WHERE account_id = ? ORDER BY name COLLATE NOCASE",
+        return self.connection.execute("""
+            SELECT * FROM people WHERE account_id = ? AND deleted_at IS NULL ORDER BY name COLLATE NOCASE
+        """,
                                        (account_id,)).fetchall()
 
     def people_on_accounts(self, account_ids):
         return self.connection.execute("""
             SELECT id, account_id, name, title, email, persona, status, origin, email_verified,
                    unlocked, linkedin_url FROM people
-            WHERE account_id IN (SELECT value FROM json_each(?))
+            WHERE deleted_at IS NULL AND account_id IN (SELECT value FROM json_each(?))
         """, (json.dumps(list(account_ids)),)).fetchall()
 
     def account_timeline(self, account_id):
@@ -163,7 +171,7 @@ class SqlWorkStore:
             SELECT t.*, u.name AS owner_name, p.name AS contact_name
             FROM tasks t JOIN users u ON u.id = t.owner_id
             LEFT JOIN people p ON p.id = t.person_id
-            WHERE t.account_id = ? ORDER BY t.due_on, t.id
+            WHERE t.account_id = ? AND (p.deleted_at IS NULL OR t.status = 'done') ORDER BY t.due_on, t.id
         """, (account_id,)).fetchall()
 
     def contact_tasks(self, account_id, person_id):

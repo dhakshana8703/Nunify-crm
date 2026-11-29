@@ -1,0 +1,39 @@
+{% extends 'base.html' %}
+{% from 'workflow_ui.html' import csrf with context %}
+{% block title %}Team - Nunify CRM{% endblock %}
+
+{% block content %}
+<header class="page-header">
+  <h1>Team</h1>
+  {% if 'account_exports.team_memberships' in view_endpoints %}
+    <a class="button" href="{{ url_for('account_exports.team_memberships') }}">Manage team memberships</a>
+  {% endif %}
+</header>
+
+<section class="source-panel" aria-labelledby="team-users">
+  <header class="panel-header"><h2 id="team-users">User roles</h2></header>
+  <ul class="workflow-list workflow-panel-body">
+    {% for user in users %}
+      <li class="workflow-row">
+        <div>
+          <strong>{{ user.name }}</strong>
+          <p>{{ user.email }}</p>
+          {% if not user.active %}<p>Sign-in disabled</p>{% endif %}
+        </div>
+        <form class="workflow-filters" method="post" action="{{ url_for('team.update_role', user_id=user.id) }}">
+          {{ csrf() }}
+          <input type="hidden" name="role_revision" value="{{ user.role_revision }}">
+          <label>Role for {{ user.name }}
+            <select name="role">
+              {% for role in roles %}
+                <option value="{{ role }}"{% if role == user.role %} selected{% endif %}>{{ role_labels[role] }}</option>
+              {% endfor %}
+            </select>
+          </label>
+          <button class="button" type="submit">Save role</button>
+        </form>
+      </li>
+    {% endfor %}
+  </ul>
+</section>
+{% endblock %}

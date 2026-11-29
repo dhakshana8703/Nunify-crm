@@ -57,8 +57,8 @@
         {% for row in funnel %}
           <li><strong>{{ row.source_name }}</strong> - {{ row.discovered }} discovered, {{ row.scored }} scored,
             {{ row.assigned }} assigned, {{ row.worked }} worked, {{ row.positive }} positive,
-            {{ row.delivered }} delivered, {{ row.credits|credit_amount }} credits
-            {% if row.positive %} ({{ (row.credits / row.positive)|round(2)|credit_amount }} per positive){% endif %}
+            {{ row.delivered }} delivered, {{ row.credits|credit_amount }} {{ 'team credits' if current_user.role == 'manager' else 'credits' }}
+            {% if row.positive and current_user.role == 'admin' %} ({{ (row.credits / row.positive)|round(2)|credit_amount }} per positive){% endif %}
           </li>
         {% else %}<li>No linked source data.</li>{% endfor %}
       </ul>

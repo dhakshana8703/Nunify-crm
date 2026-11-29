@@ -88,6 +88,11 @@ class CreditReportingTest(unittest.TestCase):
                 VALUES ('cvent', 'event:credit-account', ?, '', ?, '{}')
             """, (account_id, OBSERVED.isoformat()))
 
+    def assign_credit_team(self):
+        with closing(connect(self.database)) as db, transaction(db):
+            db.execute("INSERT INTO manager_team_members(manager_id, sdr_id) VALUES (?, ?)",
+                       (self.users["manager"], self.users["riya"]))
+
     def test_empty_header_operations_and_team_display_zero(self):
         page = self.login("admin").get("/operations")
         self.assertEqual(page.status_code, 200)
@@ -103,7 +108,10 @@ class CreditReportingTest(unittest.TestCase):
         self.assertEqual(rep.get(path, query_string={"user_id": self.users["jordan"]}).status_code, 403)
         self.assertEqual(self.login("ae").get(path).status_code, 403)
         manager = self.login("manager")
+        self.assertEqual(manager.get(path, query_string={"user_id": self.users["riya"]}).status_code, 403)
+        self.assign_credit_team()
         self.assertEqual(manager.get(path, query_string={"user_id": self.users["riya"]}).status_code, 200)
+        self.assertEqual(manager.get(path, query_string={"user_id": self.users["jordan"]}).status_code, 403)
         self.assertEqual(manager.get(path, query_string={"user_id": self.users["admin"]}).status_code, 403)
         admin = self.login("admin")
         self.assertEqual(admin.get(path, query_string={"user_id": self.users["manager"]}).status_code, 200)
@@ -118,14 +126,19 @@ class CreditReportingTest(unittest.TestCase):
 
     def test_header_operations_team_and_funnel_exclude_offline_credit(self):
         self.seed_ledger()
-        for actor in ("admin", "manager"):
+        self.assign_credit_team()
+        for actor, total in (("admin", "9.5"), ("manager", "1.375")):
             page = self.login(actor).get("/operations")
             self.assertEqual(page.status_code, 200)
             for location in ("header", "operations", "team"):
                 with self.subTest(actor=actor, location=location):
-                    self.assertIn(f'id="credit-{location}-total">9.5<'.encode(), page.data)
-            self.assertIn(b'Unattributed history and adjustments - 5.625 credits', page.data)
-            self.assertIn(b'0 delivered, 1.375 credits', page.data)
+                    self.assertIn(f'id="credit-{location}-total">{total}<'.encode(), page.data)
+            if actor == "admin":
+                self.assertIn(b'Unattributed history and adjustments - 5.625 credits', page.data)
+                self.assertIn(b'0 delivered, 1.375 credits', page.data)
+            else:
+                self.assertNotIn(b'Unattributed history and adjustments', page.data)
+                self.assertIn(b'0 delivered, 1.375 team credits', page.data)
         rep_home = self.login("riya").get("/today")
         self.assertIn(b'id="credit-header-total">1.375<', rep_home.data)
         self.assertNotIn(b"9.5", rep_home.data)
@@ -167,11 +180,12 @@ class CreditReportingTest(unittest.TestCase):
 
     def test_team_queue_shares_team_credits_with_operations(self):
         self.seed_ledger()
-        for actor in ("admin", "manager"):
+        self.assign_credit_team()
+        for actor, total in (("admin", "9.5"), ("manager", "1.375")):
             page = self.login(actor).get("/today")
             self.assertEqual(page.status_code, 200)
-            self.assertIn(b'id="credit-header-total">9.5<', page.data)
-            self.assertIn(b'id="credit-team-total">9.5<', page.data)
+            self.assertIn(f'id="credit-header-total">{total}<'.encode(), page.data)
+            self.assertIn(f'id="credit-team-total">{total}<'.encode(), page.data)
             self.assertIn(b'<strong>Riya Rao</strong> - 1.375 credits', page.data)
         self.assertNotIn(b"credit-team-total", self.login("riya").get("/today").data)
 

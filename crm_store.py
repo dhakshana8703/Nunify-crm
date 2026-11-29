@@ -36,7 +36,8 @@ CREATE TABLE IF NOT EXISTS accounts (
     name TEXT NOT NULL,
     domain TEXT NOT NULL,
     organization_type TEXT NOT NULL DEFAULT 'Unknown',
-    owner TEXT
+    owner TEXT,
+    deleted_at TEXT
 );
 
 CREATE TABLE IF NOT EXISTS source_records (
@@ -105,6 +106,9 @@ def initialize(database_path):
         with connection:
             connection.execute("BEGIN IMMEDIATE")
             initialize_account_identity(connection)
+            columns = {row[1] for row in connection.execute("PRAGMA table_info(accounts)")}
+            if "deleted_at" not in columns:
+                connection.execute("ALTER TABLE accounts ADD COLUMN deleted_at TEXT")
 
 
 def has_accounts(connection):
@@ -149,7 +153,7 @@ def account_summaries(connection):
                COUNT(CASE WHEN r.source = 'cvent' THEN 1 END) AS event_count,
                COUNT(CASE WHEN r.source = 'directory' THEN 1 END) AS listing_count
         FROM accounts a LEFT JOIN source_records r ON a.id = r.account_id
-        WHERE NOT EXISTS (SELECT 1 FROM account_merges WHERE from_id = a.id)
+        WHERE a.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM account_merges WHERE from_id = a.id)
         GROUP BY a.id
         ORDER BY a.id
     """)

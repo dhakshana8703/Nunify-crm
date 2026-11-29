@@ -21,7 +21,7 @@ class SqlAccountMergeStore:
         self.connection = connection
 
     def accounts(self, ids=None):
-        conditions = []
+        conditions = ["a.deleted_at IS NULL"]
         parameters = ()
         if table_exists(self.connection, "account_merges"):
             conditions.append("NOT EXISTS (SELECT 1 FROM account_merges WHERE from_id = a.id)")

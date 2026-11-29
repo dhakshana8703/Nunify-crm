@@ -53,14 +53,15 @@ class SqlAccountNames:
     def account(self, account_id):
         return self.connection.execute("""
             SELECT id, name, domain, name_source, name_source_ref FROM accounts a WHERE id = ?
-            AND NOT EXISTS (SELECT 1 FROM account_merges WHERE from_id = a.id)
+            AND a.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM account_merges WHERE from_id = a.id)
         """, (account_id,)).fetchone()
 
     def accounts(self, *, unreviewed=False):
         unreviewed_filter = " AND name_source = 'unreviewed'" if unreviewed else ""
         return self.connection.execute(f"""
             SELECT id, name, domain, name_source, name_source_ref FROM accounts a
-            WHERE NOT EXISTS (SELECT 1 FROM account_merges WHERE from_id = a.id){unreviewed_filter} ORDER BY id
+            WHERE a.deleted_at IS NULL
+            AND NOT EXISTS (SELECT 1 FROM account_merges WHERE from_id = a.id){unreviewed_filter} ORDER BY id
         """).fetchall()
 
     def evidence(self, account_id=None):
@@ -142,7 +143,7 @@ class SqlPilotUsers:
 
     def find(self, email, legacy_email):
         return self.connection.execute("""
-            SELECT id, email, role, password_hash FROM users WHERE email IN (?, ?)
+            SELECT id, email, role, role_revision, password_hash FROM users WHERE email IN (?, ?)
         """, (email, legacy_email)).fetchall()
 
     def add(self, sign_in, password_hash, timezone, quota):

@@ -30,6 +30,7 @@
           {% endif %}
           <a class="nav-link workflow-nav{% if request.endpoint == 'growth_ops.index' %} is-current{% endif %}" href="{{ url_for('growth_ops.index') }}">Operations</a>
           {% if current_user.role == 'admin' %}
+            <a class="nav-link workflow-nav{% if request.blueprint in ('team', 'account_exports') %} is-current{% endif %}" href="{{ url_for('team.index') }}"{% if request.blueprint in ('team', 'account_exports') %} aria-current="page"{% endif %}>Team</a>
             <a class="nav-link workflow-nav{% if request.endpoint == 'growth_ops.suppression' %} is-current{% endif %}" href="{{ url_for('growth_ops.suppression') }}">Suppression</a>
           {% endif %}
         {% endif %}
