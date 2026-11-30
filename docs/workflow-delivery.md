@@ -333,7 +333,7 @@ The local acceptance checks and the 50-test PostgreSQL fixture rehearsal on the 
 
   **Verified locally.** People and contact pages show the canonical status badge. The People dropdown works with search, sorting, pagination and existing suppression visibility. (Original line 44.)
 
-  All five acceptance checks passed locally. The designated Neon migration rehearsal and production rollout remain separate. See `docs/r2-02-person-outreach-status.md`.
+  All five acceptance checks passed locally. The designated Neon rehearsal passed startup, repeat startup, all five PostgreSQL checks, and fixture cleanup. See `docs/r2-02-person-outreach-status.md`.
 
 ##### R2-03 Activity log [migration]
 
