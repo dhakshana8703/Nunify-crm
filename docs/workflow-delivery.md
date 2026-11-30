@@ -368,7 +368,7 @@ The local acceptance checks and the 50-test PostgreSQL fixture rehearsal on the 
 
   **Verified locally.** The first outbound touch moves an eligible account to Working. Reply or connected moves it to Engaged (workflow_web.py, tests/test_workflow.py). (Original line 66.)
 
-  See `docs/r2-03-activity-log.md` for the active spec and evidence. The designated Neon rehearsal and authorized production rollout remain pending.
+  The designated Neon rehearsal passed both startup checks, all five PostgreSQL tests, and fixture cleanup. See `docs/r2-03-activity-log.md` for the active spec and evidence.
 
 ##### R2-04 Tasks and next actions [migration]
 

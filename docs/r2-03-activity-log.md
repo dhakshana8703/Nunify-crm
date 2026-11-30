@@ -31,4 +31,6 @@ Goutham's acceptance source is `docs/stories/02_R2a_sdr_core.md`, R2-03. R2-02 s
 | R2-03.6 | Pass. `test_workflow` verifies a dated follow-up and duplicate replay. Dialog tests reject a past date without saving an extra activity or task. The browser check logged one no-answer call and found its follow-up under Tomorrow. |
 | R2-03.7 | Pass. The prior signed-in form audit and activity tests verify Working on an outbound action, Engaged on the first reply or connected call, and protection for later outreach states. |
 
-The integrated local suite passed 66 tests with no skips. The final dialog suite passed all four tests. Five focused tests passed on disposable PostgreSQL 17.12, with the exact published-schema upgrade verified separately. The designated Neon rehearsal and production rollout are pending.
+The integrated local suite passed 66 tests with no skips. The final dialog suite passed all four tests. Five focused tests passed on disposable PostgreSQL 17.12, with the exact published-schema upgrade verified separately.
+
+The designated Neon rehearsal passed on release `3dff95a`. Startup preserved the existing CRM records, and repeat startup made zero changes. All five PostgreSQL tests passed in 118.561 seconds, including the simulated signed webhook path and rollback. Temporary fixture schemas were removed.
