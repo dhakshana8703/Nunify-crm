@@ -34,6 +34,7 @@ from crm_core.contacts import (
     can_handoff_contact, contact_for_view, contact_history, contact_rows, edit_contact as edit_contact_rule, email_locked,
     find_contact, require_status, update_status,
 )
+from crm_core.outreach_status import BLOCKED_OUTREACH_STATUSES, OUTREACH_STATUSES
 from crm_core.tasks import (
     InvalidTask, MissingWork, TaskConflict, TaskSubmission, account_date, acknowledge_reply as acknowledge_reply_rule,
     create_task as create_task_rule, find_reply, find_task, update_task as update_task_rule,
@@ -298,14 +299,22 @@ def my_accounts():
 def people():
     with _work_request():
         require_sales_queue(g.crm_user)
+    outreach_status = request.args.get("outreach_status", "")
+    if outreach_status and outreach_status not in OUTREACH_STATUSES:
+        abort(400, "Choose a valid outreach status.")
     include_suppressed = show_suppressed()
     accounts = {account["id"]: account for account in readable_accounts(include_suppressed=include_suppressed)}
     store = SqlWorkStore(db())
     visible, _ = contact_rows(store, accounts, store.people_on_accounts(accounts), include_suppressed)
+    if outreach_status:
+        visible = [person for person in visible if person["outreach_status"] == outreach_status]
     for person in visible:
         person["origin_label"] = label(person["origin"]) if person["origin"] else "Source unavailable"
+        if person["blocked"] or (person["origin"] == "apollo" and not person["unlocked"]):
+            person["email"] = ""
     return render_template(
-        "people.html", show_suppressed=include_suppressed, **list_params(
+        "people.html", show_suppressed=include_suppressed, outreach_status=outreach_status,
+        outreach_statuses=OUTREACH_STATUSES, **list_params(
             visible, lambda row: f"{row['name']} {row['title']} {row['email']} {row['account_name']}",
             {
                 "name": lambda row: (row["name"].casefold(), row["id"]),
@@ -566,7 +575,7 @@ def update_contact_status(account_id, person_id):
             update_status(store, account, contact, g.crm_user["id"], request.form.get("revision", type=int),
                           request.form.get("details_revision", type=int), request.form.get("expected_status"), status, now())
     flash("Contact status saved.", "success")
-    visibility = {"show_suppressed": 1} if status == "do_not_contact" else {}
+    visibility = {"show_suppressed": 1} if status == "do_not_contact" or status in BLOCKED_OUTREACH_STATUSES else {}
     return redirect(url_for("workflow.contact_detail", account_id=account_id, person_id=person_id, **visibility), code=303)
 
 

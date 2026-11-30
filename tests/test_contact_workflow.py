@@ -155,3 +155,47 @@ class ContactWorkflowTest(unittest.TestCase):
             """).fetchone()
         self.assertEqual(tuple(saved), ("event@example.test", 1, 1, 1))
         self.assertEqual(tuple(rule), ("opt_out", "Marked do not contact", "outreach"))
+
+    def test_r202_explicit_opt_out_keeps_saved_unlock_and_blocks_contact(self):
+        target = self.add_contact("Saved candidate", email="saved-candidate@example.test")
+        with closing(connect(self.database)) as connection, connection:
+            connection.execute("UPDATE people SET origin = 'apollo', unlocked = 1, email_verified = 1 WHERE id = ?",
+                               (target,))
+        path = f"{self.account_url}/contacts/{target}"
+        response = self.post(self.rep, path + "/status", status="opted_out", expected_status="not_contacted",
+                             details_revision=0)
+        self.assertEqual(response.status_code, 303)
+        self.assertTrue(response.location.endswith("?show_suppressed=1"))
+        self.assertEqual(self.rep.get(path).status_code, 404)
+        self.assertEqual(self.post(self.rep, path + "/status", status="connected", expected_status="opted_out",
+                                   details_revision=1).status_code, 403)
+        with closing(connect(self.database, read_only=True)) as connection:
+            saved = connection.execute("""
+                SELECT outreach_status, status, do_not_contact, unlocked, email_verified, email FROM people WHERE id = ?
+            """, (target,)).fetchone()
+            self.assertEqual(tuple(saved), ("opted_out", "opted_out", 1, 1, 1, "saved-candidate@example.test"))
+            rule = connection.execute("""
+                SELECT reason, source FROM suppression WHERE kind = 'email' AND value = 'saved-candidate@example.test'
+            """).fetchone()
+            self.assertEqual(tuple(rule), ("opt_out", "outreach"))
+
+    def test_r202_manual_block_retains_outreach_state_and_email_less_bounce_blocks(self):
+        target = self.add_contact("Previously connected")
+        path = f"{self.account_url}/contacts/{target}"
+        self.assertEqual(self.post(self.rep, path + "/status", status="connected", expected_status="not_contacted",
+                                   details_revision=0).status_code, 303)
+        response = self.post(self.rep, path + "/status", status="do_not_contact", expected_status="connected",
+                             details_revision=1)
+        self.assertEqual(response.status_code, 303)
+        self.assertIn(b"Connected", self.rep.get(response.location).data)
+        bounced = self.add_contact("Bounced without saved email")
+        response = self.post(self.rep, f"{self.account_url}/contacts/{bounced}/status", status="bounced",
+                             expected_status="not_contacted", details_revision=0)
+        self.assertEqual(response.status_code, 303)
+        self.assertTrue(response.location.endswith("?show_suppressed=1"))
+        with closing(connect(self.database, read_only=True)) as connection:
+            rows = connection.execute("""
+                SELECT outreach_status, do_not_contact FROM people WHERE id IN (?, ?) ORDER BY id
+            """, (target, bounced)).fetchall()
+            self.assertEqual([tuple(row) for row in rows], [("connected", 1), ("bounced", 1)])
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM suppression WHERE kind = 'email'").fetchone()[0], 0)

@@ -1,5 +1,5 @@
 {% extends 'base.html' %}
-{% from 'workflow_ui.html' import contact_channels, page_size, page_links, label with context %}
+{% from 'workflow_ui.html' import contact_channels, page_size, page_links, label, outreach_badges with context %}
 
 {% block title %}People | Nunify CRM{% endblock %}
 
@@ -13,6 +13,14 @@
     <form class="workflow-filters" action="{{ url_for('workflow.people') }}" method="get">
       <label class="grow">Search contacts
         <input type="search" name="search" value="{{ search }}" placeholder="Name, job title or account">
+      </label>
+      <label>Outreach status
+        <select name="outreach_status">
+          <option value="">All statuses</option>
+          {% for status in outreach_statuses %}
+            <option value="{{ status }}"{% if status == outreach_status %} selected{% endif %}>{{ label(status) }}</option>
+          {% endfor %}
+        </select>
       </label>
       <label>Sort by
         <select name="sort">
@@ -35,7 +43,7 @@
             <p>{{ person.origin_label }}{% if person.origin == 'apollo' and not person.blocked %} · {{ 'Previously unlocked' if person.unlocked else 'Locked candidate' }}{% endif %}</p>
             {% if person.blocked %}<p>{{ person.blocked }}</p>{% endif %}
           </div>
-          <span class="workflow-badge{% if person.blocked %} is-blocked{% endif %}">{{ 'Suppressed' if person.blocked else label(person.status, 'Not contacted') }}</span>
+          <div>{{ outreach_badges(person.outreach_status, person.blocked) }}</div>
         </li>
       {% else %}
         <li class="empty-state">No contacts match these filters.</li>

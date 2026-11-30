@@ -85,15 +85,21 @@ class SqlWorkStore:
 
     def save_status(self, account_id, contact, status, blocked, actor_id, occurred_at):
         person_id = contact["id"]
+        previous = contact["outreach_status"]
+        outreach_status = previous if status == "do_not_contact" else status
         self.connection.execute("""
-            UPDATE people SET status = ?, do_not_contact = ?, details_revision = details_revision + 1
+            UPDATE people SET outreach_status = ?, status = ?, do_not_contact = ?, details_revision = details_revision + 1
             WHERE account_id = ? AND id = ?
-        """, (status, int(blocked), account_id, person_id))
+        """, (outreach_status, status, int(blocked), account_id, person_id))
         if blocked and contact["email"]:
-            save_suppression_rule(self.connection, "email", contact["email"], "opt_out", actor_id, occurred_at,
-                                     source="outreach", reason_note="Marked do not contact")
-        audit(self.connection, actor_id, account_id, "contact_status",
-              {"person_id": person_id, "previous_status": contact["status"], "status": status}, occurred_at)
+            reason = "bounced" if status == "bounced" else "opt_out"
+            note = "Marked do not contact" if status == "do_not_contact" else ""
+            save_suppression_rule(self.connection, "email", contact["email"], reason, actor_id, occurred_at,
+                                  source="outreach", reason_note=note)
+        details = {"person_id": person_id, "previous_status": previous, "status": outreach_status}
+        if status == "do_not_contact":
+            details["operation"] = "do_not_contact"
+        audit(self.connection, actor_id, account_id, "contact_status", details, occurred_at)
 
     def due_tasks(self, account_id, cutoff):
         return self.connection.execute("""
@@ -147,7 +153,7 @@ class SqlWorkStore:
 
     def people_on_accounts(self, account_ids):
         return self.connection.execute("""
-            SELECT id, account_id, name, title, email, persona, status, origin, email_verified,
+            SELECT id, account_id, name, title, email, persona, outreach_status, origin, email_verified,
                    unlocked, linkedin_url FROM people
             WHERE deleted_at IS NULL AND account_id IN (SELECT value FROM json_each(?))
         """, (json.dumps(list(account_ids)),)).fetchall()

@@ -1,5 +1,5 @@
 {% extends 'base.html' %}
-{% from 'workflow_ui.html' import csrf, label, task_form with context %}
+{% from 'workflow_ui.html' import csrf, label, outreach_badges, task_form with context %}
 
 {% block title %}{{ 'Suppressed contact' if blocked else contact.name }} | Nunify CRM{% endblock %}
 
@@ -19,6 +19,7 @@
     </details>
   {% endif %}
   {% if blocked %}
+    <p>{{ outreach_badges(contact.outreach_status, blocked) }}</p>
     <p class="workflow-notice is-error">{{ blocked }}</p>
   {% else %}
     {% set saved_apollo = contact.origin == 'apollo' %}
@@ -26,7 +27,7 @@
     <section class="source-panel workflow-section" aria-labelledby="contact-heading">
       <header class="panel-header">
         <h2 id="contact-heading">Contact details</h2>
-        <span class="workflow-badge">{{ label(contact.status, 'Not contacted') }}</span>
+        {{ outreach_badges(contact.outreach_status, blocked) }}
       </header>
       <div class="workflow-panel-body">
         <dl class="assignment-details">
@@ -101,7 +102,7 @@
             {{ csrf() }}
             <input type="hidden" name="revision" value="{{ account.revision }}">
             <input type="hidden" name="details_revision" value="{{ contact.details_revision }}">
-            <input type="hidden" name="expected_status" value="{{ contact.status }}">
+            <input type="hidden" name="expected_status" value="{{ contact.outreach_status }}">
             <label>Outreach status
               <select name="status" required>
                 <option value="">Choose a status</option>

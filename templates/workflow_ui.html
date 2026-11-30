@@ -55,6 +55,11 @@
   {{ value|replace('_', ' ')|capitalize if value else fallback }}
 {%- endmacro %}
 
+{% macro outreach_badges(status, blocked) -%}
+  <span class="workflow-badge">{{ label(status, 'Not contacted') }}</span>
+  {% if blocked %}<span class="workflow-badge is-blocked">Suppressed</span>{% endif %}
+{%- endmacro %}
+
 {% macro task_form(account_id, revision, action_key, local_day, contacts=(), person=None) %}
   <details class="workflow-panel-body workflow-detail-form">
     <summary>Add follow-up</summary>

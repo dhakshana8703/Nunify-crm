@@ -1,4 +1,4 @@
-{% from 'workflow_ui.html' import contact_channels, csrf, label, task_form with context %}
+{% from 'workflow_ui.html' import contact_channels, csrf, label, outreach_badges, task_form with context %}
 
 <section class="source-panel workflow-section" aria-labelledby="why-account-heading">
   <header class="panel-header">
@@ -161,7 +161,7 @@
             {% endif %}
             {% if person.blocked %}<p>{{ person.blocked }}</p>{% endif %}
           </div>
-          <span class="workflow-badge{% if person.do_not_contact or person.blocked %} is-blocked{% endif %}">{{ 'Do not contact' if person.do_not_contact or person.blocked else label(person.status, 'Not contacted') }}</span>
+          <div>{{ outreach_badges(person.outreach_status, person.blocked) }}</div>
         </li>
       {% else %}
         <li class="empty-state">{{ 'No available contacts.' if has_suppressed_contacts else 'No contacts on this account.' }}</li>

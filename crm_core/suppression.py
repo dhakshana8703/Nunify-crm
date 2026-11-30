@@ -1,13 +1,13 @@
 """Match account and contact facts against active outreach rules."""
 
 from organization_identity import is_platform_domain, matches_domain, normalize_dns_hostname, root_domain
-
-
-BLOCKED_CONTACT_STATUSES = frozenset({"opted_out", "bounced"})
+from crm_core.outreach_status import BLOCKED_OUTREACH_STATUSES
 
 
 def contact_has_restriction(person):
-    return person["do_not_contact"] or person["status"] in BLOCKED_CONTACT_STATUSES
+    values = dict(person)
+    return (values["do_not_contact"] or values.get("outreach_status") in BLOCKED_OUTREACH_STATUSES
+            or values.get("status") in BLOCKED_OUTREACH_STATUSES or values.get("status") == "do_not_contact")
 
 
 def normalize_domain_rule(value):

@@ -102,6 +102,9 @@ class CampaignsTest(unittest.TestCase):
         self.assertNotIn(b"Jamie Demo", other_rep.get(campaign.location).data)
         with closing(connect(self.database)) as connection:
             member_id = connection.execute("SELECT id FROM campaign_members").fetchone()[0]
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM campaign_members").fetchone()[0], 1)
+            self.assertEqual(tuple(connection.execute("SELECT outreach_status, status FROM people").fetchone()),
+                             ("in_sequence", "in_sequence"))
         self.assertEqual(self.post_event(inbox, member_id, "reply-1", "replied", signed=False).status_code, 401)
         first_reply = self.post_event(inbox, member_id, "reply-1", "replied", note="Tell us how registration works.")
         self.assertEqual(first_reply.status_code, 201)
@@ -111,18 +114,25 @@ class CampaignsTest(unittest.TestCase):
         self.assertIn(b"Unanswered reply", rep.get("/today").data)
         self.assertNotIn(b"Unanswered reply", other_rep.get("/today").data)
         self.assertIn(b"Paused", rep.get(campaign.location).data)
+        self.assertEqual(rep.post(second.location + "/members", data=payload).status_code, 303)
+        with closing(connect(self.database)) as connection:
+            self.assertEqual(tuple(connection.execute("SELECT outreach_status, status FROM people").fetchone()),
+                             ("replied", "replied"))
         self.assertEqual(self.post_event(inbox, member_id, "opt-out-1", "unsubscribed").status_code, 201)
+        self.assertEqual(self.post_event(inbox, member_id, "late-bounce-1", "bounced").status_code, 201)
         self.assertEqual(rep.post(second.location + "/members", data=payload).status_code, 403)
         with closing(connect(self.database)) as connection:
-            self.assertEqual(connection.execute("SELECT COUNT(*) FROM activities").fetchone()[0], 2)
-            self.assertEqual(connection.execute("SELECT COUNT(*) FROM sequence_events").fetchone()[0], 2)
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM activities").fetchone()[0], 3)
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM sequence_events").fetchone()[0], 3)
             actor = connection.execute("""
                 SELECT u.name, u.active FROM activities a JOIN users u ON u.id = a.actor_id
                 WHERE a.outcome = 'replied'
             """).fetchone()
             self.assertEqual(tuple(actor), ("Sequencer integration", 0))
-            contact = connection.execute("SELECT status, do_not_contact FROM people WHERE id = ?", (self.person_id,)).fetchone()
-            self.assertEqual(tuple(contact), ("opted_out", 1))
+            contact = connection.execute("""
+                SELECT outreach_status, status, do_not_contact, unlocked, email_verified FROM people WHERE id = ?
+            """, (self.person_id,)).fetchone()
+            self.assertEqual(tuple(contact), ("opted_out", "opted_out", 1, 1, 1))
             rules = connection.execute("SELECT reason, source FROM suppression WHERE kind = 'email'").fetchall()
             self.assertEqual([tuple(rule) for rule in rules], [("opt_out", "sequencer")])
 

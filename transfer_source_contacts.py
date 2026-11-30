@@ -3,6 +3,7 @@
 from collections import defaultdict
 
 from account_redirects import account_aliases, account_identity_rows
+from crm_core.outreach_status import normalize_legacy_outreach_status
 from crm_core.transfer import select_source_contacts, transfer_contact_data
 from crm_store import insert_rows, table_exists
 from cvent_apollo_import import SCHEMA as APOLLO_SCHEMA
@@ -46,6 +47,8 @@ def read_source_contacts(connection):
 class SqlContactTransfer:
     def __init__(self, connection):
         self.connection = connection
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(people)")}
+        self.person_fields = (*PERSON_FIELDS, "outreach_status") if "outreach_status" in columns else PERSON_FIELDS
 
     def people(self):
         return self.connection.execute("SELECT * FROM people").fetchall()
@@ -65,11 +68,14 @@ class SqlContactTransfer:
         return suppression_rules(self.connection)
 
     def add_person(self, account_id, person):
-        fields = ", ".join(("account_id", *PERSON_FIELDS))
-        placeholders = ", ".join("?" for _ in range(len(PERSON_FIELDS) + 1))
+        values = dict(person)
+        if "outreach_status" in self.person_fields:
+            values["outreach_status"] = normalize_legacy_outreach_status(values.get("outreach_status", values["status"]))
+        fields = ", ".join(("account_id", *self.person_fields))
+        placeholders = ", ".join("?" for _ in range(len(self.person_fields) + 1))
         return self.connection.execute(
             f"INSERT INTO people ({fields}) VALUES ({placeholders})",
-            (account_id, *(person[field] for field in PERSON_FIELDS)),
+            (account_id, *(values[field] for field in self.person_fields)),
         ).lastrowid
 
     def add_apollo_links(self, links):

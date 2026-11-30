@@ -122,7 +122,10 @@ class SqlHandoffStore:
               request.next_step, request.meeting_at, json.dumps(payload, sort_keys=True), key, timestamp(observed))).lastrowid
 
     def mark_positive(self, account_id, person_id, stage):
-        self.connection.execute("UPDATE people SET status = 'positive' WHERE id = ?", (person_id,))
+        self.connection.execute("""
+            UPDATE people SET outreach_status = 'positive', status = 'positive'
+            WHERE id = ? AND outreach_status <> 'handed_off'
+        """, (person_id,))
         if stage is not None:
             self.connection.execute("""
                 INSERT INTO account_work (account_id, stage) VALUES (?, ?)
@@ -163,9 +166,11 @@ class SqlHandoffStore:
             WHERE id = ? AND lease_token = ?
         """, (status, receipt, error, timestamp(at) if at is not None else None, handoff_id, lease_id)).rowcount == 1
 
-    def transition_delivery(self, account_id, person_id, previous, target):
-        self.connection.execute("UPDATE people SET status = ? WHERE id = ? AND status = ?",
-                                (target, person_id, previous))
+    def transition_delivery(self, account_id, person_id, previous, target, *, advance_contact):
+        if advance_contact:
+            self.connection.execute("""
+                UPDATE people SET outreach_status = ?, status = ? WHERE id = ? AND outreach_status = ?
+            """, (target, target, person_id, previous))
         self.connection.execute("""
             UPDATE account_work SET stage = ? WHERE account_id = ? AND stage = ?
         """, (target, account_id, previous))

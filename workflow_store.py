@@ -10,8 +10,9 @@ from werkzeug.security import generate_password_hash
 from crm_core.access import account_relation as relation_for_account
 from crm_core.account_facts import verified_event_date
 from crm_core.contacts import normalized_linkedin_profile
-from crm_core.growth import ACCOUNT_STAGES
-from crm_core.suppression import matching_rule
+from crm_core.growth import ACCOUNT_STAGES, EMAIL
+from crm_core.outreach_status import BLOCKED_OUTREACH_STATUSES, OUTREACH_STATUSES, normalize_legacy_outreach_status
+from crm_core.suppression import contact_has_restriction, matching_rule
 from crm_core.suppression_metadata import REASON_CODES, legacy_reason_metadata, rule_reason_text
 from organization_identity import matches_domain
 from account_identity_schema import initialize_account_identity
@@ -30,6 +31,9 @@ SUPPRESSION_METADATA_COLUMNS = {
     "reason_note": "TEXT NOT NULL DEFAULT ''",
     "removed_at": "TEXT",
 }
+OUTREACH_STATUS_COLUMN = "TEXT NOT NULL DEFAULT 'not_contacted' CHECK (outreach_status IN (" + ", ".join(
+    f"'{state}'" for state in OUTREACH_STATUSES
+) + "))"
 SUPPRESSION_SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS suppression (
     id INTEGER PRIMARY KEY,
@@ -72,6 +76,7 @@ CREATE TABLE IF NOT EXISTS people (
     title TEXT NOT NULL DEFAULT '',
     email TEXT NOT NULL DEFAULT '' COLLATE NOCASE,
     status TEXT NOT NULL DEFAULT 'not_contacted',
+    outreach_status {OUTREACH_STATUS_COLUMN},
     do_not_contact INTEGER NOT NULL DEFAULT 0 CHECK (do_not_contact IN (0, 1)),
     persona TEXT NOT NULL DEFAULT '',
     origin TEXT NOT NULL DEFAULT 'manual',
@@ -247,6 +252,40 @@ def _install_account_stage_guards(connection):
             """)
 
 
+def _migrate_outreach_status(connection):
+    if "outreach_status" in {column[1] for column in connection.execute("PRAGMA table_info(people)")}:
+        return
+    connection.execute(f"ALTER TABLE people ADD COLUMN outreach_status {OUTREACH_STATUS_COLUMN}")
+    people = [(row, normalize_legacy_outreach_status(row["status"]), row["email"].strip().lower().rstrip("."))
+              for row in connection.execute("SELECT id, account_id, status, email, do_not_contact FROM people")]
+    # Restore address-level opt-outs before using campaign membership to infer outreach state.
+    opt_outs = {email for _, status, email in people
+                if status == "opted_out" and len(email) <= 254 and EMAIL.fullmatch(email)}
+    suppressed_emails = {rule["value"].casefold() for rule in suppression_rules(connection) if rule["kind"] == "email"}
+    observed = utcnow()
+    for email in sorted(opt_outs):
+        if email.casefold() not in suppressed_emails:
+            save_suppression_rule(connection, "email", email, "opt_out", None, observed, source="outreach")
+            suppressed_emails.add(email.casefold())
+
+    enrolled = set()
+    if connection.execute("PRAGMA table_info(campaign_members)").fetchone():
+        enrolled = {row[0] for row in connection.execute("SELECT person_id FROM campaign_members WHERE status = 'active'")}
+
+    updates = []
+    for person, status, _ in people:
+        legacy_status = person["status"].strip().casefold()
+        blocked = int(bool(person["do_not_contact"] or status in BLOCKED_OUTREACH_STATUSES
+                           or legacy_status == "do_not_contact"))
+        if (legacy_status == "not_contacted" and not blocked and person["id"] in enrolled
+                and not suppression_reason(connection, person["account_id"], person["id"])):
+            status = "in_sequence"
+        if status != "not_contacted" or blocked != person["do_not_contact"]:
+            updates.append((status, blocked, person["id"]))
+    if updates:
+        connection.executemany("UPDATE people SET outreach_status = ?, do_not_contact = ? WHERE id = ?", updates)
+
+
 def initialize(connection):
     connection.executescript(SCHEMA)
     with transaction(connection):
@@ -301,6 +340,7 @@ def initialize(connection):
         projection_changed = ensure_account_projection(connection)
         if projection_changed or metadata_changed or seeded.rowcount or normalized_hosts.rowcount or company_domains.rowcount:
             refresh_account_suppression(connection)
+        _migrate_outreach_status(connection)
 
 
 def seed_demo_users(connection):
@@ -372,11 +412,12 @@ def suppression_reason(connection, account_id, person_id=None, *, candidate_emai
     if account["deleted_at"]:
         return "Company deleted"
     person = connection.execute(
-        "SELECT email, do_not_contact, deleted_at FROM people WHERE id = ? AND account_id = ?", (person_id, account_id),
+        "SELECT email, status, outreach_status, do_not_contact, deleted_at FROM people WHERE id = ? AND account_id = ?",
+        (person_id, account_id),
     ).fetchone() if person_id is not None else None
     if person and person["deleted_at"]:
         return "Contact deleted"
-    if person and person["do_not_contact"]:
+    if person and contact_has_restriction(person):
         return "Contact marked do not contact"
     emails = (person["email"] if person else "", candidate_email)
     aliases = account_aliases(connection, (account_id,)).get(account_id, ())

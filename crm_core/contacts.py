@@ -6,10 +6,11 @@ from typing import Protocol
 from urllib.parse import quote, unquote, urlsplit
 
 from crm_core.assignment import require_revision
+from crm_core.outreach_status import BLOCKED_OUTREACH_STATUSES, normalize_legacy_outreach_status
 
 
 CONTACT_STATUSES = (
-    "not_contacted", "connected", "replied", "not_interested", "wrong_person", "do_not_contact",
+    "not_contacted", "connected", "replied", "not_interested", "wrong_person", "bounced", "opted_out", "do_not_contact",
 )
 CONTACT_FIELDS = {"name": 180, "title": 180, "email": 254, "phone": 64, "linkedin_url": 512, "persona": 24}
 EMAIL = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
@@ -144,10 +145,13 @@ def require_status(status):
 def update_status(store: ContactStore, account, contact, actor_id, revision, details_revision, expected, status, occurred_at):
     require_status(status)
     _verify_change(store, account, contact, revision, details_revision)
-    if expected != contact["status"]:
+    values = dict(contact)
+    current = normalize_legacy_outreach_status(values.get("outreach_status", values.get("status")))
+    if expected != current:
         raise ContactConflict("The outreach status has changed. Refresh and retry.")
-    if contact["status"] != status:
-        store.save_status(account["id"], contact, status, status == "do_not_contact", actor_id, occurred_at)
+    if current != status:
+        blocked = status == "do_not_contact" or status in BLOCKED_OUTREACH_STATUSES
+        store.save_status(account["id"], contact, status, blocked, actor_id, occurred_at)
 
 
 def contact_rows(store: ContactStore, accounts, people, include_suppressed):

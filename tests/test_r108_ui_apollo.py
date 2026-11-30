@@ -149,6 +149,7 @@ class ApolloUiTest(unittest.TestCase):
         with closing(connect(self.database)) as db, transaction(db):
             account_id = self.qualified(db, "allowed-unlock")
             person_id = self.candidate(db, account_id)
+            db.execute("UPDATE people SET status = 'replied', outreach_status = 'replied' WHERE id = ?", (person_id,))
         seller = self.login("riya")
         self.assertFalse(b"Unlock Sam Example" in seller.get(f"/accounts/{account_id}").data)
         self.assertEqual(self.submit(seller, account_id, person_id=person_id).status_code, 403)
@@ -175,6 +176,7 @@ class ApolloUiTest(unittest.TestCase):
             candidate = SqlGrowthStore(db).person(account_id, person_id)
             self.assertEqual(candidate["email"], "sam@allowed-unlock.example")
             self.assertTrue(candidate["email_verified"])
+            self.assertEqual(candidate["outreach_status"], "replied")
 
     def test_peer_account_and_suppression_block_provider_calls(self):
         with closing(connect(self.database)) as db, transaction(db):

@@ -125,6 +125,11 @@ class CampaignStore:
         """, (campaign_id, person_id, actor_id, timestamp(occurred_at)))
         return cursor.rowcount == 1
 
+    def mark_in_sequence(self, person_id):
+        self.connection.execute("""
+            UPDATE people SET outreach_status = 'in_sequence', status = 'in_sequence' WHERE id = ?
+        """, (person_id,))
+
     def membership_exists(self, campaign_id, person_id):
         return self.connection.execute("""
             SELECT 1 FROM campaign_members WHERE campaign_id = ? AND person_id = ?
@@ -136,7 +141,7 @@ class CampaignStore:
 
     def event_member(self, member_id):
         return self.connection.execute("""
-            SELECT p.id, p.account_id, p.email, p.status, p.do_not_contact, w.stage
+            SELECT p.id, p.account_id, p.email, p.status, p.outreach_status, p.do_not_contact, w.stage
             FROM campaign_members m JOIN people p ON p.id = m.person_id
             LEFT JOIN account_work w ON w.account_id = p.account_id WHERE m.id = ?
         """, (member_id,)).fetchone()
@@ -159,10 +164,11 @@ class CampaignStore:
                   plan.direction, note, timestamp(occurred_at))).lastrowid
         if plan.pause:
             self.connection.execute("UPDATE campaign_members SET status = 'paused' WHERE person_id = ?", (member["id"],))
-        if plan.person_status is not None:
+        if plan.person_status is not None or plan.suppression:
             self.connection.execute("""
-                UPDATE people SET status = ?, do_not_contact = ? WHERE id = ?
-            """, (plan.person_status, 1 if plan.suppression else member["do_not_contact"], member["id"]))
+                UPDATE people SET outreach_status = COALESCE(?, outreach_status), status = COALESCE(?, status),
+                    do_not_contact = CASE WHEN ? = 1 THEN 1 ELSE do_not_contact END WHERE id = ?
+            """, (plan.person_status, plan.person_status, int(bool(plan.suppression)), member["id"]))
         if plan.stage is not None:
             self.connection.execute("UPDATE account_work SET stage = ? WHERE account_id = ?", (plan.stage, member["account_id"]))
         if plan.suppression and member["email"]:

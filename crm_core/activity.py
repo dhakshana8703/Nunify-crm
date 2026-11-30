@@ -8,6 +8,7 @@ from typing import Protocol
 from zoneinfo import ZoneInfo
 
 from crm_core.assignment import require_revision
+from crm_core.outreach_status import BLOCKED_OUTREACH_STATUSES, event_outreach_status, observed_outreach_status
 
 
 OUTCOMES = {
@@ -22,7 +23,7 @@ OUTCOMES = {
 REPLIES = {"replied", "demo_requested", "pricing_requested"}
 INBOUND = REPLIES | {"bounced", "opted_out", "accepted"}
 STAGES_BEFORE_WORKING = {"discovered", "qualified", "enriched", "assigned", "nurture"}
-STOP_OUTREACH = {"bounced", "opted_out"}
+STOP_OUTREACH = BLOCKED_OUTREACH_STATUSES
 CONTACT_REQUIRED = STOP_OUTREACH | {"demo_requested", "pricing_requested"}
 PERSON_STATUSES = {
     "connected": "connected", "not_interested": "not_interested", "wrong_number": "wrong_person",
@@ -164,8 +165,9 @@ def record_activity(store: ActivityStore, account, submission: ActivitySubmissio
     person_status = None
     opt_out_email = None
     if person:
-        if not person["do_not_contact"] or outcome in STOP_OUTREACH:
-            person_status = PERSON_STATUSES.get(outcome, "replied" if outcome in REPLIES else None)
+        event_status = PERSON_STATUSES.get(outcome, "replied" if outcome in REPLIES else None)
+        person_status = event_outreach_status(observed_outreach_status(person), event_status,
+                                              restricted=bool(reason or person["do_not_contact"]))
         if outcome == "opted_out":
             opt_out_email = person["email"] or None
     stage = _new_stage(account["stage"], outcome, direction)

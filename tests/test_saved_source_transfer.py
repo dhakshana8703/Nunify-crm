@@ -112,8 +112,8 @@ class SavedSourceTransferTest(unittest.TestCase):
             db.execute("INSERT INTO cvent_contact_evidence(person_id,source_record_id,observed_at) VALUES (?,?,?)",
                        (contact, event, OBSERVED))
             lead = db.execute("""
-                INSERT INTO people(account_id,name,email,origin,unlocked,email_verified)
-                VALUES (?,'Saved Apollo Lead','lead@shared.example','apollo',1,1)
+                INSERT INTO people(account_id,name,email,origin,unlocked,email_verified,status,outreach_status)
+                VALUES (?,'Saved Apollo Lead','lead@shared.example','apollo',1,1,'replied','replied')
             """, (shared,)).lastrowid
             db.execute("""
                 INSERT INTO cvent_apollo_leads(apollo_id,person_id,legacy_company_id,company_domain,unlocked_at,imported_at)
@@ -195,10 +195,10 @@ class SavedSourceTransferTest(unittest.TestCase):
             """).fetchone()
             self.assertEqual(tuple(contact), (new, new, "event-new"))
             lead = db.execute("""
-                SELECT p.account_id,p.unlocked,p.email_verified,c.apollo_id,c.unlocked_at
+                SELECT p.account_id,p.unlocked,p.email_verified,c.apollo_id,c.unlocked_at,p.outreach_status
                 FROM cvent_apollo_leads c JOIN people p ON p.id=c.person_id
             """).fetchone()
-            self.assertEqual(tuple(lead), (self.hosted_id, 1, 1, "example-apollo-lead", OBSERVED))
+            self.assertEqual(tuple(lead), (self.hosted_id, 1, 1, "example-apollo-lead", OBSERVED, "replied"))
             self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
 
         replay = transfer_saved_sources(self.source, self.destination, apply=True)

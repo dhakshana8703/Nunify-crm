@@ -313,25 +313,27 @@ The local acceptance checks and the 50-test PostgreSQL fixture rehearsal on the 
 
 ##### R2-02 Person outreach status [migration]
 
-- [ ] `people.outreach_status`: not_contacted / in_sequence / replied / connected / positive / not_interested / wrong_person / bounced / opted_out / handed_off (default not_contacted)
+- [x] `people.outreach_status`: not_contacted / in_sequence / replied / connected / positive / not_interested / wrong_person / bounced / opted_out / handed_off (default not_contacted)
 
-  **Partial.** people.status defaults to Not contacted and supports the daily workflow states. Campaign membership has separate state and in_sequence is not applied to the person (workflow_store.py, campaigns.py). (Original line 40.)
+  **Verified locally.** The new column enforces all ten values. Backfill preserves existing work and sets In sequence for eligible existing enrollment. New enrollment, logged activity, signed sequence events and handoffs update the saved outreach status. (Original line 40.)
 
 - [x] `people.do_not_contact` boolean; set automatically for opted_out and bounced; such people cannot be added to campaigns or unlocked again
 
-  **Verified locally.** Bounce and opt-out recording sets do_not_contact, and campaign enrollment and the unlock worker enforce suppression (workflow_web.py, campaigns.py, tests/test_campaigns.py, tests/test_suppression_visibility.py). (Original line 41.)
+  **Verified locally.** Bounce and opt-out set `do_not_contact`, and campaign enrollment and the unlock worker enforce the block. Late events preserve an explicit opt-out. (Original line 41.)
 
 - [x] Opted-out emails are added to the suppression list (R1-01)
 
-  **Verified locally.** Manual opt-out and signed unsubscribe insert the email into suppression (workflow_web.py, campaigns.py, tests/test_campaigns.py). (Original line 42.)
+  **Verified locally.** Manual opt-out and signed unsubscribe insert the email into R1-01 suppression and preserve an existing active rule. (Original line 42.)
 
 - [x] Lock / unlock remains a separate field (`unlocked`)
 
-  **Verified locally.** unlocked is stored separately from sales status and verified email. Saved, LinkedIn-only and locked Apollo states were verified in the 5002 trial (workflow_store.py, working.md). (Original line 43.)
+  **Verified locally.** Migration and status changes preserve saved Apollo unlocks. A simulated unlock preserves the outreach status. (Original line 43.)
 
-- [ ] Status shown as a badge in People list and contact page; filterable
+- [x] Status shown as a badge in People list and contact page; filterable
 
-  **Partial.** People and contact pages display status badges. People has search and sort but lacks an outreach-status filter (templates/people.html, templates/contact.html). (Original line 44.)
+  **Verified locally.** People and contact pages show the canonical status badge. The People dropdown works with search, sorting, pagination and existing suppression visibility. (Original line 44.)
+
+  All five acceptance checks passed locally. The designated Neon migration rehearsal and production rollout remain separate. See `docs/r2-02-person-outreach-status.md`.
 
 ##### R2-03 Activity log [migration]
 

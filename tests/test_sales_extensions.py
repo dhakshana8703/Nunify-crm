@@ -100,6 +100,8 @@ class SalesExtensionsTest(unittest.TestCase):
                              self.users["manager@example.test"])
             self.assertEqual(connection.execute("SELECT actor_id FROM activities").fetchone()[0],
                              self.users["jordan@example.test"])
+            self.assertEqual(tuple(connection.execute("SELECT outreach_status, status FROM people").fetchone()),
+                             ("replied", "replied"))
             self.assertEqual(connection.execute("SELECT owner_id FROM tasks").fetchone()[0], self.users["riya@example.test"])
 
     def test_handoff_retry_reuses_a_receipt_after_provider_accepted_request(self):
@@ -123,6 +125,9 @@ class SalesExtensionsTest(unittest.TestCase):
         self.assertEqual(queued.status_code, 303)
         detail = urlsplit(queued.location).path
         self.assertEqual(rep.post(account_url + "/handoffs", data=values).location, queued.location)
+        with closing(connect(self.database, read_only=True)) as connection:
+            self.assertEqual(tuple(connection.execute("SELECT outreach_status, status FROM people").fetchone()),
+                             ("positive", "positive"))
         self.assertIn(b"Pending delivery", manager.get(detail).data)
         self.assertEqual(ae.get(detail).status_code, 403)
         self.assertEqual(other_rep.get(detail).status_code, 403)
@@ -151,10 +156,40 @@ class SalesExtensionsTest(unittest.TestCase):
             row = connection.execute("SELECT attempts, status FROM handoffs").fetchone()
             self.assertEqual((row["attempts"], row["status"]), (2, "delivered"))
             self.assertEqual(connection.execute("SELECT stage FROM account_work").fetchone()[0], "handed_off")
+            self.assertEqual(tuple(connection.execute("SELECT outreach_status, status FROM people").fetchone()),
+                             ("handed_off", "handed_off"))
         delivered = ae.get(detail)
         self.assertIn(b"Delivered", delivered.data)
         self.assertIn(b"Prepare a product demo", delivered.data)
         self.assertIn(b"They asked about event registration", delivered.data)
+
+    def test_r202_stop_recorded_while_handoff_is_in_flight_stays_in_effect(self):
+        account_url = f"/accounts/{self.account_id}"
+        rep = self.login("riya@example.test")
+        token = self.csrf(rep.get(account_url).data)
+        queued = rep.post(account_url + "/handoffs", data={
+            "csrf_token": token, "revision": 1, "person_id": self.person_id,
+            "ae_id": self.users["ae@example.test"], "outcome": "demo_requested",
+            "context": "Registration demo requested", "next_step": "Prepare the demo",
+        })
+        self.assertEqual(queued.status_code, 303)
+        contact_url = account_url + f"/contacts/{self.person_id}/status"
+        status_codes = []
+
+        class StopDuringDelivery:
+            def deliver(self, key, payload):
+                response = rep.post(contact_url, data={
+                    "csrf_token": token, "revision": 1, "details_revision": 0,
+                    "expected_status": "positive", "status": "do_not_contact",
+                })
+                status_codes.append(response.status_code)
+                return "test-receipt"
+
+        with closing(connect(self.database)) as connection:
+            self.assertEqual(deliver_one(connection, StopDuringDelivery())["status"], "delivered")
+            self.assertEqual(status_codes, [303])
+            row = connection.execute("SELECT outreach_status, do_not_contact FROM people").fetchone()
+            self.assertEqual(tuple(row), ("positive", 1))
 
     def test_meeting_qualification_and_suppression_before_delivery(self):
         account_url = f"/accounts/{self.account_id}"

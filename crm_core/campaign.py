@@ -5,6 +5,8 @@ import json
 from datetime import datetime, timezone
 from typing import NamedTuple, Protocol
 
+from crm_core.outreach_status import event_outreach_status, observed_outreach_status
+
 
 EVENT_OUTCOMES = {"sent": "sent", "replied": "replied", "bounced": "bounced", "unsubscribed": "opted_out"}
 EVENT_TYPES = {*EVENT_OUTCOMES, "opened", "clicked"}
@@ -37,6 +39,7 @@ class CampaignRepository(Protocol):
     def is_blocked(self, account_id, person_id): ...
     def available_people(self, campaign_id): ...
     def insert_member(self, campaign_id, person_id, actor_id, occurred_at): ...
+    def mark_in_sequence(self, person_id): ...
     def membership_exists(self, campaign_id, person_id): ...
     def event_hash(self, event_id): ...
     def event_member(self, member_id): ...
@@ -107,6 +110,8 @@ def enroll(store: CampaignRepository, campaign, person, account, view, actor_id,
     if not matches_view(store, account, view):
         raise CampaignError(403, "This contact is ineligible for the campaign.")
     if store.insert_member(campaign["id"], person["id"], actor_id, occurred_at):
+        if observed_outreach_status(person) == "not_contacted":
+            store.mark_in_sequence(person["id"])
         store.audit(actor_id, account["id"], "campaign_member_added",
                     {"campaign_id": campaign["id"], "person_id": person["id"]}, occurred_at)
     elif not store.membership_exists(campaign["id"], person["id"]):
@@ -116,14 +121,14 @@ def enroll(store: CampaignRepository, campaign, person, account, view, actor_id,
 def plan_sequence_event(event_type, person_status, account_stage, do_not_contact):
     outcome = EVENT_OUTCOMES.get(event_type)
     if event_type == "replied":
-        status = "replied" if not do_not_contact and person_status not in {"positive", "handed_off"} else None
+        status = event_outreach_status(person_status, outcome, restricted=do_not_contact)
         stage = "engaged" if account_stage in WORKABLE_STAGES or account_stage == "working" else None
         return EventPlan(outcome, "inbound", True, status, stage, None)
     if event_type == "sent":
         stage = "working" if account_stage in WORKABLE_STAGES else None
         return EventPlan(outcome, "outbound", False, None, stage, None)
     if event_type in {"bounced", "unsubscribed"}:
-        status = outcome if person_status != "opted_out" or outcome == "opted_out" else None
+        status = event_outreach_status(person_status, outcome, restricted=do_not_contact)
         reason = "opt_out" if outcome == "opted_out" else "bounced"
         return EventPlan(outcome, "inbound", True, status, None, reason)
     return EventPlan(None, None, False, None, None, None)
@@ -155,7 +160,8 @@ def record_sequence_event(store: CampaignRepository, event, received_at):
     member = store.event_member(member_id)
     if member is None:
         raise CampaignError(404, "Campaign member not found.")
-    plan = plan_sequence_event(event_type, member["status"], member["stage"], member["do_not_contact"])
+    restricted = member["do_not_contact"] or (event_type == "replied" and store.is_blocked(member["account_id"], member["id"]))
+    plan = plan_sequence_event(event_type, observed_outreach_status(member), member["stage"], restricted)
     actor_id = None
     if plan.outcome:
         actor = store.system_actor()

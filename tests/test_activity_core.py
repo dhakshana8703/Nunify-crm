@@ -9,6 +9,7 @@ class InMemoryActivities:
     def __init__(self):
         self.saved = []
         self.restriction = None
+        self.outreach_status = "not_contacted"
 
     def previous_activity(self, actor_id, key):
         return next(({"request_hash": item.request_hash} for item in self.saved
@@ -16,7 +17,8 @@ class InMemoryActivities:
 
     def person_for(self, account_id, person_id):
         if (account_id, person_id) == (10, 5):
-            return {"id": 5, "name": "Example Contact", "email": "person@example.test", "do_not_contact": 0}
+            return {"id": 5, "name": "Example Contact", "email": "person@example.test",
+                    "do_not_contact": 0, "outreach_status": self.outreach_status}
         return None
 
     def restriction_for(self, account_id, person_id):
@@ -56,3 +58,18 @@ class ActivityCoreTest(unittest.TestCase):
                          ("inbound", "opted_out", "person@example.test"))
         self.assertTrue(change.do_not_contact)
         self.assertIsNone(change.due_on)
+
+    def test_r202_late_bounce_preserves_opt_out_and_keeps_the_stop_flag(self):
+        self.store.outreach_status = "opted_out"
+        self.store.restriction = "Opted out"
+        bounce = replace(self.call, channel="email", outcome="bounced", due_tomorrow=False)
+        self.assertTrue(record_activity(self.store, self.account, bounce, self.at))
+        (change,) = self.store.saved
+        self.assertIsNone(change.person_status)
+        self.assertTrue(change.do_not_contact)
+
+    def test_r202_late_inbound_reply_keeps_delivered_handoff_status(self):
+        self.store.outreach_status = "handed_off"
+        reply = replace(self.call, channel="email", outcome="replied", due_tomorrow=False)
+        self.assertTrue(record_activity(self.store, self.account, reply, self.at))
+        self.assertIsNone(self.store.saved[0].person_status)

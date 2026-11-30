@@ -7,7 +7,7 @@ from typing import Protocol
 from uuid import UUID
 
 from crm_core.contacts import normalized_linkedin_profile
-from crm_core.suppression import BLOCKED_CONTACT_STATUSES as BLOCKED_STATUSES
+from crm_core.outreach_status import BLOCKED_OUTREACH_STATUSES as BLOCKED_STATUSES
 from crm_core.suppression import contact_has_restriction, saved_address_is_blocked as _blocked
 from organization_identity import is_platform_domain as _platform
 from organization_identity import matches_domain, organization_host
