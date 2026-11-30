@@ -14,6 +14,7 @@
   </fieldset>
 {% endmacro %}
 
+{# On a contact page, the activity route supplies the contact ID. #}
 {% set activity_action = url_for('workflow.log_contact_activity', account_id=account.id, person_id=activity_contact.id)
     if activity_contact else url_for('workflow.log_activity', account_id=account.id) %}
 <form class="workflow-form workflow-panel-body" data-activity-form data-account-name="{{ account.name }}"
