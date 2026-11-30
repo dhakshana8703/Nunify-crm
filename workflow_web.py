@@ -20,7 +20,7 @@ from crm_core.activity import (
     ActivityConflict, ActivitySubmission, InvalidActivity, OutreachBlocked,
     contact_for_submission, record_activity,
 )
-from crm_core.agenda import open_followups, queue_items
+from crm_core.agenda import delegated_followups, open_followups, queue_items
 from crm_core.assignment import (
     AllocationDenied, AssignmentBlocked, InvalidAssignment, StaleAssignment, apply_round_robin, assign_account,
     assign_selected, assignment_rows, bulk_selection, pool_accounts, require_active_owner, require_preview_owner,
@@ -37,8 +37,9 @@ from crm_core.contacts import (
 )
 from crm_core.outreach_status import BLOCKED_OUTREACH_STATUSES, OUTREACH_STATUSES
 from crm_core.tasks import (
-    InvalidTask, MissingWork, TaskConflict, TaskSubmission, account_date, acknowledge_reply as acknowledge_reply_rule,
-    create_task as create_task_rule, find_reply, find_task, update_task as update_task_rule,
+    InvalidTask, MissingWork, TaskAccessDenied, TaskConflict, TaskSubmission, account_date,
+    acknowledge_reply as acknowledge_reply_rule, can_manage_task, create_task as create_task_rule,
+    find_reply, find_task, reassign_task, update_task as update_task_rule,
 )
 from crm_store import connect
 from source_ops import account_sources
@@ -126,6 +127,14 @@ def account_required(account_id, *, write=False):
         abort(403)
     except AccountUnassigned as error:
         abort(409, str(error))
+
+
+def current_user_for_write(connection):
+    user = active_session_user(connection, g.crm_user["id"])
+    if user is None:
+        abort(403)
+    g.crm_user = user
+    return user
 
 
 def show_suppressed():
@@ -256,14 +265,24 @@ def today():
     queue_day = day + timedelta(days=1) if bucket == "tomorrow" else day
     accounts = readable_accounts()
     store = SqlWorkStore(db())
+    user = g.crm_user
+    observed = now()
+    sdr_id = user["id"] if user["role"] == "sdr" else None
     sdr_options, selected_sdr = (), None
     if bucket == "all_open":
         sdr_options = store.sdr_queue_options()
         selected_sdr = _queue_sdr_id(sdr_options, request.args.get("sdr"))
-        rows = open_followups(store, accounts, selected_sdr, g.crm_user["timezone"], now())
+        rows = open_followups(store, accounts, selected_sdr, user["timezone"], observed)
     else:
-        rows = queue_items(store, accounts, bucket, day, g.crm_user["timezone"], now(),
-                           current_app.config["PLANNING_MONTHS_MIN"], current_app.config["PLANNING_MONTHS_MAX"])
+        rows = queue_items(store, accounts, bucket, day, user["timezone"], observed,
+                           current_app.config["PLANNING_MONTHS_MIN"], current_app.config["PLANNING_MONTHS_MAX"],
+                           sdr_id=sdr_id)
+        if sdr_id is not None:
+            visible_ids = {account["id"] for account in accounts}
+            delegated = [task for task in store.open_tasks(sdr_id) if task["account_id"] not in visible_ids]
+            task_accounts = {account_id: account_rows(db(), day.isoformat(), account_id)
+                             for account_id in {task["account_id"] for task in delegated}}
+            rows.extend(delegated_followups(store, delegated, task_accounts, bucket, user["timezone"], observed))
     owned_account_ids = {account["id"] for account in accounts if account["owner_id"]}
     for row in rows:
         row["can_log_activity"] = row["account_id"] in owned_account_ids
@@ -275,9 +294,10 @@ def today():
         "account": lambda row: (row["account_name"].casefold(), row["priority"]),
         "due": lambda row: (row["due_on"] or "9999", row["priority"]),
     }, "priority")
+    task_assignees = [row for row in store.sdr_queue_options() if row["active"]] if user["role"] == "manager" else ()
     return render_template("today.html", **context, local_day=day.isoformat(), queue_day=queue_day.isoformat(),
                            bucket=bucket, has_work_accounts=bool(accounts),
-                           sdr_options=sdr_options, selected_sdr=selected_sdr)
+                           sdr_options=sdr_options, selected_sdr=selected_sdr, task_assignees=task_assignees)
 
 
 @bp.get("/my-accounts")
@@ -397,7 +417,7 @@ def _work_request():
         yield
     except (InvalidAssignment, InvalidContact, InvalidTask) as error:
         abort(400, str(error))
-    except (AllocationDenied, ContactRestricted, OutreachBlocked, SalesQueueDenied) as error:
+    except (AllocationDenied, ContactRestricted, OutreachBlocked, SalesQueueDenied, TaskAccessDenied) as error:
         abort(403, str(error) or None)
     except (AssignmentBlocked, ContactConflict, StaleAssignment, TaskConflict) as error:
         abort(409, str(error))
@@ -519,10 +539,7 @@ def log_activity(account_id, person_id=None):
     connection = db()
     try:
         with transaction(connection):
-            user = active_session_user(connection, g.crm_user["id"])
-            if user is None:
-                abort(403)
-            g.crm_user = user
+            user = current_user_for_write(connection)
             account = account_required(account_id, write=True)
             if person_id is not None and "person_id" in request.form:
                 abort(400, "This form uses the contact from the contact page.")
@@ -610,16 +627,17 @@ def update_contact_status(account_id, person_id):
 
 @bp.post("/accounts/<int:account_id>/tasks")
 def create_task(account_id):
-    user = g.crm_user
     title = submitted("title", max_length=180, required=True)
     due_on = submitted("due_on", max_length=10, required=True)
     key = submitted("action_key", max_length=64, required=True)
     person_key = submitted("person_id", max_length=32)
-    data = TaskSubmission(user["id"], user["timezone"], request.form.get("revision", type=int), key, person_key,
-                          title, due_on)
     connection = db()
     with _work_request(), transaction(connection):
+        user = current_user_for_write(connection)
         account = account_required(account_id, write=True)
+        data = TaskSubmission(user["id"], user["timezone"], request.form.get("revision", type=int), key, person_key,
+                              title, due_on, kind=submitted("kind", max_length=20) or "other",
+                              note=submitted("note", max_length=4000))
         person_id = create_task_rule(SqlWorkStore(connection), account, data, now())
     flash("Follow-up added.", "success")
     if request.form.get("return_to") == "contact" and person_id is not None:
@@ -633,16 +651,35 @@ def update_task(task_id):
     connection = db()
     store = SqlWorkStore(connection)
     return_to = {}
-    if request.form.get("bucket") == "all_open":
-        staff_required()
-        return_to["bucket"] = "all_open"
-        selected_sdr = _queue_sdr_id(store.sdr_queue_options(), request.form.get("sdr"))
-        if selected_sdr is not None:
-            return_to["sdr"] = selected_sdr
     with _work_request(), transaction(connection):
+        user = current_user_for_write(connection)
+        bucket = request.form.get("bucket")
+        if bucket == "all_open":
+            staff_required()
+            return_to["bucket"] = bucket
+            selected_sdr = _queue_sdr_id(store.sdr_queue_options(), request.form.get("sdr"))
+            if selected_sdr is not None:
+                return_to["sdr"] = selected_sdr
+        elif bucket == "tomorrow":
+            return_to["bucket"] = bucket
         task = find_task(store, task_id)
-        account = account_required(task["account_id"], write=True)
-        update_task_rule(store, task, account, action, request.form.get("due_on"), g.crm_user["timezone"], now())
+        if user["role"] == "sdr" and task["owner_id"] == user["id"]:
+            account = account_rows(connection, user_day().isoformat(), task["account_id"])
+            if account is None:
+                abort(404)
+            if not account["owner_id"]:
+                abort(409, "Assign this account before recording work.")
+        else:
+            account = account_required(task["account_id"], write=True)
+        if user["role"] == "sdr" and not can_manage_task(task, account, user["id"]):
+            abort(403)
+        observed = now()
+        if action == "reassign":
+            reassign_task(store, task, account, user, request.form.get("owner_id", type=int),
+                          request.form.get("expected_owner_id", type=int), observed)
+        else:
+            update_task_rule(store, task, account, action, request.form.get("due_on"), user["timezone"], observed,
+                             snooze_days=request.form.get("snooze_days"))
     return redirect(url_for("workflow.today", **return_to), code=303)
 
 

@@ -213,6 +213,43 @@ class TeamFollowUpQueueTest(unittest.TestCase):
         self.assertNotIn(TOMORROW_TASK.encode(), manager.get(selected).data)
         self.assertIn(TOMORROW_TASK.encode(), manager.get(self.selected_queue("jordan")).data)
 
+    def test_r204_manager_delegates_one_task_without_granting_company_access(self):
+        manager = self.login("manager", "/assignment")
+        riya = self.login("riya", "/today")
+        jordan = self.login("jordan", "/today")
+        self.assign(manager, self.company, "riya")
+        title = "Delegated event research"
+        self.create_follow_up(riya, self.company, title, OBSERVED.date().isoformat())
+        with closing(connect(self.database, read_only=True)) as db:
+            task_id = db.execute("SELECT id FROM tasks WHERE title = ?", (title,)).fetchone()[0]
+        action = f"/tasks/{task_id}"
+        reassignment = {"action": "reassign", "owner_id": self.users["jordan"]["id"],
+                        "expected_owner_id": self.users["riya"]["id"]}
+        riya_fields = self.form_data(riya.get("/today"), action)
+        self.assertEqual(riya.post(action, data={**riya_fields, **reassignment}).status_code, 403)
+        manager_fields = self.form_data(manager.get(ALL_OPEN), action)
+        result = manager.post(action, data={**manager_fields, **reassignment})
+        self.assertEqual(result.status_code, 303)
+        self.assertEqual(manager.post(action, data={**manager_fields, **reassignment,
+                                                   "owner_id": self.users["riya"]["id"]}).status_code, 409)
+        self.assertNotIn(title.encode(), riya.get("/today").data)
+        self.assertEqual(riya.post(action, data={**riya_fields, "action": "complete"}).status_code, 403)
+        page = jordan.get("/today")
+        task = self.task_row(page, title)
+        self.assertNotIn(f'href="/accounts/{self.company}"'.encode(), task)
+        self.assertNotIn(b"Log activity", task)
+        self.assertEqual(jordan.get(f"/accounts/{self.company}").status_code, 403)
+        jordan_fields = self.form_data(page, action)
+        snoozed = jordan.post(action, data={**jordan_fields, "action": "snooze", "snooze_days": "3"})
+        self.assertEqual(snoozed.status_code, 303)
+        with closing(connect(self.database, read_only=True)) as db:
+            task = db.execute("SELECT owner_id, due_on, status FROM tasks WHERE id = ?", (task_id,)).fetchone()
+            self.assertEqual(tuple(task), (self.users["jordan"]["id"], "2026-11-30", "snoozed"))
+            owner = db.execute("SELECT owner_id FROM account_work WHERE account_id = ?", (self.company,)).fetchone()
+            self.assertEqual(owner[0], self.users["riya"]["id"])
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM audit_events WHERE action = 'task_reassigned'").fetchone()[0], 1)
+        self.assertEqual(jordan.post(action, data={**jordan_fields, "action": "complete"}).status_code, 303)
+
 
 @unittest.skipUnless(TEST_URL, "Set CRM_TEST_POSTGRES_URL for disposable PostgreSQL.")
 class PostgresTeamFollowUpQueueTest(PostgresDatabase, TeamFollowUpQueueTest):

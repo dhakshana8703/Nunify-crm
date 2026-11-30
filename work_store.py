@@ -27,9 +27,11 @@ class SqlWorkStore:
 
     def save_task(self, task, occurred_at):
         task_id = self.connection.execute("""
-            INSERT INTO tasks(account_id, person_id, owner_id, title, due_on, created_by, request_key, request_hash)
-            VALUES (:account_id, :person_id, :owner_id, :title, :due_on, :actor_id, :key, :request_hash)
-        """, task).lastrowid
+            INSERT INTO tasks(account_id, person_id, owner_id, title, kind, note, due_on, due_at,
+                              created_at, created_by, request_key, request_hash)
+            VALUES (:account_id, :person_id, :owner_id, :title, :kind, :note, :due_on, :due_at,
+                    :created_at, :actor_id, :key, :request_hash)
+        """, dict(task, created_at=timestamp(occurred_at))).lastrowid
         audit(self.connection, task["actor_id"], task["account_id"], "task_created", {
             "task_id": task_id, "person_id": task["person_id"], "owner_id": task["owner_id"], "due_on": task["due_on"],
         }, occurred_at)
@@ -40,12 +42,27 @@ class SqlWorkStore:
             WHERE t.id = ? AND p.deleted_at IS NULL
         """, (task_id,)).fetchone()
 
-    def complete_task(self, task_id):
-        self.connection.execute("UPDATE tasks SET status = 'done' WHERE id = ?", (task_id,))
+    def complete_task(self, task_id, occurred_at):
+        self.connection.execute("""
+            UPDATE tasks SET status = 'done', completed_at = ? WHERE id = ? AND status != 'done'
+        """, (timestamp(occurred_at), task_id))
 
-    def snooze_task(self, task_id, due_on):
-        self.connection.execute("UPDATE tasks SET status = 'snoozed', due_on = ? WHERE id = ? AND status != 'done'",
-                                (due_on, task_id))
+    def snooze_task(self, task_id, due_on, due_at):
+        self.connection.execute("""
+            UPDATE tasks SET status = 'snoozed', due_on = ?, due_at = ? WHERE id = ? AND status != 'done'
+        """, (due_on, due_at, task_id))
+
+    def task_assignee(self, user_id):
+        return self.connection.execute("""
+            SELECT id, name, role, active, timezone FROM users WHERE id = ? AND role = 'sdr' AND active = 1
+        """, (user_id,)).fetchone()
+
+    def reassign_task(self, task, owner_id, actor_id, occurred_at):
+        previous_owner_id = task["owner_id"]
+        self.connection.execute("UPDATE tasks SET owner_id = ? WHERE id = ?", (owner_id, task["id"]))
+        audit(self.connection, actor_id, task["account_id"], "task_reassigned", {
+            "task_id": task["id"], "previous_owner_id": previous_owner_id, "owner_id": owner_id,
+        }, occurred_at)
 
     def activity(self, activity_id):
         return self.connection.execute("""
@@ -110,7 +127,8 @@ class SqlWorkStore:
         owner_filter = " AND t.owner_id = ?" if owner_id is not None else ""
         parameters = (owner_id,) if owner_id is not None else ()
         return self.connection.execute(f"""
-            SELECT t.id, t.account_id, t.person_id, t.title, t.due_on, t.status, u.name AS owner_name
+            SELECT t.id, t.account_id, t.person_id, t.owner_id, t.title, t.kind, t.note, t.due_on, t.status,
+                   u.name AS owner_name
             FROM tasks t JOIN users u ON u.id = t.owner_id
             WHERE u.role = 'sdr' AND t.status IN ('open', 'snoozed'){owner_filter}
             ORDER BY t.due_on, t.id

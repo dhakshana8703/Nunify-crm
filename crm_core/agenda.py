@@ -5,7 +5,7 @@ from datetime import date, datetime, timedelta
 from typing import Protocol
 
 from crm_core.activity import REPLIES
-from crm_core.tasks import account_date
+from crm_core.tasks import account_date, can_manage_task
 
 
 class AgendaStore(Protocol):
@@ -29,22 +29,38 @@ def open_followups(store: AgendaStore, accounts, owner_id, actor_timezone, curre
         account = accounts_by_id.get(task["account_id"])
         if account is None or store.restriction_for(task["account_id"], task["person_id"]):
             continue
-        local_day = account_date(account, actor_timezone, current_time).isoformat()
-        overdue = task["due_on"] < local_day
-        rows.append({
-            "account_id": account["id"],
-            "account_name": account["name"],
-            "task_id": task["id"],
-            "reply_id": None,
-            "person_id": task["person_id"],
-            "title": task["title"],
-            "due_on": task["due_on"],
-            "owner_name": task["owner_name"],
-            "status": task["status"],
-            "local_day": local_day,
-            "priority": 1 if overdue else 2,
-            "reason": "Overdue" if overdue else "Follow-up",
-        })
+        local_day = account_date(account, actor_timezone, current_time)
+        rows.append(_task_row(task, account, local_day, reason="Follow-up"))
+    return rows
+
+
+def _task_row(task, account, local_day, *, reason="Follow-up due", task_only=False):
+    fields = dict(task)
+    local_day = local_day.isoformat()
+    overdue = task["due_on"] < local_day
+    return {
+        "account_id": account["id"], "account_name": account["name"], "task_id": task["id"], "reply_id": None,
+        "person_id": None if task_only else task["person_id"], "title": task["title"], "due_on": task["due_on"],
+        "owner_id": task["owner_id"], "owner_name": fields.get("owner_name", ""), "status": task["status"],
+        "kind": task["kind"], "note": "" if task_only else task["note"], "local_day": local_day,
+        "task_only": task_only, "priority": 1 if overdue else 2, "reason": "Overdue" if overdue else reason,
+    }
+
+
+def _visible_due(task, local_day, bucket):
+    due = task["due_on"]
+    return due == (local_day + timedelta(days=1)).isoformat() if bucket == "tomorrow" else due <= local_day.isoformat()
+
+
+def delegated_followups(store: AgendaStore, tasks, accounts, bucket, actor_timezone, current_time):
+    rows = []
+    for task in tasks:
+        account = accounts.get(task["account_id"])
+        if account is None or not account["owner_id"] or store.restriction_for(account["id"], task["person_id"]):
+            continue
+        local_day = account_date(account, actor_timezone, current_time)
+        if _visible_due(task, local_day, bucket):
+            rows.append(_task_row(task, account, local_day, task_only=True))
     return rows
 
 
@@ -53,28 +69,29 @@ def _offset_months(day, count):
     return date(year, month + 1, min(day.day, calendar.monthrange(year, month + 1)[1]))
 
 
-def queue_items(store: AgendaStore, accounts, bucket, day, actor_timezone, current_time, min_months, max_months):
+def queue_items(store: AgendaStore, accounts, bucket, day, actor_timezone, current_time, min_months, max_months,
+                *, sdr_id=None):
     rows = []
     start = _offset_months(day, min_months).isoformat()
     end = _offset_months(day, max_months).isoformat()
     for account in accounts:
         account_id = account["id"]
-        task_day = account_date(account, actor_timezone, current_time) + timedelta(days=int(bucket == "tomorrow"))
-        queue_iso = task_day.isoformat()
+        local_day = account_date(account, actor_timezone, current_time)
+        task_day = local_day + timedelta(days=int(bucket == "tomorrow"))
         base = {"account_id": account_id, "account_name": account["name"], "task_id": None, "reply_id": None,
                 "person_id": None}
         for task in store.due_tasks(account_id, task_day):
-            if bucket == "tomorrow" and task["due_on"] != queue_iso:
+            if not _visible_due(task, local_day, bucket):
                 continue
-            if account["relation"] == "Coverage":
+            if sdr_id is not None and not can_manage_task(task, account, sdr_id):
+                continue
+            if account["relation"] == "Coverage" and (sdr_id is None or task["owner_id"] != sdr_id):
                 grant = store.coverage_for(account, current_time)
                 if not grant or account_date(account, actor_timezone, datetime.fromisoformat(grant["ends_at"])) < task_day:
                     continue
             if store.restriction_for(account_id, task["person_id"]):
                 continue
-            overdue = task["due_on"] < queue_iso
-            rows.append(dict(base, title=task["title"], due_on=task["due_on"], task_id=task["id"], person_id=task["person_id"],
-                             priority=1 if overdue else 2, reason="Overdue" if overdue else "Follow-up due"))
+            rows.append(_task_row(task, account, local_day))
         if bucket == "tomorrow" or not account["owner_id"]:
             continue
         for reply in store.pending_replies(account_id, REPLIES):

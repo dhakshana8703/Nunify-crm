@@ -60,6 +60,11 @@
   {% if blocked %}<span class="workflow-badge is-blocked">Suppressed</span>{% endif %}
 {%- endmacro %}
 
+{% macro task_details(kind, note) -%}
+  {% if kind and kind != 'other' %}<p>{{ 'LinkedIn' if kind == 'linkedin' else label(kind) }}</p>{% endif %}
+  {% if note %}<p>{{ note }}</p>{% endif %}
+{%- endmacro %}
+
 {% macro task_form(account_id, revision, action_key, local_day, contacts=(), person=None) %}
   <details class="workflow-panel-body workflow-detail-form">
     <summary>Add follow-up</summary>
@@ -74,6 +79,15 @@
       <div class="workflow-form-grid">
         <label>Next action <input name="title" maxlength="180" required></label>
         <label>Due date <input type="date" name="due_on" min="{{ local_day }}" required></label>
+        <label>Task type
+          <select name="kind">
+            <option value="other">Other</option>
+            <option value="call">Call</option>
+            <option value="email">Email</option>
+            <option value="linkedin">LinkedIn</option>
+            <option value="research">Research</option>
+          </select>
+        </label>
         {% if not person and contacts %}
           <label>Contact
             <select name="person_id">
@@ -83,6 +97,7 @@
           </label>
         {% endif %}
       </div>
+      <label>Note <textarea name="note" rows="2" maxlength="4000"></textarea></label>
       <div><button type="submit" class="button button-primary">Add follow-up</button></div>
     </form>
   </details>

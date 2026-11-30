@@ -1,6 +1,7 @@
 """Persist an activity and its related work on one SQL transaction."""
 
 from crm_core.activity import ActivityChange
+from crm_core.task_fields import activity_task_kind, task_due_at
 from workflow_store import save_suppression_rule, suppression_reason, timestamp
 
 
@@ -24,18 +25,24 @@ class SqlActivityStore:
 
     def save(self, change: ActivityChange):
         data = change.submission
+        created_at = timestamp(change.saved_at)
         activity_id = self.connection.execute("""
             INSERT INTO activities(account_id, person_id, actor_id, channel, outcome, direction, note,
                                    occurred_at, request_key, request_hash, source)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'manual')
         """, (change.account_id, change.person_id, data.actor_id, data.channel, data.outcome, change.direction,
-              data.note, timestamp(change.saved_at), data.key, change.request_hash)).lastrowid
+              data.note, created_at, data.key, change.request_hash)).lastrowid
         if change.due_on:
+            owner = self.connection.execute("SELECT timezone FROM users WHERE id = ?", (change.task_owner_id,)).fetchone()
+            owner_timezone = owner["timezone"] if owner else None
+            due_at = task_due_at(change.due_on, owner_timezone or data.actor_timezone)
             self.connection.execute("""
-                INSERT INTO tasks(account_id, person_id, owner_id, activity_id, title, due_on)
-                VALUES (?, ?, ?, ?, ?, ?)
+                INSERT INTO tasks(account_id, person_id, owner_id, activity_id, title, kind, note, due_on, due_at,
+                                  created_at, created_by)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (change.account_id, change.person_id, change.task_owner_id, activity_id,
-                  change.task_title, change.due_on))
+                  change.task_title, activity_task_kind(data.channel), data.note, change.due_on, due_at,
+                  created_at, data.actor_id))
         if change.person_status or change.do_not_contact:
             self.connection.execute("""
                 UPDATE people SET outreach_status = COALESCE(?, outreach_status), status = COALESCE(?, status),

@@ -1,4 +1,7 @@
+import hashlib
+import json
 import unittest
+from dataclasses import replace
 from datetime import date, datetime, timezone
 
 
@@ -11,6 +14,8 @@ class MemoryWork:
         self.tasks = []
         self.snoozes = []
         self.completed = []
+        self.reassigned = []
+        self.assignees = {8: {"role": "sdr", "active": 1}, 9: {"role": "sdr", "active": 0}}
         self.contacts = []
         self.blocked = None
 
@@ -26,11 +31,17 @@ class MemoryWork:
     def save_task(self, task, occurred_at):
         self.tasks.append(task)
 
-    def complete_task(self, task_id):
-        self.completed.append(task_id)
+    def complete_task(self, task_id, occurred_at=None):
+        self.completed.append((task_id, occurred_at))
 
-    def snooze_task(self, task_id, due_on):
-        self.snoozes.append((task_id, due_on))
+    def snooze_task(self, task_id, due_on, due_at=None):
+        self.snoozes.append((task_id, due_on, due_at))
+
+    def task_assignee(self, owner_id):
+        return self.assignees.get(owner_id)
+
+    def reassign_task(self, task, owner_id, actor_id, occurred_at):
+        self.reassigned.append((task["id"], owner_id, actor_id, occurred_at))
 
     def acknowledge_reply(self, activity_id, actor_id, occurred_at):
         self.acknowledged = (activity_id, actor_id, occurred_at)
@@ -66,10 +77,80 @@ class WorkflowCoreTest(unittest.TestCase):
         self.assertEqual(create_task(store, ACCOUNT, task, NOW), 10)
         self.assertEqual(create_task(store, ACCOUNT, task, NOW), 10)
         self.assertEqual([(row["owner_id"], row["actor_id"]) for row in store.tasks], [(7, 8)])
+        legacy_hash = hashlib.sha256(json.dumps([31, "10", "Send the deck", "2026-11-22"]).encode()).hexdigest()
+        self.assertEqual(store.tasks[0]["request_hash"], legacy_hash)
+        self.assertEqual((store.tasks[0]["kind"], store.tasks[0]["note"], store.tasks[0]["due_at"]),
+                         ("other", "", "2026-11-22T00:00:00+05:30"))
         with self.assertRaises(TaskConflict):
             create_task(store, ACCOUNT, TaskSubmission(8, "Asia/Kolkata", 2, "new", "", "A different task", "2026-11-22"), NOW)
         update_task(store, {"id": 12, "person_id": 10, "status": "open"}, ACCOUNT, "snooze", "", "UTC", NOW)
-        self.assertEqual(store.snoozes, [(12, "2026-11-23")])
+        self.assertEqual(store.snoozes, [(12, "2026-11-23", "2026-11-23T00:00:00+05:30")])
+
+    def test_task_metadata_is_preserved_and_changes_are_not_a_replay(self):
+        from crm_core.tasks import InvalidTask, TaskConflict, TaskSubmission, create_task
+
+        store = MemoryWork()
+        task = TaskSubmission(8, "UTC", 2, "using-metadata", "10", "Send deck", "2026-11-22",
+                              kind="email", note="Include the pricing sheet")
+        self.assertEqual(create_task(store, ACCOUNT, task, NOW), 10)
+        self.assertEqual(create_task(store, ACCOUNT, task, NOW), 10)
+        saved, = store.tasks
+        self.assertEqual((saved["kind"], saved["note"]), ("email", "Include the pricing sheet"))
+        with self.assertRaises(TaskConflict):
+            create_task(store, ACCOUNT, replace(task, note="Different note"), NOW)
+        with self.assertRaises(InvalidTask):
+            create_task(store, ACCOUNT, replace(task, key="invalid-kind", kind="meet"), NOW)
+
+    def test_task_snooze_presets_use_account_calendar(self):
+        from crm_core.tasks import InvalidTask, update_task
+
+        store = MemoryWork()
+        task = {"id": 12, "person_id": 10, "status": "open"}
+        for days, day in ((1, 23), (3, 25), (7, 29)):
+            update_task(store, task, ACCOUNT, "snooze", "", "UTC", NOW, snooze_days=str(days))
+            self.assertEqual(store.snoozes[-1], (12, f"2026-11-{day}", f"2026-11-{day}T00:00:00+05:30"))
+        with self.assertRaises(InvalidTask):
+            update_task(store, task, ACCOUNT, "snooze", "", "UTC", NOW, snooze_days="2")
+        with self.assertRaises(InvalidTask):
+            update_task(store, task, ACCOUNT, "snooze", "2026-11-23", "UTC", NOW, snooze_days=3)
+        self.assertEqual(len(store.snoozes), 3)
+
+    def test_task_reassignment_checks_manager_target_owner_state_and_suppression(self):
+        from crm_core.activity import OutreachBlocked
+        from crm_core.tasks import InvalidTask, TaskAccessDenied, TaskConflict, can_manage_task, reassign_task
+
+        store = MemoryWork()
+        task = {"id": 12, "account_id": 31, "owner_id": 7, "person_id": 10, "status": "open"}
+        manager = {"id": 2, "role": "manager"}
+        for role in ("sdr", "admin", "ae"):
+            with self.subTest(role=role), self.assertRaises(TaskAccessDenied):
+                reassign_task(store, task, ACCOUNT, {"id": 7, "role": role}, 8, 7, NOW)
+        with self.assertRaises(InvalidTask):
+            reassign_task(store, task, ACCOUNT, manager, 9, 7, NOW)
+        with self.assertRaises(TaskConflict):
+            reassign_task(store, task, ACCOUNT, manager, 8, 11, NOW)
+        with self.assertRaises(TaskConflict):
+            reassign_task(store, dict(task, status="done"), ACCOUNT, manager, 8, 7, NOW)
+        store.blocked = "Do not contact"
+        with self.assertRaises(OutreachBlocked):
+            reassign_task(store, task, ACCOUNT, manager, 8, 7, NOW)
+        self.assertEqual(store.reassigned, [])
+        store.blocked = None
+        self.assertTrue(reassign_task(store, task, ACCOUNT, manager, 8, 7, NOW))
+        self.assertEqual(store.reassigned, [(12, 8, 2, NOW)])
+        moved = dict(task, owner_id=8)
+        self.assertFalse(reassign_task(store, moved, ACCOUNT, manager, 8, 8, NOW))
+        self.assertTrue(can_manage_task(moved, ACCOUNT, 8))
+        self.assertTrue(can_manage_task(task, ACCOUNT, 9))
+        self.assertFalse(can_manage_task(moved, ACCOUNT, 7))
+
+    def test_due_timestamp_uses_the_offset_on_the_due_day(self):
+        from crm_core.task_fields import activity_task_kind, task_due_at
+
+        self.assertEqual(task_due_at("2026-11-01", "America/New_York"), "2026-11-01T00:00:00-04:00")
+        self.assertEqual(task_due_at("2026-11-02", "America/New_York"), "2026-11-02T00:00:00-05:00")
+        self.assertEqual(activity_task_kind("linkedin"), "linkedin")
+        self.assertEqual(activity_task_kind("meeting"), "other")
 
     def test_suppression_blocks_snoozing_but_allows_completing(self):
         from crm_core.activity import OutreachBlocked
@@ -82,7 +163,8 @@ class WorkflowCoreTest(unittest.TestCase):
             update_task(store, task, ACCOUNT, "snooze", "", "UTC", NOW)
         update_task(store, task, ACCOUNT, "complete", "", "UTC", NOW)
         self.assertEqual(store.snoozes, [])
-        self.assertEqual(store.completed, [12])
+        update_task(store, dict(task, status="done"), ACCOUNT, "complete", "", "UTC", NOW)
+        self.assertEqual(store.completed, [(12, NOW)])
 
     def test_contact_commands_protect_source_email_and_contact_status(self):
         from crm_core.contacts import ContactConflict, ContactRestricted, add_contact, edit_contact, update_status

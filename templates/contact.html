@@ -1,5 +1,5 @@
 {% extends 'base.html' %}
-{% from 'workflow_ui.html' import csrf, label, outreach_badges, task_form with context %}
+{% from 'workflow_ui.html' import csrf, label, outreach_badges, task_details, task_form with context %}
 
 {% block title %}{{ 'Suppressed contact' if blocked else contact.name }} | Nunify CRM{% endblock %}
 
@@ -121,7 +121,11 @@
       <ul class="workflow-list workflow-compact-list">
         {% for task in tasks %}
           <li class="workflow-row">
-            <div><h3>{{ task.title }}</h3><p>{{ task.owner_name }} · <time datetime="{{ task.due_on }}">{{ task.due_on }}</time></p></div>
+            <div>
+              <h3>{{ task.title }}</h3>
+              <p>{{ task.owner_name }} · <time datetime="{{ task.due_on }}">{{ task.due_on }}</time></p>
+              {{ task_details(task.kind, task.note) }}
+            </div>
             <span class="workflow-badge">{{ label(task.status) }}</span>
           </li>
         {% else %}

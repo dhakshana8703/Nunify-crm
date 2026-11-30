@@ -3,7 +3,7 @@
 import json
 from contextlib import contextmanager
 from datetime import datetime, timezone
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from werkzeug.security import generate_password_hash
 
@@ -14,6 +14,7 @@ from crm_core.growth import ACCOUNT_STAGES, EMAIL
 from crm_core.outreach_status import BLOCKED_OUTREACH_STATUSES, OUTREACH_STATUSES, normalize_legacy_outreach_status
 from crm_core.suppression import contact_has_restriction, matching_rule
 from crm_core.suppression_metadata import REASON_CODES, legacy_reason_metadata, rule_reason_text
+from crm_core.task_fields import TASK_KINDS, activity_task_kind, task_due_at
 from organization_identity import matches_domain
 from account_identity_schema import initialize_account_identity
 from account_redirects import account_aliases
@@ -35,6 +36,13 @@ OUTREACH_STATUS_COLUMN = "TEXT NOT NULL DEFAULT 'not_contacted' CHECK (outreach_
     f"'{state}'" for state in OUTREACH_STATUSES
 ) + "))"
 ACTIVITY_SOURCE_COLUMN = "TEXT NOT NULL DEFAULT 'manual' CHECK (source IN ('manual', 'webhook'))"
+TASK_KIND_COLUMN = "TEXT NOT NULL DEFAULT 'other' CHECK (kind IN (" + ", ".join(
+    f"'{kind}'" for kind in TASK_KINDS
+) + "))"
+TASK_METADATA_COLUMNS = {
+    "kind": TASK_KIND_COLUMN, "note": "TEXT NOT NULL DEFAULT ''", "due_at": "TEXT",
+    "created_at": "TEXT", "completed_at": "TEXT",
+}
 SUPPRESSION_SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS suppression (
     id INTEGER PRIMARY KEY,
@@ -117,6 +125,11 @@ CREATE TABLE IF NOT EXISTS tasks (
     title TEXT NOT NULL,
     due_on TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'done', 'snoozed')),
+    kind {TASK_METADATA_COLUMNS["kind"]},
+    note {TASK_METADATA_COLUMNS["note"]},
+    due_at {TASK_METADATA_COLUMNS["due_at"]},
+    created_at {TASK_METADATA_COLUMNS["created_at"]},
+    completed_at {TASK_METADATA_COLUMNS["completed_at"]},
     created_by INTEGER REFERENCES users(id),
     request_key TEXT,
     request_hash TEXT
@@ -299,6 +312,72 @@ def _migrate_activity_source(connection):
         """)
 
 
+def _recorded_task_time(value):
+    try:
+        observed = datetime.fromisoformat(value)
+        return timestamp(observed) if observed.tzinfo is not None else None
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _task_creation_audit(connection):
+    observed = {}
+    for event in connection.execute("""
+        SELECT actor_id, details, created_at FROM audit_events WHERE action = 'task_created' ORDER BY id
+    """):
+        try:
+            task_id = json.loads(event["details"])["task_id"]
+        except (TypeError, ValueError, KeyError):
+            continue
+        created_at = _recorded_task_time(event["created_at"])
+        if type(task_id) is int and created_at:
+            observed.setdefault((task_id, event["actor_id"]), created_at)
+    return observed
+
+
+def _backfill_task_due_at(due_on, timezone_name):
+    if timezone_name:
+        try:
+            return task_due_at(due_on, timezone_name)
+        except (ValueError, ZoneInfoNotFoundError):
+            # Legacy rows keep their original date when the date or timezone cannot be verified.
+            return None
+    return None
+
+
+def _migrate_task_metadata(connection):
+    existing = {column[1] for column in connection.execute("PRAGMA table_info(tasks)")}
+    added = [column for column in TASK_METADATA_COLUMNS if column not in existing]
+    for column in added:
+        connection.execute(f"ALTER TABLE tasks ADD COLUMN {column} {TASK_METADATA_COLUMNS[column]}")
+
+    # Old completion dates are unknown. Backfill only fields this transaction added.
+    fields = [column for column in added if column != "completed_at"]
+    if not fields:
+        return
+    observed = _task_creation_audit(connection) if "created_at" in fields else {}
+    rows = connection.execute("""
+        SELECT t.id, t.created_by, t.due_on, a.channel, a.note, a.occurred_at,
+               COALESCE(u.timezone, assignee.timezone) AS due_timezone
+        FROM tasks t
+        LEFT JOIN activities a ON a.id = t.activity_id
+        LEFT JOIN account_work w ON w.account_id = t.account_id
+        LEFT JOIN users u ON u.id = w.owner_id
+        JOIN users assignee ON assignee.id = t.owner_id
+    """)
+    updates = []
+    for row in rows:
+        values = {
+            "kind": activity_task_kind(row["channel"]), "note": row["note"] or "",
+            "due_at": _backfill_task_due_at(row["due_on"], row["due_timezone"]),
+            "created_at": _recorded_task_time(row["occurred_at"]) or observed.get((row["id"], row["created_by"])),
+        }
+        updates.append((*[values[field] for field in fields], row["id"]))
+    if updates:
+        assignments = ", ".join(f"{field} = ?" for field in fields)
+        connection.executemany(f"UPDATE tasks SET {assignments} WHERE id = ?", updates)
+
+
 def initialize(connection):
     connection.executescript(SCHEMA)
     with transaction(connection):
@@ -355,6 +434,7 @@ def initialize(connection):
             refresh_account_suppression(connection)
         _migrate_outreach_status(connection)
         _migrate_activity_source(connection)
+        _migrate_task_metadata(connection)
 
 
 def seed_demo_users(connection):
