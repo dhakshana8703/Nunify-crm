@@ -62,9 +62,11 @@
           </ul>
         {% endif %}
         {% if account.owner_id %}
-          <p><a class="button" href="{{ url_for('account_detail', account_id=account.id, person_id=contact.id) }}#log-activity-heading">Log activity</a>
+          <p><a class="button" data-activity-open aria-haspopup="dialog" aria-controls="activity-dialog"
+                href="{{ url_for('workflow.activity_form', account_id=account.id, person_id=contact.id) }}">Log activity</a>
             {% if can_handoff %}<a class="button" href="{{ url_for('account_detail', account_id=account.id, person_id=contact.id) }}#handoff-heading">Mark positive</a>{% endif %}
           </p>
+          {% include 'activity_dialog.html' %}
         {% endif %}
       </div>
       {% if account.owner_id %}

@@ -1,0 +1,13 @@
+<dialog id="activity-dialog" class="activity-dialog source-panel" aria-labelledby="activity-dialog-heading" data-activity-dialog>
+  <header class="panel-header">
+    <div>
+      <h2 id="activity-dialog-heading">Log activity</h2>
+      <p data-activity-company>{% if work is defined %}{{ account.name }}{% endif %}</p>
+    </div>
+    <button type="button" class="button button-small" data-activity-close>Close</button>
+  </header>
+  <div data-activity-dialog-body>
+    {% if work is defined %}{% include 'activity_form.html' %}{% endif %}
+  </div>
+</dialog>
+<script defer src="{{ url_for('static', filename='workflow.js') }}"></script>

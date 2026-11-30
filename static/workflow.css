@@ -83,6 +83,32 @@ a.credit-badge:hover { text-decoration: underline; }
   font-weight: 400;
 }
 .workflow-form textarea { resize: vertical; }
+.activity-dialog {
+  position: fixed;
+  width: min(43rem, calc(100vw - 2rem));
+  max-height: calc(100dvh - 2rem);
+  margin: auto;
+  padding: 0;
+  overflow: auto;
+  color: var(--ink);
+}
+.activity-dialog:not([open]) { display: none; }
+.activity-dialog::backdrop { background: rgb(15 33 24 / 48%); }
+.activity-dialog [data-activity-company] { margin-top: 0.2rem; color: var(--muted); }
+.activity-outcomes { min-width: 0; margin: 0; padding: 0; border: 0; }
+.activity-outcomes legend { margin-bottom: 0.35rem; color: var(--muted); font-size: 0.875rem; font-weight: 700; }
+.activity-choice-list { display: flex; flex-wrap: wrap; gap: 0.45rem; }
+.workflow-form .activity-choice { position: relative; }
+.workflow-form .activity-choice input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  min-height: 0;
+  padding: 0;
+  clip-path: inset(50%);
+}
+.activity-choice input:checked + span { border-color: var(--accent); background: var(--tint); color: var(--accent-hover); }
+.activity-choice input:focus-visible + span { outline: 2px solid var(--accent-hover); outline-offset: 2px; }
 .followup-fields { align-items: start; }
 .workflow-form .tomorrow-shortcut { display: flex; align-items: center; gap: 0.45rem; margin-top: 0.35rem; cursor: pointer; }
 .workflow-form .tomorrow-shortcut input { width: auto; min-height: 0; margin: 0; padding: 0; accent-color: var(--accent); }

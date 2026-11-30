@@ -66,6 +66,10 @@
             <p>{{ item.reason }}</p>
           </div>
           <div class="workflow-item-actions">
+            {% if item.can_log_activity %}
+              <a class="button button-small" data-activity-open aria-haspopup="dialog" aria-controls="activity-dialog"
+                 href="{{ url_for('workflow.activity_form', account_id=item.account_id, person_id=item.person_id) }}">Log activity</a>
+            {% endif %}
             {% if item.task_id %}
               <form action="{{ url_for('workflow.update_task', task_id=item.task_id) }}" method="post">
                 {{ csrf() }}
@@ -104,6 +108,7 @@
     </ul>
     {{ page_links(pagination) }}
   </section>
+  {% if items|selectattr('can_log_activity')|first %}{% include 'activity_dialog.html' %}{% endif %}
   {% if credit_overview and credit_overview.scope == 'team' %}
     {% include 'credit_team.html' %}
   {% endif %}

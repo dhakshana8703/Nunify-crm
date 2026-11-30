@@ -3,7 +3,7 @@ import unittest
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 from app import create_app
@@ -57,6 +57,46 @@ class SalesExtensionsTest(unittest.TestCase):
         token = re.search(rb'name="csrf_token"\s+value="([^"]+)"', data)
         self.assertIsNotNone(token, data.decode()[:500])
         return token[1].decode()
+
+    def test_r203_booked_meeting_prompts_mark_positive_with_the_existing_handoff(self):
+        account_url = f"/accounts/{self.account_id}"
+        rep = self.login("riya@example.test")
+        with closing(connect(self.database)) as connection, connection:
+            connection.execute("UPDATE people SET persona = 'P1' WHERE id = ?", (self.person_id,))
+        saved = rep.post(account_url + "/activities", data={
+            "csrf_token": self.csrf(rep.get(account_url).data), "revision": 1,
+            "action_key": "r203-booked-meeting", "person_id": self.person_id,
+            "channel": "call", "outcome": "meeting_booked", "note": "Confirmed Wednesday's meeting.",
+        })
+        self.assertEqual(saved.status_code, 303)
+        page = rep.get(saved.location)
+        mark_positive = re.search(rb'<a[^>]+href="([^"]+)"[^>]*>Mark Positive</a>', page.data)
+        self.assertIsNotNone(mark_positive, "Saved meeting should prompt Mark Positive in the activity timeline")
+        self.assertEqual(urlsplit(saved.location).fragment, "activity-heading")
+        action = urlsplit(mark_positive[1].decode().replace("&amp;", "&"))
+        self.assertEqual(action.path, account_url)
+        self.assertEqual(action.fragment, "handoff-heading")
+        self.assertEqual(parse_qs(action.query), {
+            "person_id": [str(self.person_id)], "handoff_outcome": ["meeting_booked"],
+        })
+        with closing(connect(self.database, read_only=True)) as connection:
+            self.assertEqual(connection.execute("SELECT stage FROM account_work").fetchone()[0], "working")
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM handoffs").fetchone()[0], 0)
+
+        handoff = rep.get(action.path + "?" + action.query)
+        self.assertIn(b'<details class="event-details" open>', handoff.data)
+        self.assertIn(f'value="{self.person_id}" selected>Test event contact'.encode(), handoff.data)
+        self.assertIn(b'<option value="meeting_booked" selected>Meeting booked</option>', handoff.data)
+        submitted = rep.post(account_url + "/handoffs", data={
+            "csrf_token": self.csrf(handoff.data), "revision": 1, "person_id": self.person_id,
+            "ae_id": self.users["ae@example.test"], "outcome": "meeting_booked",
+            "meeting_at": "2026-11-25T16:00", "context": "The contact confirmed Wednesday's meeting.",
+            "next_step": "Show the demo registration page at the meeting.",
+        })
+        self.assertEqual(submitted.status_code, 303)
+        with closing(connect(self.database, read_only=True)) as connection:
+            self.assertEqual(connection.execute("SELECT stage FROM account_work").fetchone()[0], "positive")
+            self.assertEqual(connection.execute("SELECT outreach_status FROM people").fetchone()[0], "positive")
 
     def test_timed_coverage_works_for_a_separate_rep_and_preserves_owner(self):
         account_url = f"/accounts/{self.account_id}"

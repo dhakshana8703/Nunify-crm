@@ -97,6 +97,7 @@ ROUTE_POLICIES = {
     "account": (
         "GET /accounts/<int:account_id>",
         "GET /accounts/<int:account_id>/contacts/<int:person_id>",
+        "GET /accounts/<int:account_id>/activities/new",
         "POST /accounts/<int:account_id>/activities",
         "POST /accounts/<int:account_id>/contacts",
         "POST /accounts/<int:account_id>/contacts/<int:person_id>",

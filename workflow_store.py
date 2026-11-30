@@ -34,6 +34,7 @@ SUPPRESSION_METADATA_COLUMNS = {
 OUTREACH_STATUS_COLUMN = "TEXT NOT NULL DEFAULT 'not_contacted' CHECK (outreach_status IN (" + ", ".join(
     f"'{state}'" for state in OUTREACH_STATUSES
 ) + "))"
+ACTIVITY_SOURCE_COLUMN = "TEXT NOT NULL DEFAULT 'manual' CHECK (source IN ('manual', 'webhook'))"
 SUPPRESSION_SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS suppression (
     id INTEGER PRIMARY KEY,
@@ -103,6 +104,7 @@ CREATE TABLE IF NOT EXISTS activities (
     request_hash TEXT,
     acknowledged_at TEXT,
     acknowledged_by INTEGER REFERENCES users(id),
+    source {ACTIVITY_SOURCE_COLUMN},
     UNIQUE (actor_id, request_key)
 );
 CREATE INDEX IF NOT EXISTS activities_account ON activities(account_id, occurred_at);
@@ -286,6 +288,17 @@ def _migrate_outreach_status(connection):
         connection.executemany("UPDATE people SET outreach_status = ?, do_not_contact = ? WHERE id = ?", updates)
 
 
+def _migrate_activity_source(connection):
+    if "source" in {column[1] for column in connection.execute("PRAGMA table_info(activities)")}:
+        return
+    connection.execute(f"ALTER TABLE activities ADD COLUMN source {ACTIVITY_SOURCE_COLUMN}")
+    if connection.execute("PRAGMA table_info(sequence_events)").fetchone():
+        connection.execute("""
+            UPDATE activities SET source = 'webhook'
+            WHERE id IN (SELECT activity_id FROM sequence_events WHERE activity_id IS NOT NULL)
+        """)
+
+
 def initialize(connection):
     connection.executescript(SCHEMA)
     with transaction(connection):
@@ -341,6 +354,7 @@ def initialize(connection):
         if projection_changed or metadata_changed or seeded.rowcount or normalized_hosts.rowcount or company_domains.rowcount:
             refresh_account_suppression(connection)
         _migrate_outreach_status(connection)
+        _migrate_activity_source(connection)
 
 
 def seed_demo_users(connection):

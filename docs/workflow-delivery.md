@@ -337,28 +337,28 @@ The local acceptance checks and the 50-test PostgreSQL fixture rehearsal on the 
 
 ##### R2-03 Activity log [migration]
 
-- [ ] Table `activities` (id, person_id, account_id, user_id, type: email / call / linkedin / meeting / note, direction: outbound / inbound, outcome, body, occurred_at, source: manual / webhook)
+- [x] Table `activities` (id, person_id, account_id, user_id, type: email / call / linkedin / meeting / note, direction: outbound / inbound, outcome, body, occurred_at, source: manual / webhook)
 
-  **Partial.** The local activity record has account, person, actor, channel, direction, outcome, note and timestamp. It lacks an explicit manual/webhook source column (workflow_store.py, campaigns.py). (Original line 57.)
+  **Verified locally.** Manual forms and signed sequencer events set the checked source column. The migration uses stored webhook links to classify old activity without losing history. Disposable SQLite and PostgreSQL checks covered preservation, rollback and repeat startup. (Original line 57.)
 
 - [x] Outcomes per type:
   - call: no answer / voicemail / connected / wrong number / not interested / meeting booked
   - email: sent / replied / bounced
   - linkedin: connection sent / accepted / message sent / replied
 
-  **Verified locally.** The activity form and server accept every listed call, email and LinkedIn outcome (workflow_web.py, templates/workflow_account.html). (Original line 58.)
+  **Verified locally.** The shared form and server accept all 13 listed call, email and LinkedIn outcomes. (Original line 58.)
 
-- [ ] **Log activity modal** opens from contact page, account page and Today queue; required fields: type, outcome; optional: note, next action date
+- [x] **Log activity modal** opens from contact page, account page and Today queue; required fields: type, outcome; optional: note, next action date
 
-  **Partial.** Account and contact open the inline activity form with the requested fields. Today links to the account and lacks a direct form action (templates/workflow_account.html, templates/contact.html, templates/today.html). (Original line 62.)
+  **Verified locally.** All three entry points open the same dialog and offer a standalone form. Contact selection, account scope, suppression and coverage are enforced. (Original line 62.)
 
-- [ ] Completing the modal takes under 10 seconds for a no-answer call (keyboard-friendly, outcome buttons not dropdowns)
+- [x] Keyboard-friendly outcome buttons for a no-answer call
 
-  **Superseded.** The active engineering brief removed the 10-second demo gate. The current flow has a keyboard-usable form and outcome selector. (Original line 63.)
+  **Verified locally.** Desktop Edge confirmed keyboard opening, outcome selection, dismissal with focus restored, and saving a no-answer call. The active engineering brief removes the 10-second demo gate. (Original line 63.)
 
 - [x] Logging certain outcomes updates person status automatically (replied -> replied; connected -> connected; bounced -> bounced; not interested -> not_interested; meeting booked -> prompts Mark Positive)
 
-  **Verified locally.** Activity applies reply, connected, bounce and not-interested statuses and a booked meeting prompts Prepare AE handoff (workflow_web.py, templates/workflow_account.html). (Original line 64.)
+  **Verified locally.** Activity applies reply, connected, bounce and not-interested statuses. A qualified booked meeting prompts Mark Positive and opens the existing handoff form with the contact and outcome selected. (Original line 64.)
 
 - [x] Setting a next action date creates a task (R2-04)
 
@@ -367,6 +367,8 @@ The local acceptance checks and the 50-test PostgreSQL fixture rehearsal on the 
 - [x] Account `stage` moves to Working on first logged outbound activity, Engaged on first reply / connected call
 
   **Verified locally.** The first outbound touch moves an eligible account to Working. Reply or connected moves it to Engaged (workflow_web.py, tests/test_workflow.py). (Original line 66.)
+
+  See `docs/r2-03-activity-log.md` for the active spec and evidence. The designated Neon rehearsal and authorized production rollout remain pending.
 
 ##### R2-04 Tasks and next actions [migration]
 

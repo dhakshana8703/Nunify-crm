@@ -1,21 +1,15 @@
 "use strict";
 
-for (const form of document.querySelectorAll("[data-activity-form]")) {
+function initializeActivityForm(form) {
   const channel = form.querySelector("[data-activity-channel]");
-  const outcome = form.querySelector("[data-activity-outcome]");
+  const groups = form.querySelectorAll("[data-channel]");
 
   function showChannelOutcomes() {
-    for (const group of outcome.querySelectorAll("[data-channel]")) {
-      const matchesChannel = group.dataset.channel === channel.value;
-      group.disabled = !matchesChannel;
-      group.hidden = !matchesChannel;
-    }
-
-    const current = outcome.options[outcome.selectedIndex];
-    if (!current || current.parentElement.disabled) {
-      const enabled = Array.from(outcome.options).find((option) => !option.parentElement.disabled);
-      if (enabled) {
-        enabled.selected = true;
+    for (const group of groups) {
+      const inactive = group.dataset.channel !== channel.value;
+      group.disabled = group.hidden = inactive;
+      if (inactive) {
+        for (const option of group.querySelectorAll("[name=outcome]")) option.checked = false;
       }
     }
   }
@@ -31,6 +25,62 @@ for (const form of document.querySelectorAll("[data-activity-form]")) {
     }
     tomorrow.addEventListener("change", updateDueDate);
     updateDueDate();
+  }
+}
+
+for (const form of document.querySelectorAll("[data-activity-form]")) {
+  initializeActivityForm(form);
+}
+
+const activityDialog = document.querySelector("[data-activity-dialog]");
+if (activityDialog && typeof activityDialog.showModal === "function") {
+  const content = activityDialog.querySelector("[data-activity-dialog-body]");
+  const localForm = content.querySelector("[data-activity-form]");
+  let pendingActivity;
+  let activityTrigger;
+
+  function revealActivity(trigger, form) {
+    activityTrigger = trigger;
+    activityDialog.showModal();
+    const outcome = form.querySelector("[data-channel]:not([hidden]) input[name=outcome]");
+    outcome?.focus();
+  }
+
+  activityDialog.querySelector("[data-activity-close]").addEventListener("click", () => activityDialog.close());
+  activityDialog.addEventListener("close", () => activityTrigger?.focus());
+
+  for (const trigger of document.querySelectorAll("[data-activity-open]")) {
+    trigger.addEventListener("click", async (event) => {
+      if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      if (localForm) {
+        revealActivity(trigger, localForm);
+        return;
+      }
+      pendingActivity?.abort();
+      const load = new AbortController();
+      pendingActivity = load;
+      const url = new URL(trigger.href);
+      url.searchParams.set("dialog", "1");
+      try {
+        const response = await fetch(url, { signal: load.signal, redirect: "error" });
+        if (!response.ok) throw new Error("Could not load the activity form.");
+        const fragment = new DOMParser().parseFromString(await response.text(), "text/html");
+        const form = fragment.querySelector("[data-activity-form]");
+        if (!form) throw new Error("Missing the activity form.");
+        if (load.signal.aborted) return;
+        content.replaceChildren(form);
+        activityDialog.querySelector("[data-activity-company]").textContent = form.dataset.accountName;
+        initializeActivityForm(form);
+        revealActivity(trigger, form);
+      } catch {
+        if (!load.signal.aborted) window.location.assign(trigger.href);
+      }
+    });
+  }
+
+  if (localForm && window.location.hash === "#log-activity-heading") {
+    revealActivity(document.querySelector("[data-activity-open]"), localForm);
   }
 }
 

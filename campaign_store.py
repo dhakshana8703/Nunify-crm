@@ -158,8 +158,9 @@ class CampaignStore:
         activity_id = None
         if plan.outcome:
             activity_id = self.connection.execute("""
-                INSERT INTO activities(account_id, person_id, actor_id, channel, outcome, direction, note, occurred_at)
-                VALUES (?, ?, ?, 'email', ?, ?, ?, ?)
+                INSERT INTO activities(account_id, person_id, actor_id, channel, outcome, direction, note,
+                                       occurred_at, source)
+                VALUES (?, ?, ?, 'email', ?, ?, ?, ?, 'webhook')
             """, (member["account_id"], member["id"], actor_id, plan.outcome,
                   plan.direction, note, timestamp(occurred_at))).lastrowid
         if plan.pause:

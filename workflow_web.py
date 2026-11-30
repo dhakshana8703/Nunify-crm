@@ -17,7 +17,8 @@ from account_store import SqlAccountAccess, active_session_user, user_for_login
 from activity_store import SqlActivityStore
 from assignment_store import SqlAssignmentStore
 from crm_core.activity import (
-    ActivityConflict, ActivitySubmission, InvalidActivity, OutreachBlocked, activity_direction, record_activity,
+    ActivityConflict, ActivitySubmission, InvalidActivity, OutreachBlocked, activity_direction,
+    contact_for_submission, record_activity,
 )
 from crm_core.agenda import open_followups, queue_items
 from crm_core.assignment import (
@@ -188,27 +189,28 @@ def account_list(rows, *, include_fit_score=False, search=None, pool=False):
     )
 
 
-def activity_context(account):
-    store = SqlWorkStore(db())
+def _activity_form_context(account, store, *, include_suppressed=False):
     account_id = account["id"]
-    include_suppressed = show_suppressed()
     contacts, has_suppressed = contact_rows(store, {account_id: account}, store.people_on_account(account_id),
                                             include_suppressed)
     for contact in contacts:
         contact["origin_label"] = label(contact["origin"]) if contact["origin"] else "Source unavailable"
-    grant = store.coverage_for(account, now())
-    due_day = account_day(account)
     return {
-        "work": dict(
-            account, can_work=bool(account["owner_id"]), blocked=store.restriction_for(account_id),
-            active_coverage=dict(grant) if grant else None,
-        ),
+        "work": dict(account, can_work=bool(account["owner_id"]), blocked=store.restriction_for(account_id)),
         "contacts": contacts, "has_suppressed_contacts": has_suppressed, "show_suppressed": include_suppressed,
-        "activities": store.account_timeline(account_id), "tasks": store.account_tasks(account_id), "action_key": uuid4().hex,
-        "task_action_key": uuid4().hex,
-        "local_day": due_day.isoformat(),
+        "action_key": uuid4().hex, "local_day": account_day(account).isoformat(),
         "due_timezone": account["owner_timezone"] or g.crm_user["timezone"],
     }
+
+
+def activity_context(account):
+    store = SqlWorkStore(db())
+    context = _activity_form_context(account, store, include_suppressed=show_suppressed())
+    grant = store.coverage_for(account, now())
+    context["work"]["active_coverage"] = dict(grant) if grant else None
+    account_id = account["id"]
+    return dict(context, activities=store.account_timeline(account_id), tasks=store.account_tasks(account_id),
+                task_action_key=uuid4().hex, activity_person_id=request.args.get("person_id", type=int))
 
 
 @bp.route("/login", methods=["GET", "POST"])
@@ -262,7 +264,9 @@ def today():
     else:
         rows = queue_items(store, accounts, bucket, day, g.crm_user["timezone"], now(),
                            current_app.config["PLANNING_MONTHS_MIN"], current_app.config["PLANNING_MONTHS_MAX"])
+    owned_account_ids = {account["id"] for account in accounts if account["owner_id"]}
     for row in rows:
+        row["can_log_activity"] = row["account_id"] in owned_account_ids
         if row["reply_id"] is not None:
             outcome = label(row["outcome"])
             row["title"] = f"{outcome} from {row['contact_name']}" if row["contact_name"] else outcome
@@ -491,6 +495,22 @@ def submitted(field, *, max_length, required=False):
     return value
 
 
+@bp.get("/accounts/<int:account_id>/activities/new")
+def activity_form(account_id):
+    account = account_required(account_id, write=True)
+    store = SqlWorkStore(db())
+    try:
+        person = contact_for_submission(SqlActivityStore(db()), account_id, request.args.get("person_id", ""))
+    except InvalidActivity as error:
+        abort(400, str(error))
+    person_id = person["id"] if person else None
+    if person_id and (reason := store.restriction_for(account_id, person_id)):
+        abort(403, f"Outreach is blocked. {reason}.")
+    template = "activity_form.html" if request.args.get("dialog") == "1" else "activity_entry.html"
+    return render_template(template, account=account, activity_person_id=person_id,
+                           **_activity_form_context(account, store))
+
+
 @bp.post("/accounts/<int:account_id>/activities")
 def log_activity(account_id):
     user = g.crm_user
@@ -515,7 +535,8 @@ def log_activity(account_id):
     except (ActivityConflict, StaleAssignment) as error:
         abort(409, str(error))
     flash("Activity saved.", "success")
-    return redirect(url_for("account_detail", account_id=account_id), code=303)
+    anchor = "activity-heading" if data.outcome == "meeting_booked" else None
+    return redirect(url_for("account_detail", account_id=account_id, _anchor=anchor), code=303)
 
 
 @bp.get("/accounts/<int:account_id>/contacts/<int:person_id>")

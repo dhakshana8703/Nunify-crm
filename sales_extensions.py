@@ -10,6 +10,7 @@ from flask import Blueprint, abort, flash, g, redirect, render_template, request
 from crm_core.handoffs import (
     MANAGEMENT, POSITIVE_OUTCOMES, DeliveryFailure, HandoffConflict, HandoffMissing, HandoffRestricted,
     InvalidHandoff, deliver_pending_handoff, end_coverage, handoff_scope, parse_local_time, prepare_handoff,
+    qualifies_booked_meeting,
     queue_handoff, reaching_contacts, requeue_failed_handoff, require_ae_visibility, require_handoff_requester,
     schedule_coverage, validate_coverage_window,
 )
@@ -55,11 +56,13 @@ def account_context(connection, account_id, user):
     store = SqlHandoffStore(connection)
     at = timestamp(request_now())
     coverages = store.account_coverages(account_id, at)
+    contacts = reaching_contacts(store, account_id)
     return {
         "manage": user["role"] in MANAGEMENT,
         "rep_options": store.users("sdr"),
         "ae_options": store.users("ae"),
-        "contacts": reaching_contacts(store, account_id),
+        "contacts": contacts,
+        "meeting_contact_ids": {contact["id"] for contact in contacts if qualifies_booked_meeting(contact)},
         "coverages": [dict(row, active=row["starts_at"] <= at, starts_local=_display_local(row["starts_at"], user),
                            ends_local=_display_local(row["ends_at"], user)) for row in coverages],
         "handoffs": store.account_handoffs(account_id),

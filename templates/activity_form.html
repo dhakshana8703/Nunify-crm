@@ -1,0 +1,76 @@
+{% from 'workflow_ui.html' import csrf with context %}
+
+{% macro options(channel, title, regular, restricted=()) %}
+  <fieldset class="activity-outcomes" data-channel="{{ channel }}">
+    <legend>{{ title }} outcome</legend>
+    <div class="activity-choice-list">
+      {% for value, title in (regular if not work.blocked else ()) + restricted %}
+        <label class="activity-choice">
+          <input type="radio" name="outcome" value="{{ value }}" required>
+          <span class="button button-small">{{ title }}</span>
+        </label>
+      {% endfor %}
+    </div>
+  </fieldset>
+{% endmacro %}
+
+<form class="workflow-form workflow-panel-body" data-activity-form data-account-name="{{ account.name }}"
+      action="{{ url_for('workflow.log_activity', account_id=account.id) }}" method="post">
+  {{ csrf() }}
+  <input type="hidden" name="action_key" value="{{ action_key }}">
+  <input type="hidden" name="revision" value="{{ work.revision }}">
+  {% if work.blocked %}<p class="workflow-notice is-error">{{ work.blocked }}. Outreach and new follow-ups are blocked.</p>{% endif %}
+  <div class="workflow-form-grid">
+    <label>Contact
+      <select name="person_id">
+        <option value="">Account activity</option>
+        {% for person in contacts if not person.blocked %}
+          <option value="{{ person.id }}"{% if activity_person_id == person.id %} selected{% endif %}>{{ person.name }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>Channel
+      <select name="channel" data-activity-channel required>
+        <option value="call">Call</option>
+        <option value="email">Email</option>
+        <option value="linkedin">LinkedIn</option>
+        {% if not work.blocked %}<option value="meeting">Meeting</option>{% endif %}
+        <option value="note">Note</option>
+      </select>
+    </label>
+  </div>
+  {{ options('call', 'Call', (
+      ('no_answer', 'No answer'), ('voicemail', 'Voicemail'), ('connected', 'Connected'),
+      ('wrong_number', 'Wrong number'), ('not_interested', 'Not interested'), ('meeting_booked', 'Meeting booked'),
+      ('ghosted', 'Conversation went quiet'),
+    ), (('replied', 'Inbound call'), ('opted_out', 'Opted out'))) }}
+  {{ options('email', 'Email', (('sent', 'Sent'), ('ghosted', 'Conversation went quiet')), (
+      ('replied', 'Reply received'), ('demo_requested', 'Demo requested'), ('pricing_requested', 'Pricing requested'),
+      ('bounced', 'Bounced'), ('opted_out', 'Opted out'),
+    )) }}
+  {{ options('linkedin', 'LinkedIn', (('connection_sent', 'Connection sent'), ('message_sent', 'Message sent'),
+      ('ghosted', 'Conversation went quiet')), (('accepted', 'Connection accepted'), ('replied', 'Reply received'),
+      ('demo_requested', 'Demo requested'), ('pricing_requested', 'Pricing requested'), ('opted_out', 'Opted out'))) }}
+  {% if not work.blocked %}
+    {{ options('meeting', 'Meeting', (('meeting_booked', 'Meeting booked'), ('no_show', 'No show'))) }}
+  {% endif %}
+  {{ options('note', 'Note', (), (('noted', 'Note recorded'), ('nurture', 'Move to nurture'))) }}
+  <label>Notes
+    <textarea name="note" rows="3" maxlength="4000"></textarea>
+  </label>
+  {% if not work.blocked %}
+    <div class="workflow-form-grid followup-fields">
+      <div>
+        <label>Follow-up date
+          <input type="date" name="due_on" min="{{ local_day }}">
+          <small>{{ due_timezone }}</small>
+        </label>
+        <label class="tomorrow-shortcut"><input type="checkbox" name="due_tomorrow" value="1"> Use tomorrow</label>
+      </div>
+      <label>Next action
+        <input name="next_step" maxlength="180" placeholder="Call again">
+      </label>
+    </div>
+  {% endif %}
+  <div><button type="submit" class="button button-primary">Save activity</button></div>
+</form>

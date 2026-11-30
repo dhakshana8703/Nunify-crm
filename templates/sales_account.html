@@ -11,7 +11,8 @@
         </ul>
       {% endif %}
       {% if account.owner_id and sales.contacts and sales.ae_options %}
-        <details class="event-details">
+        {% set booked_meeting = request.args.get('handoff_outcome') == 'meeting_booked' %}
+        <details class="event-details"{% if booked_meeting %} open{% endif %}>
           <summary>Send a positive outcome to an AE</summary>
           <form method="post" action="{{ url_for('sales_extensions.create_handoff', account_id=account.id) }}" class="workflow-form">
             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -26,7 +27,7 @@
               <label>Outcome
                 <select name="outcome" required>
                   <option value="">Choose an outcome</option>
-                  {% for value, label in sales.positive_outcomes.items() %}<option value="{{ value }}">{{ label }}</option>{% endfor %}
+                  {% for value, label in sales.positive_outcomes.items() %}<option value="{{ value }}"{% if booked_meeting and value == 'meeting_booked' %} selected{% endif %}>{{ label }}</option>{% endfor %}
                 </select>
               </label>
               <label>Receiving AE

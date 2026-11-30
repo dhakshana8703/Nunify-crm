@@ -26,8 +26,8 @@ class SqlActivityStore:
         data = change.submission
         activity_id = self.connection.execute("""
             INSERT INTO activities(account_id, person_id, actor_id, channel, outcome, direction, note,
-                                   occurred_at, request_key, request_hash)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                   occurred_at, request_key, request_hash, source)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'manual')
         """, (change.account_id, change.person_id, data.actor_id, data.channel, data.outcome, change.direction,
               data.note, timestamp(change.saved_at), data.key, change.request_hash)).lastrowid
         if change.due_on:

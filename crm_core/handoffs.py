@@ -150,6 +150,10 @@ def reaching_contacts(store: HandoffStore, account_id):
     return [contact for contact in contacts if not store.blocked(account_id, contact["id"])]
 
 
+def qualifies_booked_meeting(person):
+    return person["persona"].strip().upper() in {"P1", "P2"}
+
+
 def prepare_handoff(person_id, ae_id, outcome, context, next_step, meeting, viewer):
     if outcome not in POSITIVE_OUTCOMES or not (1 <= len(context) <= 4000 and 1 <= len(next_step) <= 2000):
         raise InvalidHandoff("Enter a qualifying outcome, conversation context, and the agreed next step.")
@@ -169,7 +173,7 @@ def queue_handoff(store: HandoffStore, account, revision, submission: HandoffReq
     person = store.contact(account_id, person_id)
     if person is None or not store.active_user(ae_id, "ae"):
         raise InvalidHandoff("Choose a contact from this account and an active receiving AE.")
-    if submission.outcome == "meeting_booked" and person["persona"].strip().upper() not in {"P1", "P2"}:
+    if submission.outcome == "meeting_booked" and not qualifies_booked_meeting(person):
         raise InvalidHandoff("A booked meeting qualifies for handoff with a P1 or P2 contact.")
     if store.blocked(account_id, person_id):
         raise HandoffRestricted("Outreach restrictions prevent handing off this contact.")
