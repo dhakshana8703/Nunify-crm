@@ -99,6 +99,8 @@ ROUTE_POLICIES = {
         "GET /accounts/<int:account_id>/contacts/<int:person_id>",
         "GET /accounts/<int:account_id>/activities/new",
         "POST /accounts/<int:account_id>/activities",
+        "GET /accounts/<int:account_id>/contacts/<int:person_id>/activities/new",
+        "POST /accounts/<int:account_id>/contacts/<int:person_id>/activities",
         "POST /accounts/<int:account_id>/contacts",
         "POST /accounts/<int:account_id>/contacts/<int:person_id>",
         "POST /accounts/<int:account_id>/contacts/<int:person_id>/status",
@@ -266,6 +268,8 @@ class RoutePermissionsTest(unittest.TestCase):
                 ("SELECT * FROM accounts WHERE id = ?", (self.account_id,)),
                 ("SELECT * FROM people WHERE id = ?", (self.person_id,)),
                 ("SELECT * FROM account_work WHERE account_id = ?", (self.account_id,)),
+                ("SELECT * FROM activities WHERE account_id = ? ORDER BY id", (self.account_id,)),
+                ("SELECT * FROM tasks WHERE account_id = ? ORDER BY id", (self.account_id,)),
                 ("SELECT * FROM workflow_settings WHERE key = 'qualification'", ()),
                 ("SELECT * FROM audit_events ORDER BY id", ()),
             )
@@ -273,8 +277,8 @@ class RoutePermissionsTest(unittest.TestCase):
                 return [list(map(tuple, connection.execute(sql, params))) for sql, params in queries]
 
         before = snapshot()
-        for path in (account, person, f"/api/events?account_id={self.account_id}", f"/api/events/{self.event_id}",
-                     f"/api/directory/{self.directory_id}"):
+        for path in (account, person, f"{person}/activities/new", f"/api/events?account_id={self.account_id}",
+                     f"/api/events/{self.event_id}", f"/api/directory/{self.directory_id}"):
             with self.subTest(path=path):
                 self.assertEqual(owner.get(path).status_code, 200)
                 self.assertEqual(peer.get(path).status_code, 403)
@@ -282,6 +286,8 @@ class RoutePermissionsTest(unittest.TestCase):
             "/assignment/export": {},
             f"{account}/delete": {},
             f"{person}/delete": {},
+            f"{person}/activities": {"channel": "call", "outcome": "no_answer", "action_key": "denied-contact-activity",
+                                     "due_tomorrow": "1", "next_step": "Denied follow-up"},
             "/operations/qualification-settings": {"terms": "conference", "daily_auto_budget": "10"},
         }
         for path, payload in forbidden_writes.items():
@@ -298,6 +304,7 @@ class RoutePermissionsTest(unittest.TestCase):
             ae_id = connection.execute("SELECT id FROM users WHERE email = 'ae@example.test'").fetchone()[0]
         payloads = {
             f"{account}/activities": {"channel": "call", "outcome": "no_answer", "action_key": "offline-scope-test"},
+            f"{person}/activities": {"channel": "call", "outcome": "no_answer", "action_key": "offline-contact-activity"},
             f"{account}/contacts": {"name": "Synthetic denied contact"},
             person: {"name": "Synthetic denied edit"},
             f"{person}/status": {"status": "do_not_contact"},

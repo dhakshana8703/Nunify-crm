@@ -14,21 +14,27 @@
   </fieldset>
 {% endmacro %}
 
+{% set activity_action = url_for('workflow.log_contact_activity', account_id=account.id, person_id=activity_contact.id)
+    if activity_contact else url_for('workflow.log_activity', account_id=account.id) %}
 <form class="workflow-form workflow-panel-body" data-activity-form data-account-name="{{ account.name }}"
-      action="{{ url_for('workflow.log_activity', account_id=account.id) }}" method="post">
+      action="{{ activity_action }}" method="post">
   {{ csrf() }}
   <input type="hidden" name="action_key" value="{{ action_key }}">
   <input type="hidden" name="revision" value="{{ work.revision }}">
   {% if work.blocked %}<p class="workflow-notice is-error">{{ work.blocked }}. Outreach and new follow-ups are blocked.</p>{% endif %}
   <div class="workflow-form-grid">
-    <label>Contact
-      <select name="person_id">
-        <option value="">Account activity</option>
-        {% for person in contacts if not person.blocked %}
-          <option value="{{ person.id }}"{% if activity_person_id == person.id %} selected{% endif %}>{{ person.name }}</option>
-        {% endfor %}
-      </select>
-    </label>
+    {% if activity_contact %}
+      <div><strong>Contact</strong><br>{{ activity_contact.name }}</div>
+    {% else %}
+      <label>Contact
+        <select name="person_id">
+          <option value="">Account activity</option>
+          {% for person in contacts if not person.blocked %}
+            <option value="{{ person.id }}"{% if activity_person_id == person.id %} selected{% endif %}>{{ person.name }}</option>
+          {% endfor %}
+        </select>
+      </label>
+    {% endif %}
     <label>Channel
       <select name="channel" data-activity-channel required>
         <option value="call">Call</option>

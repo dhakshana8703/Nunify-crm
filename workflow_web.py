@@ -17,7 +17,7 @@ from account_store import SqlAccountAccess, active_session_user, user_for_login
 from activity_store import SqlActivityStore
 from assignment_store import SqlAssignmentStore
 from crm_core.activity import (
-    ActivityConflict, ActivitySubmission, InvalidActivity, OutreachBlocked, activity_direction,
+    ActivityConflict, ActivitySubmission, InvalidActivity, OutreachBlocked,
     contact_for_submission, record_activity,
 )
 from crm_core.agenda import open_followups, queue_items
@@ -496,37 +496,45 @@ def submitted(field, *, max_length, required=False):
 
 
 @bp.get("/accounts/<int:account_id>/activities/new")
-def activity_form(account_id):
+@bp.get("/accounts/<int:account_id>/contacts/<int:person_id>/activities/new", endpoint="contact_activity_form")
+def activity_form(account_id, person_id=None):
     account = account_required(account_id, write=True)
     store = SqlWorkStore(db())
+    person_key = str(person_id) if person_id is not None else request.args.get("person_id", "")
     try:
-        person = contact_for_submission(SqlActivityStore(db()), account_id, request.args.get("person_id", ""))
+        person = contact_for_submission(SqlActivityStore(db()), account_id, person_key)
     except InvalidActivity as error:
         abort(400, str(error))
-    person_id = person["id"] if person else None
-    if person_id and (reason := store.restriction_for(account_id, person_id)):
+    if person and (reason := store.restriction_for(account_id, person["id"])):
         abort(403, f"Outreach is blocked. {reason}.")
     template = "activity_form.html" if request.args.get("dialog") == "1" else "activity_entry.html"
-    return render_template(template, account=account, activity_person_id=person_id,
+    return render_template(template, account=account, activity_person_id=person["id"] if person else None,
+                           activity_contact=person if person_id is not None else None,
                            **_activity_form_context(account, store))
 
 
 @bp.post("/accounts/<int:account_id>/activities")
-def log_activity(account_id):
-    user = g.crm_user
-    data = ActivitySubmission(
-        actor_id=user["id"], actor_timezone=user["timezone"],
-        key=submitted("action_key", max_length=64, required=True), revision=request.form.get("revision", type=int),
-        channel=submitted("channel", max_length=20, required=True),
-        outcome=submitted("outcome", max_length=30, required=True), note=submitted("note", max_length=4000),
-        person_key=request.form.get("person_id", ""), due_on=submitted("due_on", max_length=10),
-        due_tomorrow=request.form.get("due_tomorrow") == "1", next_step=submitted("next_step", max_length=180),
-    )
+@bp.post("/accounts/<int:account_id>/contacts/<int:person_id>/activities", endpoint="log_contact_activity")
+def log_activity(account_id, person_id=None):
+    connection = db()
     try:
-        activity_direction(data.channel, data.outcome)
-        connection = db()
         with transaction(connection):
+            user = active_session_user(connection, g.crm_user["id"])
+            if user is None:
+                abort(403)
+            g.crm_user = user
             account = account_required(account_id, write=True)
+            if person_id is not None and "person_id" in request.form:
+                abort(400, "This form uses the contact from the contact page.")
+            data = ActivitySubmission(
+                actor_id=user["id"], actor_timezone=user["timezone"],
+                key=submitted("action_key", max_length=64, required=True), revision=request.form.get("revision", type=int),
+                channel=submitted("channel", max_length=20, required=True),
+                outcome=submitted("outcome", max_length=30, required=True), note=submitted("note", max_length=4000),
+                person_key=str(person_id) if person_id is not None else request.form.get("person_id", ""),
+                due_on=submitted("due_on", max_length=10), due_tomorrow=request.form.get("due_tomorrow") == "1",
+                next_step=submitted("next_step", max_length=180),
+            )
             record_activity(SqlActivityStore(connection), account, data, now())
     except InvalidActivity as error:
         abort(400, str(error))

@@ -5,6 +5,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import uuid4
 
+from flask import g, request
+
 from app import create_app
 from crm_store import connect
 from import_demo import import_demo
@@ -39,6 +41,8 @@ class ActivityDialogTest(unittest.TestCase):
         self.contact_url = f"{self.account_url}/contacts/{self.person}"
         self.action = f"{self.account_url}/activities"
         self.form_url = f"{self.action}/new"
+        self.contact_action = f"{self.contact_url}/activities"
+        self.contact_form_url = f"{self.contact_action}/new"
 
     def clean_directory(self):
         for path in self.directory.iterdir():
@@ -76,21 +80,91 @@ class ActivityDialogTest(unittest.TestCase):
                 html = rep.get(page).get_data(as_text=True)
                 self.assertIn("<dialog", html)
                 self.assertIn("data-activity-open", html)
-                target = f"{self.form_url}?person_id={self.person}" if page == self.contact_url else self.form_url
+                target = self.contact_form_url if page == self.contact_url else self.form_url
                 self.assertIn(f'href="{target}"', html)
-        self.form(rep.get(self.account_url), self.action)
-        contact_form = rep.get(self.form_url, query_string={"person_id": self.person})
-        plain_fields = self.form(contact_form, self.action)
-        self.assertRegex(contact_form.get_data(as_text=True), rf'<option value="{self.person}" selected>Jamie Example')
-        fragment = rep.get(self.form_url, query_string={"person_id": self.person, "dialog": "1"})
-        self.assertEqual(self.form(fragment, self.action)["csrf_token"], plain_fields["csrf_token"])
+        company_page = rep.get(self.account_url)
+        self.form(company_page, self.action)
+        self.assertIn('name="person_id"', company_page.get_data(as_text=True))
+        plain = rep.get(self.contact_form_url)
+        plain_fields = self.form(plain, self.contact_action)
+        fragment = rep.get(self.contact_form_url, query_string={"dialog": "1"})
+        self.assertEqual(self.form(fragment, self.contact_action)["csrf_token"], plain_fields["csrf_token"])
         self.assertNotIn("<html", fragment.get_data(as_text=True))
-        self.assertRegex(fragment.get_data(as_text=True), rf'<option value="{self.person}" selected>Jamie Example')
+        for response in (plain, fragment):
+            html = response.get_data(as_text=True)
+            self.assertIn("Jamie Example", html)
+            self.assertNotIn('name="person_id"', html)
         with closing(connect(self.database)) as connection, connection:
             connection.execute("""
                 INSERT INTO tasks(account_id, person_id, owner_id, due_on, title) VALUES (?, ?, ?, ?, 'Call the organizer')
             """, (self.account_id, self.person, self.owner, self.clock.date().isoformat()))
         self.assertIn(f'href="{self.form_url}?person_id={self.person}"', rep.get("/today").get_data(as_text=True))
+        today_form = rep.get(self.form_url, query_string={"person_id": self.person, "dialog": "1"})
+        self.form(today_form, self.action)
+        self.assertRegex(today_form.get_data(as_text=True), rf'<option value="{self.person}" selected>Jamie Example')
+
+    def test_r2033_contact_form_saves_one_activity_and_follow_up_for_its_contact(self):
+        rep = self.login("riya")
+        data = self.form(rep.get(self.contact_form_url), self.contact_action)
+        values = {**data, "channel": "email", "outcome": "replied", "due_tomorrow": "1",
+                  "next_step": "Reply with the event details"}
+        self.assertEqual(rep.post(self.contact_action, data=values).status_code, 303)
+        self.assertEqual(rep.post(self.contact_action, data=values).status_code, 303)
+        with closing(connect(self.database, read_only=True)) as connection:
+            activities = connection.execute("SELECT id, account_id, person_id, actor_id FROM activities").fetchall()
+            self.assertEqual(len(activities), 1)
+            activity = activities[0]
+            self.assertEqual(tuple(activity)[1:], (self.account_id, self.person, self.owner))
+            tasks = connection.execute("SELECT activity_id, account_id, person_id, owner_id, due_on FROM tasks")
+            self.assertEqual([tuple(row) for row in tasks], [
+                (activity["id"], self.account_id, self.person, self.owner, "2026-12-01"),
+            ])
+            status = connection.execute("SELECT outreach_status FROM people WHERE id = ?", (self.person,))
+            self.assertEqual(status.fetchone()[0], "replied")
+
+    def test_r2033_contact_activity_rejects_another_contact_or_unauthorized_account(self):
+        rep = self.login("riya")
+        peer = self.login("jordan")
+        with closing(connect(self.database)) as connection, connection:
+            connection.execute("INSERT INTO account_work(account_id, owner_id) VALUES (?, ?)",
+                               (self.other_id, self.peer))
+            sibling = self.insert_contact(connection, self.account_id, "Same Account Contact")
+        contact_fields = self.form(rep.get(self.contact_form_url), self.contact_action)
+        company_fields = self.form(rep.get(self.form_url), self.action)
+        peer_action = f"/accounts/{self.other_id}/contacts/{self.other}/activities"
+        peer_fields = self.form(peer.get(f"{peer_action}/new"), peer_action)
+        values = {"channel": "call", "outcome": "no_answer", "due_tomorrow": "1"}
+        mismatched_route = f"{self.account_url}/contacts/{self.other}/activities"
+        self.assertEqual(rep.get(f"{mismatched_route}/new").status_code, 400)
+        self.assertEqual(rep.post(mismatched_route, data={**contact_fields, **values}).status_code, 400)
+        self.assertEqual(rep.post(self.action, data={**company_fields, **values, "person_id": self.other}).status_code, 400)
+        for override in (self.other, sibling, self.person, ""):
+            with self.subTest(override=override):
+                response = rep.post(self.contact_action, data={**contact_fields, **values, "person_id": override})
+                self.assertEqual(response.status_code, 400)
+        self.assertEqual(rep.post(peer_action, data={**contact_fields, **values}).status_code, 403)
+        self.assertEqual(peer.post(self.contact_action, data={**peer_fields, **values}).status_code, 403)
+        self.assertEqual(rep.post(self.contact_action, data={**values}).status_code, 400)
+        with closing(connect(self.database, read_only=True)) as connection:
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM activities").fetchone()[0], 0)
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM tasks").fetchone()[0], 0)
+
+    def test_r2033_contact_activity_rechecks_sign_in_at_save_time(self):
+        @self.app.before_request
+        def deactivate_before_contact_save():
+            if request.method == "POST" and request.path == self.contact_action:
+                self.assertEqual(g.crm_user["id"], self.owner)
+                with closing(connect(self.database)) as connection, connection:
+                    connection.execute("UPDATE users SET active = 0 WHERE id = ?", (self.owner,))
+
+        rep = self.login("riya")
+        fields = self.form(rep.get(self.contact_form_url), self.contact_action)
+        response = rep.post(self.contact_action, data={**fields, "channel": "call", "outcome": "no_answer",
+                                                       "due_tomorrow": "1"})
+        self.assertEqual(response.status_code, 403)
+        with closing(connect(self.database, read_only=True)) as connection:
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM activities").fetchone()[0], 0)
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM tasks").fetchone()[0], 0)
 
     def test_r2033_direct_form_enforces_account_contact_and_current_coverage(self):
         rep = self.login("riya")
@@ -110,13 +184,25 @@ class ActivityDialogTest(unittest.TestCase):
                                              "starts_at": "2026-11-30T14:00", "ends_at": "2026-11-30T15:00"})
         self.assertEqual(coverage.status_code, 303)
         covered_fields = self.form(coverer.get(self.form_url), self.action)
+        covered_contact_fields = self.form(coverer.get(self.contact_form_url), self.contact_action)
         self.clock += timedelta(hours=2)
         self.assertEqual(coverer.get(self.form_url).status_code, 403)
         self.assertEqual(coverer.post(self.action, data={**covered_fields, "channel": "call",
                                                         "outcome": "no_answer"}).status_code, 403)
+        self.assertEqual(coverer.get(self.contact_form_url).status_code, 403)
+        self.assertEqual(coverer.post(self.contact_action, data={**covered_contact_fields, "channel": "call",
+                                                                "outcome": "no_answer"}).status_code, 403)
+        owner_fields = self.form(rep.get(self.contact_form_url), self.contact_action)
         with closing(connect(self.database)) as connection, connection:
             connection.execute("UPDATE people SET do_not_contact = 1 WHERE id = ?", (self.person,))
         self.assertEqual(rep.get(self.form_url, query_string={"person_id": self.person}).status_code, 403)
+        self.assertEqual(rep.get(self.contact_form_url).status_code, 403)
+        blocked = rep.post(self.contact_action, data={**owner_fields, "channel": "call", "outcome": "no_answer",
+                                                      "due_tomorrow": "1"})
+        self.assertEqual(blocked.status_code, 403)
+        with closing(connect(self.database, read_only=True)) as connection:
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM activities").fetchone()[0], 0)
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM tasks").fetchone()[0], 0)
 
     def test_r2034_standalone_form_has_keyboard_outcomes_and_uses_existing_save(self):
         rep = self.login("riya")

@@ -34,3 +34,17 @@ Goutham's acceptance source is `docs/stories/02_R2a_sdr_core.md`, R2-03. R2-02 s
 The integrated local suite passed 66 tests with no skips. The final dialog suite passed all four tests. Five focused tests passed on disposable PostgreSQL 17.12, with the exact published-schema upgrade verified separately.
 
 The designated Neon rehearsal passed on release `3dff95a`. Startup preserved the existing CRM records, and repeat startup made zero changes. All five PostgreSQL tests passed in 118.561 seconds, including the simulated signed webhook path and rollback. Temporary fixture schemas were removed.
+
+The R2-03 release was published to `crm-pilot` at `2f51eab`. Render returned HTTP 200 and ready, served the matching R2-03 JavaScript, and routed an anonymous activity form request to sign-in. The production checks used public reads.
+
+## Contact-page form refinement
+
+This is a UX refinement to R2-03.3. The contact page and its standalone activity form show the current contact as text. They submit to the activity route for that company and contact. The company page and Today keep their existing selector, including preselection from a linked task.
+
+- The contact-specific form saves the activity and any follow-up against the contact in its URL. A submitted contact field is rejected on that route.
+- The server checks write access to the company at save time and validates that the contact is active and belongs to it. A cross-company contact, an unauthorized SDR, or an expired coverage grant cannot create an activity or follow-up. These checks apply even when submitting directly to a route.
+- The two form entry points share activity validation, status and stage transitions, suppression, and replay protection. Use a disposable fixture to verify the rendered form, valid save and replay, and rejected requests with zero side effects.
+
+The existing released dialog passed its original four tests. Before the refinement, the four new or updated dialog tests for the fixed contact flow failed as expected. The route inventory also flagged the two absent routes. With the refinement, all seven dialog and seven permission tests passed, as did 20 workflow, activity, contact and handoff tests. A separate repeat verified that a contact set to Do Not Contact after the form opens blocks saving an outbound activity and follow-up.
+
+Desktop Edge verified the company selector, the contact dialog and standalone form, and a saved follow-up whose Today dialog still preselects the contact. Disposable PostgreSQL 17.12 verified an authorized save plus replay produced one activity and task, and rejected peer, cross-company and submitted-ID mismatches without writes. Render rollout is pending.
