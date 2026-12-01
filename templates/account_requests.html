@@ -1,0 +1,38 @@
+{% extends 'base.html' %}
+{% from 'workflow_ui.html' import page_size, page_links with context %}
+
+{% block title %}Account requests | Nunify CRM{% endblock %}
+
+{% block content %}
+  <header class="page-header workflow-heading">
+    <h1>Account requests</h1>
+    <a class="button" href="{{ url_for('workflow.assignment') }}">Back to assignments</a>
+  </header>
+  <section class="source-panel" aria-labelledby="request-inbox-heading">
+    <div class="panel-header">
+      <h2 id="request-inbox-heading">Requests from SDRs</h2>
+      <span class="count-tag">{{ pagination.total }} {{ 'request' if pagination.total == 1 else 'requests' }}</span>
+    </div>
+    <form class="workflow-filters" action="{{ url_for('workflow.account_requests') }}" method="get">
+      <label class="grow">Search requests
+        <input type="search" name="search" value="{{ search }}" placeholder="SDR name or note">
+      </label>
+      {{ page_size(pagination) }}
+      <button type="submit" class="button">Apply</button>
+    </form>
+    <ul class="workflow-list">
+      {% for item in items %}
+        <li class="workflow-row">
+          <div>
+            <h3>{{ item.sender }}</h3>
+            <p>{{ item.note or 'No note provided.' }}</p>
+          </div>
+          <time datetime="{{ item.created_at }}">{{ item.created_at[:16]|replace('T', ' ') }} UTC</time>
+        </li>
+      {% else %}
+        <li class="empty-state">No account requests match.</li>
+      {% endfor %}
+    </ul>
+    {{ page_links(pagination) }}
+  </section>
+{% endblock %}

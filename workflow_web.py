@@ -13,9 +13,11 @@ from itsdangerous import BadSignature, URLSafeSerializer
 from werkzeug.security import check_password_hash
 
 from account_redirects import canonical_account_id
+from account_request_store import SqlAccountRequestStore
 from account_store import SqlAccountAccess, active_session_user, user_for_login
 from activity_store import SqlActivityStore
 from assignment_store import SqlAssignmentStore
+from crm_core.account_requests import AccountRequestConflict, InvalidAccountRequest, request_more_accounts
 from crm_core.account_stage import (
     DISQUALIFICATION_REASONS, AccountStageConflict, InvalidAccountStage, can_change_account_stage,
     change_account_stage,
@@ -39,6 +41,7 @@ from crm_core.contacts import (
     can_handoff_contact, contact_for_view, contact_history, contact_rows, edit_contact as edit_contact_rule, email_locked,
     find_contact, normalized_linkedin_profile, require_status, update_status,
 )
+from crm_core.my_accounts import filter_my_accounts
 from crm_core.outreach_status import BLOCKED_OUTREACH_STATUSES, OUTREACH_STATUSES
 from crm_core.tasks import (
     InvalidTask, MissingWork, TaskAccessDenied, TaskConflict, TaskSubmission, account_date,
@@ -47,6 +50,7 @@ from crm_core.tasks import (
 )
 from crm_core.today_counts import today_counters
 from crm_store import connect
+from my_accounts_store import SqlMyAccountMetrics
 from source_ops import account_sources
 from work_store import SqlWorkStore
 from workflow_store import account_rows, local_date, transaction, utcnow
@@ -348,21 +352,34 @@ def today():
 
 @bp.get("/my-accounts")
 def my_accounts():
+    user = g.crm_user
     with _work_request():
-        require_sales_queue(g.crm_user)
-    selected = request.args.get("filter", "all").casefold()
-    pool = uses_unassigned_pool(g.crm_user, selected)
+        require_sales_queue(user)
+    is_sdr = user["role"] == "sdr"
+    selected = request.args.get("filter", "").casefold()
+    pool = uses_unassigned_pool(user, selected)
+    if selected not in {"owned", "coverage"} and not pool:
+        selected = "owned" if is_sdr else "all"
     include_suppressed = show_suppressed() and not pool
+    observed = now()
+    day = local_date(user, observed)
     if pool:
-        rows = pool_accounts(account_rows(db(), user_day().isoformat()), SqlWorkStore(db()).qualification_scores())
+        rows = pool_accounts(account_rows(db(), day.isoformat()), SqlWorkStore(db()).qualification_scores())
     else:
-        rows = readable_accounts(include_suppressed=include_suppressed)
+        rows = readable_accounts(include_suppressed=include_suppressed, observed=observed)
     if selected in {"owned", "coverage"}:
-        rows = [row for row in rows if row["relation"].casefold() == selected]
-    context = account_list(rows, pool=pool)
+        rows = [row for row in rows if row["relation"] == selected.capitalize()]
+    sdr_list = is_sdr and not pool
+    if sdr_list:
+        metrics = SqlMyAccountMetrics(db()).for_accounts((row["id"] for row in rows), observed)
+        rows, context = filter_my_accounts(rows, metrics, request.args, day=day, timezone_name=user["timezone"])
+        context["items"], context["pagination"] = page_items(rows)
+    else:
+        context = account_list(rows, pool=pool)
     visible_sources = {} if pool else account_sources(db(), (row["id"] for row in context["items"]))
     return render_template("my_accounts.html", **context, selected=selected, filter=selected,
-                           show_suppressed=include_suppressed, sources_by_account=visible_sources)
+                           show_suppressed=include_suppressed, sources_by_account=visible_sources,
+                           sdr_list=sdr_list, account_request_key=uuid4().hex if is_sdr else None)
 
 
 @bp.get("/people")
@@ -444,7 +461,35 @@ def assignment():
         assignment_filters=filters, organization_types=organization_types,
         organization_type=organization_type, owner_options=owner_options, owner=owner,
         stage_options=stage_options, stage=stage, show_suppressed=include_suppressed,
+        account_request_count=SqlAccountRequestStore(db()).count(),
     )
+
+
+@bp.get("/assignment/requests")
+def account_requests():
+    staff_required()
+    return render_template("account_requests.html", **list_params(
+        SqlAccountRequestStore(db()).inbox(), lambda row: f"{row['sender']} {row['note']}",
+        {"recent": lambda row: -row["id"]}, "recent",
+    ))
+
+
+@bp.post("/my-accounts/requests")
+def submit_account_request():
+    connection = db()
+    try:
+        with transaction(connection):
+            request_more_accounts(SqlAccountRequestStore(connection), g.crm_user["id"],
+                                  request.form.get("action_key", ""), request.form.get("note", ""), now())
+    except PermissionError as error:
+        abort(403, str(error))
+    except InvalidAccountRequest as error:
+        abort(400, str(error))
+    except AccountRequestConflict as error:
+        abort(409, str(error))
+    flash("Account request sent.", "success")
+    filters = {"filter": "pool"} if request.form.get("filter") == "pool" else {}
+    return redirect(url_for("workflow.my_accounts", **filters), code=303)
 
 
 def _assignment_filters():

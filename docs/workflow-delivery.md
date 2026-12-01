@@ -474,25 +474,27 @@ The local acceptance checks and the 50-test PostgreSQL fixture rehearsal on the 
 
 ##### R2-06 My Accounts
 
-- [ ] Columns: Name, Domain, Type, Platform, Next event, Events, Stage, Leads unlocked / total, Last touch date, Open tasks; scoped to `owner_id = self`
+- [x] Columns: Name, Domain, Type, Platform, Next event, Events, Stage, Leads unlocked / total, Last touch date, Open tasks; scoped to `owner_id = self`
 
-  **Partial.** My Accounts shows scoped name, domain, type, source, stage, owner and next event. Platform, event and unlocked counts, last touch and open task counts are incomplete (templates/my_accounts.html). (Original line 152.)
+  **Verified locally.** The default SDR list is restricted to permanently owned accounts and shows the requested values from saved records. Explicit Coverage and the redacted Unassigned pool retain their scopes. The list and metrics tests cover archived leads, stale facts, future activity and linked follow-ups. (Original line 152.)
 
-- [ ] Filters: Stage, Next event window (0-3 / 4-9 / 10-18 months / none), Type, search by name / domain
+- [x] Filters: Stage, Next event window (0-3 / 4-9 / 10-18 months / none), Type, search by name / domain
 
-  **Partial.** My Accounts has name/domain search and ownership/coverage filters. Stage, date-window and organization-type filtering remain incomplete (workflow_web.py, templates/my_accounts.html). (Original line 153.)
+  **Verified locally.** The requested filters combine before pagination. The list tests cover leap-day and calendar-month boundaries, invalid and past dates, and an event beyond 18 months. (Original line 153.)
 
-- [ ] Default sort: next event ascending (upcoming first), accounts with no activity on top within ties
+- [x] Default sort: next event ascending (upcoming first), accounts with no activity on top within ties
 
-  **Partial.** Sorting by Next event is selectable. The default is Name, and no-activity tie-break is missing (workflow_web.py, templates/my_accounts.html). (Original line 154.)
+  **Verified locally.** Upcoming dates come first, unworked accounts win date ties, and name and ID keep pagination stable. The list tests include identical dates and names across page boundaries. (Original line 154.)
 
-- [ ] "Request more accounts" button sends a notification to managers / admin with an optional note
+- [x] "Request more accounts" button sends a notification to managers / admin with an optional note
 
-  **Open.** The unassigned pool advises asking a manager. No request form or notification is available (templates/my_accounts.html). (Original line 155.)
+  **Verified locally.** A request from either SDR view appears in the Managers' and Admins' Assignments inbox. Request tests cover scope, optional notes, sign-in revocation, CSRF and concurrent retries. (Original line 155.)
 
 - [x] No export, no bulk delete
 
-  **Verified locally.** My Accounts has no export or bulk delete controls, and an SDR cannot use the staff export endpoint (templates/my_accounts.html, growth_ops.py). (Original line 156.)
+  **Verified locally.** My Accounts has no export or bulk delete controls. The workflow and role tests check the UI and verify HTTP 403 when an SDR calls staff export or delete routes. (Original line 156.)
+
+  See [R2-06 My Accounts](r2-06-my-accounts.md) for the specification and test evidence. GitHub publication and the signed-in Render check are pending.
 
 ##### Release 2a demo checklist (SDR go-live gate)
 

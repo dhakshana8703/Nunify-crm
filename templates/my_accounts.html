@@ -5,6 +5,7 @@
 
 {% block content %}
   <header class="page-header"><h1>My Accounts</h1></header>
+  {% if current_user.role == 'sdr' %}{% include 'account_request_form.html' %}{% endif %}
   <section class="source-panel" aria-labelledby="accounts-heading">
     <div class="panel-header">
       <h2 id="accounts-heading">Accounts</h2>
@@ -12,23 +13,45 @@
     </div>
     <form class="workflow-filters" action="{{ url_for('workflow.my_accounts') }}" method="get">
       <label class="grow">Search accounts
-        <input type="search" name="search" value="{{ request.args.get('search', '') }}" placeholder="{{ 'Company name' if selected == 'pool' else 'Name or domain' }}">
+        <input type="search" name="search" value="{{ search }}" placeholder="{{ 'Company name' if selected == 'pool' else 'Name or domain' }}">
       </label>
       <label>Access
         <select name="filter">
-          {% for value, text in (('all', 'All my accounts'), ('owned', 'Owned'), ('coverage', 'Coverage')) %}
-            <option value="{{ value }}"{% if request.args.get('filter', 'all') == value %} selected{% endif %}>{{ text }}</option>
-          {% endfor %}
-          {% if current_user.role == 'sdr' %}
-            <option value="pool"{% if request.args.get('filter') == 'pool' %} selected{% endif %}>Unassigned pool</option>
+          {% if current_user.role != 'sdr' %}
+            <option value="all"{% if selected == 'all' %} selected{% endif %}>All my accounts</option>
           {% endif %}
+          <option value="owned"{% if selected == 'owned' %} selected{% endif %}>Owned</option>
+          <option value="coverage"{% if selected == 'coverage' %} selected{% endif %}>Coverage</option>
+          {% if current_user.role == 'sdr' %}<option value="pool"{% if selected == 'pool' %} selected{% endif %}>Unassigned pool</option>{% endif %}
         </select>
       </label>
+      {% if sdr_list %}
+        <label>Stage
+          <select name="stage">
+            <option value="">Any stage</option>
+            {% for value in stage_options %}<option value="{{ value }}"{% if stage == value %} selected{% endif %}>{{ label(value) }}</option>{% endfor %}
+          </select>
+        </label>
+        <label>Next event window
+          <select name="event_window">
+            <option value="">Any date</option>
+            {% for value, text in [('0-3', '0-3 months'), ('4-9', '4-9 months'), ('10-18', '10-18 months'), ('none', 'No upcoming event')] %}
+              <option value="{{ value }}"{% if event_window == value %} selected{% endif %}>{{ text }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <label>Organization type
+          <select name="org_type">
+            <option value="">All types</option>
+            {% for value in organization_types %}<option value="{{ value }}"{% if org_type == value %} selected{% endif %}>{{ value }}</option>{% endfor %}
+          </select>
+        </label>
+      {% endif %}
       <label>Sort by
         <select name="sort">
           {% set sorts = [('name', 'Name'), ('next_event', 'Next event')] %}
           {% for value, text in sorts + ([] if selected == 'pool' else [('stage', 'Stage')]) %}
-            <option value="{{ value }}"{% if request.args.get('sort', 'name') == value %} selected{% endif %}>{{ text }}</option>
+            <option value="{{ value }}"{% if sort == value %} selected{% endif %}>{{ text }}</option>
           {% endfor %}
         </select>
       </label>
@@ -43,7 +66,7 @@
         <li class="workflow-row account-result">
           <div>
             <h3>{% if in_pool %}{{ item.name }}{% else %}<a class="text-link" href="{{ url_for('account_detail', account_id=item.id) }}">{{ item.name }}</a>{% endif %}</h3>
-            <p>{% if not in_pool %}{{ item.domain or 'Domain unavailable' }} · {% endif %}{{ item.organization_type }}</p>
+            <p>{% if not in_pool %}{{ item.domain or 'Domain unavailable' }} - {% endif %}{{ item.organization_type }}</p>
             {{ source_tags(sources_by_account.get(item.id)) }}
             {% if item.blocked %}<p><span class="workflow-badge is-blocked">Suppressed</span> {{ item.blocked }}</p>{% endif %}
           </div>
@@ -55,11 +78,18 @@
               <div><dt>Stage</dt><dd>{{ label(item.stage) }}</dd></div>
               <div><dt>Account owner</dt><dd>{{ item.owner_name or 'Unassigned' }}{% if item.relation == 'Coverage' %} <span class="workflow-badge">Coverage</span>{% endif %}</dd></div>
             {% endif %}
+            {% if sdr_list %}<div><dt>Platform</dt><dd>{{ item.saved_platform }}</dd></div>{% endif %}
             <div><dt>Next event</dt><dd>{% if item.next_event %}<time datetime="{{ item.next_event }}">{{ item.next_event }}</time>{% else %}No upcoming date{% endif %}</dd></div>
+            {% if sdr_list %}
+              <div><dt>Events</dt><dd>{{ item.event_count }}</dd></div>
+              <div><dt>Leads unlocked / total</dt><dd>{{ item.unlocked_count }} / {{ item.lead_count }}</dd></div>
+              <div><dt>Last touch</dt><dd>{% if item.last_touch_date %}<time datetime="{{ item.last_touch_date }}">{{ item.last_touch_date }}</time>{% else %}No touch logged{% endif %}</dd></div>
+              <div><dt>Open tasks</dt><dd>{{ item.open_task_count }}</dd></div>
+            {% endif %}
           </dl>
         </li>
       {% else %}
-        {% if current_user.role == 'sdr' and selected == 'all' and not search %}
+        {% if sdr_list and selected == 'owned' and not (search or stage or org_type or event_window) %}
           <li class="empty-state">Ask your manager to assign your first account. It will appear here.</li>
         {% else %}
           <li class="empty-state">No accounts match these filters.</li>

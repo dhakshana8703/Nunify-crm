@@ -110,6 +110,9 @@ class RepWorkflowTest(unittest.TestCase):
         self.assertEqual(self.assign(manager, "riya").status_code, 303)
         accounts = rep.get("/my-accounts")
         self.assertIn(b"AARP", accounts.data)
+        self.assertNotIn(b'action="/assignment/export"', accounts.data)
+        self.assertNotIn(b"Bulk delete", accounts.data)
+        self.assertNotIn(f'action="{self.account_url}/delete"'.encode(), accounts.data)
         today = rep.get("/today").data
         self.assertIn(b"Newly assigned", today)
         self.assertNotIn(waiting, today)
@@ -135,6 +138,9 @@ class RepWorkflowTest(unittest.TestCase):
         self.assertEqual(rep.post(self.activity_action, data=data).status_code, 303)
         self.assertEqual(rep.post(self.activity_action, data=data).status_code, 303)
         self.assertEqual(rep.post(self.activity_action, data={**data, "note": "A different save"}).status_code, 409)
+        accounts = rep.get("/my-accounts").data
+        self.assertIn(b"<dt>Open tasks</dt><dd>1</dd>", accounts)
+        self.assertIn(b'<dt>Last touch</dt><dd><time datetime="2026-11-21">', accounts)
         today = rep.get("/today").data
         self.assertNotIn(b"Call again tomorrow", today)
         self.assertNotIn(b"Newly assigned", today)

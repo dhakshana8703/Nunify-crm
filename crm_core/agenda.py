@@ -1,10 +1,10 @@
 """Select and prioritize the CRM's daily work queue."""
 
-import calendar
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Protocol
 
 from crm_core.activity import DEFAULT_FOLLOW_UP_TITLE, DEFAULT_PERSON_FOLLOW_UP_PREFIX, REPLIES
+from crm_core.calendar_dates import offset_months
 from crm_core.task_fields import task_due_at
 from crm_core.tasks import account_date, can_manage_task
 
@@ -70,11 +70,6 @@ def delegated_followups(store: AgendaStore, tasks, accounts, bucket, actor_timez
     return rows
 
 
-def _offset_months(day, count):
-    year, month = divmod(day.year * 12 + day.month - 1 + count, 12)
-    return date(year, month + 1, min(day.day, calendar.monthrange(year, month + 1)[1]))
-
-
 def _is_current_assignment(assigned_at, observed):
     if not assigned_at or observed is None:
         return bool(assigned_at)
@@ -88,8 +83,8 @@ def _is_current_assignment(assigned_at, observed):
 def queue_items(store: AgendaStore, accounts, bucket, day, actor_timezone, current_time, min_months, max_months,
                 *, sdr_id=None):
     rows = []
-    start = _offset_months(day, min_months).isoformat()
-    end = _offset_months(day, max_months).isoformat()
+    start = offset_months(day, min_months).isoformat()
+    end = offset_months(day, max_months).isoformat()
     personal_today = sdr_id is not None and bucket == "today"
     observed = current_time.astimezone(timezone.utc) if personal_today else None
     activity_cutoff = observed - timedelta(days=30) if personal_today else None

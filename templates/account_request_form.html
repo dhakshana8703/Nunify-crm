@@ -1,0 +1,13 @@
+{% from 'workflow_ui.html' import csrf with context %}
+<details class="source-panel workflow-section workflow-panel-body workflow-inline-details">
+  <summary>Request more accounts</summary>
+  <form class="workflow-form" action="{{ url_for('workflow.submit_account_request') }}" method="post">
+    {{ csrf() }}
+    <input type="hidden" name="action_key" value="{{ account_request_key }}">
+    <input type="hidden" name="filter" value="{{ selected }}">
+    <label>Note (optional)
+      <textarea name="note" rows="2" maxlength="2000"></textarea>
+    </label>
+    <div><button type="submit" class="button button-primary">Send request</button></div>
+  </form>
+</details>

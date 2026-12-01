@@ -1,5 +1,6 @@
 """R1-06 persisted evidence through production intake, merge and worker entry points."""
 
+import json
 import unittest
 from contextlib import closing
 from datetime import date, datetime, time, timedelta, timezone
@@ -91,6 +92,24 @@ class AccountFactsTest(unittest.TestCase):
             self.assertEqual(self.account(connection)["next_event_date"], (future + timedelta(days=1)).isoformat())
             after_last_event = (future + timedelta(days=2)).isoformat()
             self.assertIsNone(account_rows(connection, after_last_event, organization["id"])["next_event"])
+
+    def test_r206_next_event_read_ignores_company_rows_and_blank_event_ids(self):
+        def linked_record(db, account_id, event_id, day):
+            db.execute("""INSERT INTO source_records(source, source_id, source_url, source_file, account_id,
+                                                       details_json, raw_json)
+                          VALUES ('cvent', ?, '', 'fixture', ?, ?, '{}')""",
+                       (event_id, account_id, json.dumps({"start_date_iso": day})))
+
+        with closing(connect(self.database)) as connection, transaction(connection):
+            self.promote(SourceStore(connection), self.record("real-event", "2027-12-04"))
+            account = self.account(connection)["id"]
+            connection.execute("UPDATE accounts SET facts_as_of = '2027-11-30' WHERE id = ?", (account,))
+            linked_record(connection, account, "company:501", "2027-12-01")
+            linked_record(connection, account, "   ", "2027-12-02")
+            linked_record(connection, account, "bad-date", "2027-12-03X")
+            self.assertEqual(account_rows(connection, "2027-12-01", account)["next_event"], "2027-12-04")
+            self.assertEqual(account_rows(connection, "2027-12-02")[0]["next_event"], "2027-12-04")
+            self.assertIsNone(account_rows(connection, "2027-12-05", account)["next_event"])
 
     def test_approved_roster_sets_platform_without_event_and_directory_supplies_country(self):
         with closing(connect(self.database)) as connection, transaction(connection):

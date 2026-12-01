@@ -59,6 +59,7 @@ ROUTE_POLICIES = {
     "staff": (
         "GET /review",
         "GET /assignment",
+        "GET /assignment/requests",
         "POST /assignment/<int:account_id>",
         "POST /assignment/bulk",
         "POST /assignment/round-robin",
@@ -94,6 +95,7 @@ ROUTE_POLICIES = {
         "GET /api/events",
         "GET /api/credits/daily",
     ),
+    "sdr": ("POST /my-accounts/requests",),
     "account": (
         "GET /accounts/<int:account_id>",
         "POST /accounts/<int:account_id>/stage",
@@ -245,9 +247,10 @@ class RoutePermissionsTest(unittest.TestCase):
 
     def test_authenticated_roles_cannot_bypass_admin_staff_or_sales_guards(self):
         for actor, restricted_groups in (
-            ("manager", ("admin",)),
+            ("admin", ("sdr",)),
+            ("manager", ("admin", "sdr")),
             ("jordan", ("admin", "staff")),
-            ("ae", ("admin", "staff", "sales")),
+            ("ae", ("admin", "staff", "sales", "sdr")),
         ):
             client = self.login(actor)
             headers = {"X-CSRF-Token": self.csrf(client)}

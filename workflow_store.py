@@ -152,12 +152,14 @@ CREATE TABLE IF NOT EXISTS workflow_settings (
 );
 """
 
-ACCOUNT_QUERY = """
+SAVED_CVENT_EVENT = "TRIM(e.source_id) <> '' AND SUBSTR(e.source_id, 1, 8) <> 'company:'"
+
+ACCOUNT_QUERY = f"""
     SELECT a.*, COALESCE(w.stage, 'discovered') AS stage, w.owner_id,
            w.assigned_at, COALESCE(w.revision, 0) AS revision,
            u.name AS owner_name, u.timezone AS owner_timezone,
            (SELECT MIN(start_date_iso) FROM cvent_read e
-            WHERE e.company_id = a.id AND e.start_date_iso >= ?) AS next_event
+            WHERE e.company_id = a.id AND e.start_date_iso >= ? AND {SAVED_CVENT_EVENT}) AS next_event
     FROM accounts a
     LEFT JOIN account_work w ON w.account_id = a.id
     LEFT JOIN users u ON u.id = w.owner_id
@@ -460,9 +462,9 @@ def _account_for_day(connection, row, today):
     if account.get("facts_as_of") == str(today):
         account["next_event"] = account["next_event_date"]
     elif account["next_event"] is not None and verified_event_date(account["next_event"]) is None:
-        dates = connection.execute("""
-            SELECT start_date_iso FROM cvent_read
-            WHERE company_id = ? AND start_date_iso >= ? ORDER BY start_date_iso
+        dates = connection.execute(f"""
+            SELECT e.start_date_iso FROM cvent_read e
+            WHERE e.company_id = ? AND e.start_date_iso >= ? AND {SAVED_CVENT_EVENT} ORDER BY e.start_date_iso
         """, (account["id"], today))
         account["next_event"] = next((item[0] for item in dates if verified_event_date(item[0])), None)
     return account

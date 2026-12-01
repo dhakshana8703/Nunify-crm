@@ -44,7 +44,10 @@
       </form>
     </section>
   {% else %}
-  <header class="page-header"><h1>Assignments</h1></header>
+  <header class="page-header workflow-heading">
+    <h1>Assignments</h1>
+    <a class="button" href="{{ url_for('workflow.account_requests') }}">Account requests ({{ account_request_count }})</a>
+  </header>
   {% if reps %}
     <section class="source-panel workflow-section" aria-labelledby="workload-heading">
       <header class="panel-header"><h2 id="workload-heading">Rep workload</h2></header>
