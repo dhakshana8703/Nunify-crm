@@ -128,14 +128,16 @@ class SqlWorkStore:
 
     def due_tasks(self, account_id, cutoff):
         return self.connection.execute("""
-            SELECT * FROM tasks WHERE account_id = ? AND status IN ('open', 'snoozed') AND due_on <= ?
+            SELECT t.*, p.name AS contact_name FROM tasks t
+            LEFT JOIN people p ON p.id = t.person_id AND p.account_id = t.account_id AND p.deleted_at IS NULL
+            WHERE t.account_id = ? AND t.status IN ('open', 'snoozed') AND t.due_on <= ?
         """, (account_id, cutoff.isoformat())).fetchall()
 
     def open_tasks(self, owner_id):
         owner_filter = " AND t.owner_id = ?" if owner_id is not None else ""
         parameters = (owner_id,) if owner_id is not None else ()
         return self.connection.execute(f"""
-            SELECT t.id, t.account_id, t.person_id, t.owner_id, t.title, t.kind, t.note, t.due_on, t.status,
+            SELECT t.id, t.account_id, t.person_id, t.owner_id, t.activity_id, t.title, t.kind, t.note, t.due_on, t.status,
                    u.name AS owner_name
             FROM tasks t JOIN users u ON u.id = t.owner_id
             WHERE u.role = 'sdr' AND t.status IN ('open', 'snoozed'){owner_filter}
@@ -150,26 +152,36 @@ class SqlWorkStore:
     def coverage_for(self, account, current_time):
         return active_coverage(self.connection, account, current_time)
 
-    def pending_replies(self, account_id, outcomes):
-        outcomes = tuple(sorted(outcomes))
-        if not outcomes:
+    def pending_replies(self, account_id, outcomes, *, contact_status=None, observed_through=None):
+        values = {f"outcome_{index}": outcome for index, outcome in enumerate(sorted(outcomes))}
+        if not values:
             return []
-        placeholders = ", ".join("?" for _ in outcomes)
+        placeholders = ", ".join(f":{key}" for key in values)
+        observed_at = timestamp(observed_through) if observed_through is not None else None
         return self.connection.execute(f"""
-            SELECT a.id, a.person_id, a.outcome, p.name FROM activities a LEFT JOIN people p ON p.id = a.person_id
-            WHERE a.account_id = ? AND a.direction = 'inbound' AND a.acknowledged_at IS NULL
+            SELECT a.id, a.person_id, a.outcome, p.name FROM activities a
+            LEFT JOIN people p ON p.id = a.person_id AND p.account_id = a.account_id
+            WHERE a.account_id = :account_id AND a.direction = 'inbound' AND a.acknowledged_at IS NULL
               AND a.outcome IN ({placeholders})
+              AND (:contact_status IS NULL OR a.person_id IS NULL
+                   OR (p.deleted_at IS NULL AND p.outreach_status = :contact_status))
+              AND (:observed_at IS NULL OR a.occurred_at <= :observed_at)
               AND NOT EXISTS (
                   SELECT 1 FROM activities response
                   WHERE response.account_id = a.account_id AND response.person_id = a.person_id
                     AND response.direction = 'outbound'
                     AND (response.occurred_at, response.id) > (a.occurred_at, a.id)
+                    AND (:observed_at IS NULL OR response.occurred_at <= :observed_at)
               )
-        """, (account_id, *outcomes)).fetchall()
+        """, dict(values, account_id=account_id, contact_status=contact_status, observed_at=observed_at)).fetchall()
 
-    def activity_since(self, account_id, assigned_at):
-        return self.connection.execute("SELECT 1 FROM activities WHERE account_id = ? AND occurred_at >= ? LIMIT 1",
-                                       (account_id, assigned_at)).fetchone() is not None
+    def activity_since(self, account_id, since, *, observed_through=None):
+        since_at = since if isinstance(since, str) else timestamp(since)
+        observed_at = timestamp(observed_through) if observed_through is not None else None
+        return self.connection.execute("""
+            SELECT 1 FROM activities WHERE account_id = :account_id AND occurred_at >= :since_at
+              AND (:observed_at IS NULL OR occurred_at <= :observed_at) LIMIT 1
+        """, {"account_id": account_id, "since_at": since_at, "observed_at": observed_at}).fetchone() is not None
 
     def people_on_account(self, account_id):
         return self.connection.execute("""
@@ -239,3 +251,25 @@ class SqlWorkStore:
 
     def qualification_scores(self):
         return dict(self.connection.execute("SELECT account_id, score FROM qualifications").fetchall())
+
+    def count_outbound_touches(self, user_id, start, observed):
+        return self.connection.execute("""
+            SELECT COUNT(*) FROM activities
+            WHERE actor_id = ? AND direction = 'outbound' AND occurred_at BETWEEN ? AND ?
+        """, (user_id, timestamp(start), timestamp(observed))).fetchone()[0]
+
+    def count_inbound_replies(self, user_id, start, observed, outcomes):
+        placeholders = ", ".join("?" for _ in outcomes)
+        return self.connection.execute(f"""
+            SELECT COUNT(*) FROM activities a
+            LEFT JOIN account_work w ON w.account_id = a.account_id
+            WHERE a.direction = 'inbound' AND a.outcome IN ({placeholders})
+              AND a.occurred_at BETWEEN ? AND ?
+              AND ((a.source = 'manual' AND a.actor_id = ?) OR (a.source = 'webhook' AND w.owner_id = ?))
+        """, (*outcomes, timestamp(start), timestamp(observed), user_id, user_id)).fetchone()[0]
+
+    def count_requested_handoffs(self, user_id, start, observed):
+        return self.connection.execute("""
+            SELECT COUNT(*) FROM handoffs
+            WHERE requested_by = ? AND created_at BETWEEN ? AND ?
+        """, (user_id, timestamp(start), timestamp(observed))).fetchone()[0]

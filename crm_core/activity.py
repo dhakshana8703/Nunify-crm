@@ -21,6 +21,8 @@ OUTCOMES = {
     "note": {"noted", "nurture"},
 }
 REPLIES = {"replied", "demo_requested", "pricing_requested"}
+DEFAULT_FOLLOW_UP_TITLE = "Follow up"
+DEFAULT_PERSON_FOLLOW_UP_PREFIX = f"{DEFAULT_FOLLOW_UP_TITLE} with "
 INBOUND = REPLIES | {"bounced", "opted_out", "accepted"}
 STAGES_BEFORE_WORKING = {"discovered", "qualified", "enriched", "assigned", "nurture"}
 STOP_OUTREACH = BLOCKED_OUTREACH_STATUSES
@@ -173,7 +175,9 @@ def record_activity(store: ActivityStore, account, submission: ActivitySubmissio
     stage = _new_stage(account["stage"], outcome, direction)
     task_title = None
     if due_on:
-        task_title = submission.next_step or (f"Follow up with {person['name']}" if person else "Follow up")
+        task_title = submission.next_step or (
+            f"{DEFAULT_PERSON_FOLLOW_UP_PREFIX}{person['name']}" if person else DEFAULT_FOLLOW_UP_TITLE
+        )
     store.save(ActivityChange(
         submission=submission, request_hash=request_hash, account_id=account_id, person_id=person_id,
         saved_at=saved_at, direction=direction, stage=stage if stage != account["stage"] else None,

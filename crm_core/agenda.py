@@ -1,10 +1,11 @@
 """Select and prioritize the CRM's daily work queue."""
 
 import calendar
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Protocol
 
-from crm_core.activity import REPLIES
+from crm_core.activity import DEFAULT_FOLLOW_UP_TITLE, DEFAULT_PERSON_FOLLOW_UP_PREFIX, REPLIES
+from crm_core.task_fields import task_due_at
 from crm_core.tasks import account_date, can_manage_task
 
 
@@ -17,9 +18,9 @@ class AgendaStore(Protocol):
 
     def restriction_for(self, account_id, person_id=None): ...
 
-    def pending_replies(self, account_id, outcomes): ...
+    def pending_replies(self, account_id, outcomes, *, contact_status=None, observed_through=None): ...
 
-    def activity_since(self, account_id, assigned_at): ...
+    def activity_since(self, account_id, since, *, observed_through=None): ...
 
 
 def open_followups(store: AgendaStore, accounts, owner_id, actor_timezone, current_time):
@@ -38,9 +39,14 @@ def _task_row(task, account, local_day, *, reason="Follow-up due", task_only=Fal
     fields = dict(task)
     local_day = local_day.isoformat()
     overdue = task["due_on"] < local_day
+    title = task["title"]
+    if (task_only and fields.get("activity_id") is not None and task["person_id"] is not None
+            and title.startswith(DEFAULT_PERSON_FOLLOW_UP_PREFIX)):
+        title = DEFAULT_FOLLOW_UP_TITLE
     return {
         "account_id": account["id"], "account_name": account["name"], "task_id": task["id"], "reply_id": None,
-        "person_id": None if task_only else task["person_id"], "title": task["title"], "due_on": task["due_on"],
+        "person_id": None if task_only else task["person_id"], "title": title, "due_on": task["due_on"],
+        "section": "tasks", "contact_name": None if task_only else fields.get("contact_name"),
         "owner_id": task["owner_id"], "owner_name": fields.get("owner_name", ""), "status": task["status"],
         "kind": task["kind"], "note": "" if task_only else task["note"], "local_day": local_day,
         "task_only": task_only, "priority": 1 if overdue else 2, "reason": "Overdue" if overdue else reason,
@@ -69,17 +75,30 @@ def _offset_months(day, count):
     return date(year, month + 1, min(day.day, calendar.monthrange(year, month + 1)[1]))
 
 
+def _is_current_assignment(assigned_at, observed):
+    if not assigned_at or observed is None:
+        return bool(assigned_at)
+    try:
+        assigned = datetime.fromisoformat(assigned_at)
+    except ValueError:
+        return False
+    return assigned.tzinfo is not None and assigned <= observed
+
+
 def queue_items(store: AgendaStore, accounts, bucket, day, actor_timezone, current_time, min_months, max_months,
                 *, sdr_id=None):
     rows = []
     start = _offset_months(day, min_months).isoformat()
     end = _offset_months(day, max_months).isoformat()
+    personal_today = sdr_id is not None and bucket == "today"
+    observed = current_time.astimezone(timezone.utc) if personal_today else None
+    activity_cutoff = observed - timedelta(days=30) if personal_today else None
     for account in accounts:
         account_id = account["id"]
         local_day = account_date(account, actor_timezone, current_time)
         task_day = local_day + timedelta(days=int(bucket == "tomorrow"))
         base = {"account_id": account_id, "account_name": account["name"], "task_id": None, "reply_id": None,
-                "person_id": None}
+                "person_id": None, "contact_name": None}
         for task in store.due_tasks(account_id, task_day):
             if not _visible_due(task, local_day, bucket):
                 continue
@@ -87,22 +106,31 @@ def queue_items(store: AgendaStore, accounts, bucket, day, actor_timezone, curre
                 continue
             if account["relation"] == "Coverage" and (sdr_id is None or task["owner_id"] != sdr_id):
                 grant = store.coverage_for(account, current_time)
-                if not grant or account_date(account, actor_timezone, datetime.fromisoformat(grant["ends_at"])) < task_day:
+                day_starts_at = datetime.fromisoformat(task_due_at(
+                    task_day.isoformat(), account.get("owner_timezone") or actor_timezone,
+                ))
+                if not grant or datetime.fromisoformat(grant["ends_at"]) <= day_starts_at:
                     continue
             if store.restriction_for(account_id, task["person_id"]):
                 continue
             rows.append(_task_row(task, account, local_day))
         if bucket == "tomorrow" or not account["owner_id"]:
             continue
-        for reply in store.pending_replies(account_id, REPLIES):
+        for reply in store.pending_replies(account_id, REPLIES, contact_status="replied" if personal_today else None,
+                                           observed_through=observed):
             if reply["person_id"] and store.restriction_for(account_id, reply["person_id"]):
                 continue
             rows.append(dict(base, outcome=reply["outcome"], contact_name=reply["name"], due_on=None, person_id=reply["person_id"],
-                             reply_id=reply["id"], priority=0, reason="Unanswered reply"))
+                             reply_id=reply["id"], section="replies", priority=0, reason="Unanswered reply"))
         assigned_at = account["assigned_at"]
-        if assigned_at and not store.activity_since(account_id, assigned_at):
-            rows.append(dict(base, title="Review account evidence", due_on=None, priority=3, reason="Newly assigned"))
-        if account["next_event"] and start <= account["next_event"] <= end and not store.restriction_for(account_id):
+        if _is_current_assignment(assigned_at, observed) and not store.activity_since(
+            account_id, assigned_at, observed_through=observed,
+        ):
+            rows.append(dict(base, title="Review account evidence", due_on=None, section="assignments",
+                             priority=3, reason="Newly assigned"))
+        if (account["next_event"] and start <= account["next_event"] <= end and not store.restriction_for(account_id)
+                and (not personal_today or not store.activity_since(account_id, activity_cutoff,
+                                                                    observed_through=observed))):
             rows.append(dict(base, title="Review upcoming event", due_on=account["next_event"],
-                             priority=4, reason="Event planning window"))
+                             section="timing", priority=4, reason="Event planning window"))
     return rows

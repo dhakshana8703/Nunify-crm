@@ -448,27 +448,29 @@ The local acceptance checks and the 50-test PostgreSQL fixture rehearsal on the 
 
 - [x] Default landing page for SDR role
 
-  **Verified locally.** A signed-in SDR lands on Today, verified with separate rep sessions (workflow_web.py, tests/test_workflow.py). (Original line 131.)
+  **Verified locally.** The rendered sign-in test lands as an SDR on Today and verifies scoped work. (Original line 131.)
 
-- [ ] Sections in order:
+- [x] Sections in order:
   1. Replies and inbound needing response (person status = replied, no outbound activity since)
   2. Tasks due today and overdue
   3. Accounts entering the timing window (next event 4-9 months out, no activity in last 30 days)
   4. Newly assigned accounts with no activity
 
-  **Partial.** Replies with no later outbound, due/overdue tasks, new assignments and event-window items exist. Today has one sorted list, shows newly assigned before timing, and does not enforce the 30-day inactivity condition for events (workflow_web.py). (Original line 132.)
+  **Verified locally.** Populated SDR Today sections use the specified order across sorts and pages. The agenda applies current reply status, chronological same-contact outbound checks, the 4–9 month window and exact 30-day activity cutoff. Newly assigned rows use the current assignment timestamp. (Original line 132.)
 
-- [ ] Each row: account, person (if any), reason, due date, and quick actions (log activity, open, snooze, done)
+- [x] Each row: account, person (if any), reason, due date, and quick actions (log activity, open, snooze, done)
 
-  **Partial.** Today shows account, reason and due date plus open, reschedule and complete actions. It lacks consistent person attribution and a direct Log Activity action (templates/today.html). (Original line 137.)
+  **Verified locally.** Authorized rows show company and available contact links, reason and date context. Tests use the real activity, snooze, complete and review actions. Delegated task-only rows redact private contact details and activity-generated title patterns. (Original line 137.)
 
-- [ ] Counters at the top: touches today, replies this week, positives this month
+- [x] Counters at the top: touches today, replies this week, positives this month
 
-  **Open.** Today's top-level touch, reply and positive counters are missing. Workload counts are available in staff views. (Original line 138.)
+  **Verified locally.** Personal queue counters use the SDR's local calendar and include zero totals. Tests cover activity and handoff attribution, calendar boundaries and independence from filters. (Original line 138.)
 
 - [x] Empty state message when nothing is due
 
-  **Verified locally.** Today and Tomorrow render separate empty states (templates/today.html, live SDR trial). (Original line 139.)
+  **Verified locally.** A new SDR sees assignment guidance. An owned queue with no due work, a search with no matches and an empty Tomorrow queue have separate tested states. (Original line 139.)
+
+  See [R2-05 Today queue](r2-05-today-queue.md) for the spec, case definitions and test evidence. GitHub publication and the signed-in Render check are pending.
 
 ##### R2-06 My Accounts
 

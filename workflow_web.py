@@ -45,6 +45,7 @@ from crm_core.tasks import (
     acknowledge_reply as acknowledge_reply_rule, can_manage_task, create_task as create_task_rule,
     find_reply, find_task, reassign_task, update_task as update_task_rule,
 )
+from crm_core.today_counts import today_counters
 from crm_store import connect
 from source_ops import account_sources
 from work_store import SqlWorkStore
@@ -145,11 +146,11 @@ def show_suppressed():
     return request.args.get("show_suppressed") == "1"
 
 
-def readable_accounts(*, include_suppressed=False):
+def readable_accounts(*, include_suppressed=False, observed=None):
     user = g.crm_user
     if not user:
         return []
-    observed = now()
+    observed = now() if observed is None else observed
     return visible_accounts(SqlAccountAccess(db()), user, local_date(user, observed).isoformat(), observed,
                             include_suppressed=include_suppressed)
 
@@ -272,6 +273,15 @@ def _queue_sdr_id(options, value):
     abort(400, "Choose an SDR from the Team queue filter.")
 
 
+TODAY_SECTIONS = (
+    ("replies", "Replies and inbound needing response"),
+    ("tasks", "Tasks due today and overdue"),
+    ("timing", "Accounts in the timing window"),
+    ("assignments", "Newly assigned accounts"),
+)
+TODAY_SECTION_ORDER = {kind: rank for rank, (kind, _) in enumerate(TODAY_SECTIONS)}
+
+
 @bp.get("/today")
 def today():
     with _work_request():
@@ -281,12 +291,12 @@ def today():
         staff_required()
     elif bucket not in {"today", "tomorrow"}:
         bucket = "today"
-    day = user_day()
-    queue_day = day + timedelta(days=1) if bucket == "tomorrow" else day
-    accounts = readable_accounts()
-    store = SqlWorkStore(db())
     user = g.crm_user
     observed = now()
+    day = local_date(user, observed)
+    queue_day = day + timedelta(days=1) if bucket == "tomorrow" else day
+    accounts = readable_accounts(observed=observed)
+    store = SqlWorkStore(db())
     sdr_id = user["id"] if user["role"] == "sdr" else None
     sdr_options, selected_sdr = (), None
     if bucket == "all_open":
@@ -309,14 +319,30 @@ def today():
         if row["reply_id"] is not None:
             outcome = label(row["outcome"])
             row["title"] = f"{outcome} from {row['contact_name']}" if row["contact_name"] else outcome
-    context = list_params(rows, lambda row: f"{row['title']} {row['account_name']} {row['reason']} {row.get('owner_name', '')}", {
-        "priority": lambda row: (row["priority"], row["due_on"] or "", row["account_name"]),
-        "account": lambda row: (row["account_name"].casefold(), row["priority"]),
-        "due": lambda row: (row["due_on"] or "9999", row["priority"]),
+    personal_today = sdr_id is not None and bucket == "today"
+
+    def section_rank(row):
+        return TODAY_SECTION_ORDER[row["section"]] if personal_today else 0
+
+    def queue_search_text(row):
+        contact_name = row.get("contact_name") if personal_today and not row.get("task_only") else None
+        return f"{row['title']} {row['account_name']} {row['reason']} {row.get('owner_name', '')} {contact_name or ''}"
+
+    context = list_params(rows, queue_search_text, {
+        "priority": lambda row: (section_rank(row), row["priority"], row["due_on"] or "", row["account_name"]),
+        "account": lambda row: (section_rank(row), row["account_name"].casefold(), row["priority"]),
+        "due": lambda row: (section_rank(row), row["due_on"] or "9999", row["priority"]),
     }, "priority")
+    sections, counters = [], None
+    if personal_today:
+        groups = {kind: [] for kind, _ in TODAY_SECTIONS}
+        for item in context["items"]:
+            groups[item["section"]].append(item)
+        sections = [(kind, heading, groups[kind]) for kind, heading in TODAY_SECTIONS if groups[kind]]
+        counters = today_counters(store, sdr_id, user["timezone"], observed)
     task_assignees = [row for row in store.sdr_queue_options() if row["active"]] if user["role"] == "manager" else ()
     return render_template("today.html", **context, local_day=day.isoformat(), queue_day=queue_day.isoformat(),
-                           bucket=bucket, has_work_accounts=bool(accounts),
+                           bucket=bucket, has_work_accounts=bool(accounts), sections=sections, counters=counters,
                            sdr_options=sdr_options, selected_sdr=selected_sdr, task_assignees=task_assignees)
 
 
@@ -727,7 +753,8 @@ def acknowledge_reply(activity_id):
     connection = db()
     store = SqlWorkStore(connection)
     with _work_request(), transaction(connection):
+        user = current_user_for_write(connection)
         activity = find_reply(store, activity_id)
         account_required(activity["account_id"], write=True)
-        acknowledge_reply_rule(store, activity, g.crm_user["id"], now())
+        acknowledge_reply_rule(store, activity, user["id"], now())
     return redirect(url_for("workflow.today"), code=303)
