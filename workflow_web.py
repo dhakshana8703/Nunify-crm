@@ -16,6 +16,10 @@ from account_redirects import canonical_account_id
 from account_store import SqlAccountAccess, active_session_user, user_for_login
 from activity_store import SqlActivityStore
 from assignment_store import SqlAssignmentStore
+from crm_core.account_stage import (
+    DISQUALIFICATION_REASONS, AccountStageConflict, InvalidAccountStage, can_change_account_stage,
+    change_account_stage,
+)
 from crm_core.activity import (
     ActivityConflict, ActivitySubmission, InvalidActivity, OutreachBlocked,
     contact_for_submission, record_activity,
@@ -33,7 +37,7 @@ from crm_core.access import (
 from crm_core.contacts import (
     CONTACT_STATUSES, ContactConflict, ContactMissing, ContactRestricted, InvalidContact, add_contact as add_contact_rule,
     can_handoff_contact, contact_for_view, contact_history, contact_rows, edit_contact as edit_contact_rule, email_locked,
-    find_contact, require_status, update_status,
+    find_contact, normalized_linkedin_profile, require_status, update_status,
 )
 from crm_core.outreach_status import BLOCKED_OUTREACH_STATUSES, OUTREACH_STATUSES
 from crm_core.tasks import (
@@ -217,8 +221,24 @@ def activity_context(account):
     context = _activity_form_context(account, store, include_suppressed=show_suppressed())
     grant = store.coverage_for(account, now())
     context["work"]["active_coverage"] = dict(grant) if grant else None
+    context["work"]["can_change_stage"] = can_change_account_stage(account)
+    context["disqualification_reasons"] = DISQUALIFICATION_REASONS
+    if account["stage"] == "disqualified":
+        reason = store.manual_disqualification_reason(account["id"])
+        context["disqualification_reason"] = DISQUALIFICATION_REASONS.get(reason)
     account_id = account["id"]
-    return dict(context, activities=store.account_timeline(account_id), tasks=store.account_tasks(account_id),
+    activities = store.account_timeline(account_id)
+    last_touches = {}
+    for activity in activities:
+        if activity["direction"] in ("inbound", "outbound") and activity["person_id"] is not None:
+            last_touches.setdefault(activity["person_id"], activity["occurred_at"])
+    contact_groups = {"P1": [], "P2": [], "Other": []}
+    for contact in context["contacts"]:
+        tier = (contact["persona"] or "").strip().upper()
+        group = contact_groups.get(tier, contact_groups["Other"])
+        group.append(dict(contact, last_touch=last_touches.get(contact["id"]),
+                          linkedin_url=normalized_linkedin_profile(contact["linkedin_url"])))
+    return dict(context, activities=activities, tasks=store.account_tasks(account_id), contact_groups=contact_groups,
                 task_action_key=uuid4().hex, activity_person_id=request.args.get("person_id", type=int))
 
 
@@ -415,11 +435,11 @@ def _selected_sdr(connection):
 def _work_request():
     try:
         yield
-    except (InvalidAssignment, InvalidContact, InvalidTask) as error:
+    except (InvalidAccountStage, InvalidAssignment, InvalidContact, InvalidTask) as error:
         abort(400, str(error))
     except (AllocationDenied, ContactRestricted, OutreachBlocked, SalesQueueDenied, TaskAccessDenied) as error:
         abort(403, str(error) or None)
-    except (AssignmentBlocked, ContactConflict, StaleAssignment, TaskConflict) as error:
+    except (AccountStageConflict, AssignmentBlocked, ContactConflict, StaleAssignment, TaskConflict) as error:
         abort(409, str(error))
     except (ContactMissing, MissingWork):
         abort(404)
@@ -513,6 +533,21 @@ def submitted(field, *, max_length, required=False):
     if len(value) > max_length or (required and not value):
         abort(400, f"Enter a valid {field.replace('_', ' ')}.")
     return value
+
+
+@bp.post("/accounts/<int:account_id>/stage")
+def update_account_stage(account_id):
+    connection = db()
+    with _work_request(), transaction(connection):
+        user = current_user_for_write(connection)
+        account = account_required(account_id, write=True)
+        changed = change_account_stage(
+            SqlWorkStore(connection), account, actor_id=user["id"], occurred_at=now(),
+            revision=request.form.get("revision", type=int), expected_stage=request.form.get("expected_stage"),
+            stage=request.form.get("stage"), reason=request.form.get("reason"),
+        )
+    flash("Account stage saved." if changed else "The account already has that stage and reason.", "success")
+    return redirect(url_for("account_detail", account_id=account_id), code=303)
 
 
 @bp.get("/accounts/<int:account_id>/activities/new")

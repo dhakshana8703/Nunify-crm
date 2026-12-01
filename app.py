@@ -128,9 +128,23 @@ def create_app(database_path=None, *, demo=False):
         context = {}
         if account:
             account_id = account["id"]
-            events = get_all_cvent_events(db(), account_id=account_id, sort_by="date")["events"]
-            listings = directory_listings(db(), account_id)
             context = workflow_web.activity_context(account)
+            upcoming_from = context["local_day"]
+            if upcoming_from != workflow_web.user_day().isoformat():
+                owner_day_account = workflow_store.account_rows(db(), upcoming_from, account_id)
+                context["work"]["next_event"] = owner_day_account["next_event"] if owner_day_account else None
+            event_page = get_all_cvent_events(
+                db(), account_id=account_id, upcoming_from=upcoming_from,
+                page=request.args.get("event_page", 1, type=int),
+            )
+            events = event_page["events"]
+            listings = directory_listings(db(), account_id)
+            context["event_page"] = event_page["offset"] // event_page["limit"] + 1
+            context["event_pages"] = (event_page["total"] + event_page["limit"] - 1) // event_page["limit"]
+            context["event_total"] = event_page["total"]
+            context["why_events"] = (get_all_cvent_events(
+                db(), account_id=account_id, upcoming_from=upcoming_from, limit=3,
+            )["events"] if event_page["offset"] else events[:3])
             context["account_naming"] = account_names.account_context(db(), account_id, g.crm_user)
             context["profile"] = account_profile.context(db(), account, listings)
             contact_evidence = {}

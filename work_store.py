@@ -176,6 +176,24 @@ class SqlWorkStore:
             WHERE deleted_at IS NULL AND account_id IN (SELECT value FROM json_each(?))
         """, (json.dumps(list(account_ids)),)).fetchall()
 
+    def manual_disqualification_reason(self, account_id):
+        event = self.connection.execute("""
+            SELECT details FROM audit_events WHERE account_id = ? AND action = 'account_stage_changed'
+            ORDER BY id DESC LIMIT 1
+        """, (account_id,)).fetchone()
+        if event is None:
+            return None
+        details = json.loads(event["details"])
+        return details.get("reason") if details.get("stage") == "disqualified" else None
+
+    def save_account_stage(self, account, actor_id, stage, reason, occurred_at):
+        self.connection.execute("""
+            UPDATE account_work SET stage = ?, revision = revision + 1 WHERE account_id = ?
+        """, (stage, account["id"]))
+        audit(self.connection, actor_id, account["id"], "account_stage_changed", {
+            "previous_stage": account["stage"], "stage": stage, "reason": reason,
+        }, occurred_at)
+
     def account_timeline(self, account_id):
         return self.connection.execute("""
             SELECT a.*, u.name AS actor_name, p.name AS contact_name

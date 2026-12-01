@@ -1,0 +1,32 @@
+{% if disqualification_reason or work.can_change_stage %}
+  {% if disqualification_reason %}
+    <p class="workflow-section">Disqualification reason: {{ disqualification_reason }}</p>
+  {% endif %}
+  {% if work.can_change_stage %}
+    {% set stage_action = url_for('workflow.update_account_stage', account_id=account.id) %}
+    {% macro stage_fields() %}
+      {{ csrf() }}
+      <input type="hidden" name="revision" value="{{ work.revision }}">
+      <input type="hidden" name="expected_stage" value="{{ work.stage }}">
+    {% endmacro %}
+    <details class="workflow-section workflow-detail-form">
+      <summary>Change stage</summary>
+      <div class="workflow-form-grid">
+        <form method="post" action="{{ stage_action }}" class="workflow-form">
+          {{ stage_fields() }}
+          <div><button type="submit" class="button" name="stage" value="nurture">Move to Nurture</button></div>
+        </form>
+        <form method="post" action="{{ stage_action }}" class="workflow-form">
+          {{ stage_fields() }}
+          <label>Disqualification reason
+            <select name="reason" required>
+              <option value="">Choose a reason</option>
+              {% for value, text in disqualification_reasons.items() %}<option value="{{ value }}">{{ text }}</option>{% endfor %}
+            </select>
+          </label>
+          <div><button type="submit" class="button" name="stage" value="disqualified">Disqualify account</button></div>
+        </form>
+      </div>
+    </details>
+  {% endif %}
+{% endif %}

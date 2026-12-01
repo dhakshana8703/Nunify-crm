@@ -4,6 +4,7 @@ from flask import Blueprint, abort, flash, redirect, request, url_for
 
 from account_store import SqlAccountProfile
 from crm_core.account_profile import OrganizationTypeConflict, describe_profile, set_organization_type, validate_organization_type
+from organization_identity import normalize_dns_hostname
 from workflow_store import transaction
 from workflow_web import account_required, db, now, staff_required
 
@@ -14,7 +15,8 @@ bp = Blueprint("account_profile", __name__)
 def context(connection, account, listings):
     qualification, cvent = SqlAccountProfile(connection).evidence(account["id"])
     profile = describe_profile(listings, qualification, cvent=cvent)
-    profile.update(events_per_year=None, region=None)
+    profile.update(events_per_year=None, region=None, cvent_confirmed=cvent,
+                   website_host=normalize_dns_hostname(account["domain"] or ""))
     if account.get("facts_as_of"):
         platform = account["platform"]
         confidence = account["platform_confidence"]
@@ -26,6 +28,7 @@ def context(connection, account, listings):
         elif confidence == "detected":
             label = "Detected in saved website evidence"
         profile.update(platform=labels[platform], platform_confidence=label,
+                       cvent_confirmed=cvent or (platform == "cvent" and confidence == "confirmed"),
                        country=account["country"], region=account["region"],
                        members=account["members"], events_per_year=account["events_per_year"])
     return profile

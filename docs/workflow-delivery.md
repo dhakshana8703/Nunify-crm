@@ -394,33 +394,35 @@ The local acceptance checks and the 50-test PostgreSQL fixture rehearsal on the 
 
 ##### R2-07 Account page
 
-- [ ] Header: name, domain link, type, platform (+ detail), region, members, next event, fit score, stage, owner, sources
+- [x] Header: name, domain link, type, platform (+ detail), region, members, next event, fit score, stage, owner, sources
 
-  **Partial.** Name, domain text, type, platform, members, fit, owner, sources, next event and stage show across account content. A domain link, full region, and the single requested header layout are incomplete (templates/account.html, templates/workflow_account.html). (Original line 96.)
+  **Verified locally.** The account header shows the linked organization domain and the facts together. Unknown source facts are labeled as unknown. `test_r207_evidence` exercises the account route with merged source evidence, a saved fit score and owned work. (Original line 96.)
 
-- [ ] **Why this account** panel: for now, built from Cvent events (event name, date, Cvent page link) and "Uses Cvent - confirmed". Designed so richer signals from `account_signals` (Release 4) can be added later
+- [x] **Why this account** panel: for now, built from Cvent events (event name, date, Cvent page link) and "Uses Cvent - confirmed". Designed so richer signals from `account_signals` (Release 4) can be added later
 
-  **Partial.** Why this account summarizes saved Cvent and Directory evidence and links to evidence. Individual event names, dates and URLs sit in the separate source section (templates/workflow_account.html, templates/account.html). (Original line 97.)
+  **Verified locally.** The panel shows representative linked Cvent events with dates and saved links and explains confirmed Cvent use. Directory evidence and website detection keep their own labels. `test_r207_evidence` covers combined and Directory-only accounts. (Original line 97.)
 
-- [ ] Events list (upcoming first); role badges added later with R1-10
+- [x] Events list (upcoming first); role badges added later with R1-10
 
-  **Partial.** The account shows dated Cvent events. The date sort is ascending without a dedicated upcoming-first partition (app.py, cvent_reads.py). (Original line 98.)
+  **Verified locally.** The account list shows upcoming events first using the owner's local date, then past events and undated events. Ordering precedes paging. `test_r207_evidence` checks both pages and the existing event API date sort. (Original line 98.)
 
-- [ ] Contacts grouped by persona tier (P1, P2, other) with status badge, email status, LinkedIn link, last touch
+- [x] Contacts grouped by persona tier (P1, P2, other) with status badge, email status, LinkedIn link, last touch
 
-  **Partial.** Status, available email and LinkedIn, Apollo flags and source evidence are visible. P1/P2/other grouping and last-touch display are still missing (templates/workflow_account.html). (Original line 99.)
+  **Verified locally.** P1, P2 and Other display outreach status, email state, permitted LinkedIn links and last contact touch. `test_contact_workflow` checks group order, separate touch histories and redaction for held contacts and locked Apollo candidates. (Original line 99.)
 
 - [x] Account activity timeline (all people, newest first)
 
-  **Verified locally.** The account shows the account-wide, newest-first activity list with contact, actor, outcome and timestamp (workflow_web.py, templates/workflow_account.html, docs/workflow-delivery.md). (Original line 100.)
+  **Verified locally.** `test_contact_workflow` checks that the account timeline shows both account-level and contact-level activity, newest first, with stable order for same-time records. (Original line 100.)
 
-- [ ] Actions: enrich (existing persona logic until R1-12; quota enforced from R2-09), unlock email, add contact manually, log activity, create task, change stage (Nurture / Disqualified with reason), Mark Positive
+- [x] Actions: enrich (existing persona logic until R1-12; quota enforced from R2-09), unlock email, add contact manually, log activity, create task, change stage (Nurture / Disqualified with reason), Mark Positive
 
-  **Partial.** Contacts, logging, follow-up and local positive handoff work. Enrich/unlock are offline and general disqualification with required reason is missing (templates/workflow_account.html, growth_ops.py). (Original line 101.)
+  **Verified locally.** The manual stage action joins the existing account actions. Existing eligibility and handoff controls apply. Verification uses the R2-07 stage cases, contact and activity workflow tests, R2-04 task forms, Mark Positive regression and Apollo provider doubles. (Original line 101.)
 
-- [ ] Stage change to Disqualified requires a reason (wrong fit / no events / already customer / competitor / other)
+- [x] Stage change to Disqualified requires a reason (wrong fit / no events / already customer / competitor / other)
 
-  **Open.** No reason-required manual Disqualified action. The local qualification workflow can apply a score-based stage. (Original line 102.)
+  **Verified locally.** `test_r207_account_stage` checks accepted reasons, rejection of missing or invalid reasons, current scope, stale forms, protected handoff stages and rollback after an audit failure. The selected reason is saved with the stage change and visible on reload. (Original line 102.)
+
+  See [R2-07 account page](r2-07-account-page.md) for the spec and verification. Render rollout is pending.
 
 ##### R2-08 Contact page and manual contacts
 

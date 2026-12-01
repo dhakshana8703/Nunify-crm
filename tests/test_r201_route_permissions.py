@@ -96,6 +96,7 @@ ROUTE_POLICIES = {
     ),
     "account": (
         "GET /accounts/<int:account_id>",
+        "POST /accounts/<int:account_id>/stage",
         "GET /accounts/<int:account_id>/contacts/<int:person_id>",
         "GET /accounts/<int:account_id>/activities/new",
         "POST /accounts/<int:account_id>/activities",
@@ -303,6 +304,7 @@ class RoutePermissionsTest(unittest.TestCase):
         with closing(connect(self.database, read_only=True)) as connection:
             ae_id = connection.execute("SELECT id FROM users WHERE email = 'ae@example.test'").fetchone()[0]
         payloads = {
+            f"{account}/stage": {"stage": "nurture"},
             f"{account}/activities": {"channel": "call", "outcome": "no_answer", "action_key": "offline-scope-test"},
             f"{person}/activities": {"channel": "call", "outcome": "no_answer", "action_key": "offline-contact-activity"},
             f"{account}/contacts": {"name": "Synthetic denied contact"},

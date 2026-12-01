@@ -18,7 +18,14 @@ def _event_dict(row):
     return event
 
 
-def _event_order(sort_by, sort_dir):
+def _event_order(sort_by, sort_dir, upcoming_from=None):
+    if upcoming_from is not None:
+        return """
+            CASE WHEN COALESCE(start_date_iso, '') = '' THEN 2
+                 WHEN start_date_iso >= :upcoming_from THEN 0 ELSE 1 END,
+            CASE WHEN start_date_iso >= :upcoming_from THEN start_date_iso END,
+            CASE WHEN start_date_iso < :upcoming_from THEN start_date_iso END DESC, id
+        """
     if sort_by == "default":
         return "CASE WHEN start_date != '' AND creator_email != '' THEN 0 WHEN creator_email != '' THEN 1 ELSE 2 END, id"
     if sort_by == "id_desc":
@@ -36,7 +43,7 @@ def _event_order(sort_by, sort_dir):
 
 def get_all_cvent_events(
     connection, limit=50, offset=0, search="", status_filter="all", sort_by="default", sort_dir="asc", account_id=None,
-    scoped_ids=None,
+    scoped_ids=None, *, upcoming_from=None, page=None,
 ):
     """Fetch a page of legacy Cvent event records from the local CRM projection."""
     conditions = ["EXISTS (SELECT 1 FROM accounts a WHERE a.id = cvent_read.company_id AND a.deleted_at IS NULL)"]
@@ -59,7 +66,13 @@ def get_all_cvent_events(
 
     where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
     total = connection.execute(f"SELECT COUNT(*) FROM cvent_read {where}", params).fetchone()[0]
-    order_by = _event_order(sort_by, sort_dir)
+    if page is not None:
+        pages = max(1, (total + limit - 1) // limit)
+        offset = (min(max(1, page), pages) - 1) * limit
+        params["offset"] = offset
+    if upcoming_from is not None:
+        params["upcoming_from"] = upcoming_from
+    order_by = _event_order(sort_by, sort_dir, upcoming_from)
     rows = connection.execute(
         f"SELECT * FROM cvent_read {where} ORDER BY {order_by} LIMIT :limit OFFSET :offset", params,
     )

@@ -92,6 +92,84 @@ class ContactWorkflowTest(unittest.TestCase):
                              self.rep.get(f"{self.account_url}?person_id={target}").data, re.S)[1]
         self.assertIn(f'<option value="{target}" selected>'.encode(), selected)
 
+    def test_r2074_account_contacts_group_by_tier_and_show_latest_external_touch(self):
+        first = self.add_contact(
+            "Z First-tier contact", email="first@example.test", persona="P1",
+            linkedin_url="https://www.linkedin.com/in/first-tier",
+        )
+        second = self.add_contact("B Second-tier contact", persona="P2")
+        self.add_contact("A Other-tier contact", persona="legacy")
+        for hour, channel, outcome, person in (
+            (8, "email", "sent", first),
+            (9, "call", "connected", second),
+            (10, "email", "replied", first),
+            (11, "note", "noted", first),
+        ):
+            self.app.config["CRM_CLOCK"] = lambda hour=hour: datetime(2026, 11, 20, hour, tzinfo=timezone.utc)
+            self.assertEqual(self.post(
+                self.rep, self.account_url + "/activities", channel=channel, outcome=outcome,
+                person_id=person, action_key=f"tier-touch-{hour}",
+            ).status_code, 303)
+
+        page = self.rep.get(f"{self.account_url}?person_id={first}").get_data(as_text=True)
+        contacts = page.split('id="contacts-heading"', 1)[1].split("</section>", 1)[0]
+        self.assertIn('aria-label="P1 contacts"', contacts)
+        p1, p2, other = re.split(r'aria-label="(?:P1|P2|Other) contacts"', contacts)[1:]
+        self.assertIn("Z First-tier contact", p1)
+        self.assertIn(">Replied</span>", p1)
+        self.assertIn("Email unverified", p1)
+        self.assertIn('href="https://www.linkedin.com/in/first-tier"', p1)
+        self.assertRegex(p1, r'Last touch <time datetime="2026-11-20T10:00:00')
+        self.assertNotIn("2026-11-20T11:00:00", p1)
+        self.assertIn("B Second-tier contact", p2)
+        self.assertIn(">Connected</span>", p2)
+        self.assertRegex(p2, r'Last touch <time datetime="2026-11-20T09:00:00')
+        self.assertIn("No saved email", other)
+        self.assertIn("No touch logged", other)
+        self.assertIn("A Other-tier contact", other)
+        self.assertIn(f'<option value="{first}" selected>', page)
+
+    def test_r2074_account_contacts_keep_suppressed_and_locked_channels_hidden(self):
+        locked = self.add_contact(
+            "Locked fixture", persona="P1", email="locked@example.test",
+            linkedin_url="https://www.linkedin.com/in/locked-fixture",
+        )
+        blocked = self.add_contact(
+            "Suppressed fixture", persona="P2", email="blocked@example.test",
+            linkedin_url="https://www.linkedin.com/in/blocked-fixture",
+        )
+        with closing(connect(self.database)) as connection, connection:
+            connection.execute("UPDATE people SET origin = 'apollo' WHERE id = ?", (locked,))
+            connection.execute("UPDATE people SET do_not_contact = 1 WHERE id = ?", (blocked,))
+        self.assertNotIn(b"Suppressed fixture", self.rep.get(self.account_url).data)
+        shown = self.rep.get(f"{self.account_url}?show_suppressed=1").data
+        for visible in (b"Locked fixture", b"Email locked", b"Suppressed fixture", b"Suppressed"):
+            self.assertIn(visible, shown)
+        for hidden in (b"locked@example.test", b"blocked@example.test", b"/in/locked-fixture", b"/in/blocked-fixture"):
+            self.assertNotIn(hidden, shown)
+        self.assertEqual(self.peer.get(f"{self.account_url}?show_suppressed=1").status_code, 403)
+
+    def test_r2075_account_timeline_shows_all_activity_newest_first(self):
+        first = self.add_contact("First timeline contact")
+        second = self.add_contact("Second timeline contact")
+        for hour, person, note in (
+            (8, first, "Earliest contact activity"),
+            (9, second, "Second contact activity"),
+            (9, "", "Account-only activity with same timestamp"),
+        ):
+            self.app.config["CRM_CLOCK"] = lambda hour=hour: datetime(2026, 11, 20, hour, tzinfo=timezone.utc)
+            self.assertEqual(self.post(
+                self.rep, self.account_url + "/activities", channel="note", outcome="noted",
+                note=note, person_id=person, action_key=note,
+            ).status_code, 303)
+        timeline = self.rep.get(self.account_url).data.split(b'id="activity-heading"', 1)[1]
+        self.assertLess(timeline.index(b"Account-only activity with same timestamp"),
+                        timeline.index(b"Second contact activity"))
+        self.assertLess(timeline.index(b"Second contact activity"), timeline.index(b"Earliest contact activity"))
+        self.assertIn(b"First timeline contact", timeline)
+        self.assertIn(b"Second timeline contact", timeline)
+        self.assertEqual(self.peer.get(self.account_url).status_code, 403)
+
     def test_create_edit_deduplication_revisions_and_scope(self):
         target = self.add_contact("Leena Shah", email="leena@example.test", linkedin_url="linkedin.com/in/Leena-Shah")
         other = self.add_contact("Second Contact", email="second@example.test")
