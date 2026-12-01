@@ -12,7 +12,9 @@
       {% endif %}
       {% if account.owner_id and sales.contacts and sales.ae_options %}
         {% set booked_meeting = request.args.get('handoff_outcome') == 'meeting_booked' %}
-        <details class="event-details"{% if booked_meeting %} open{% endif %}>
+        {% set selected_contact = request.args.get('person_id')|int %}
+        {% set contact_intent = request.args.get('mark_positive') == '1' and selected_contact in sales.contacts|map(attribute='id')|list %}
+        <details class="event-details"{% if booked_meeting or contact_intent %} open{% endif %}>
           <summary>Send a positive outcome to an AE</summary>
           <form method="post" action="{{ url_for('sales_extensions.create_handoff', account_id=account.id) }}" class="workflow-form">
             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -21,7 +23,7 @@
               <label>Contact
                 <select name="person_id" required>
                   <option value="">Choose a contact</option>
-                    {% for contact in sales.contacts %}<option value="{{ contact.id }}"{% if request.args.get('person_id')|int == contact.id %} selected{% endif %}>{{ contact.name }}{% if contact.persona %} · {{ contact.persona }}{% endif %}</option>{% endfor %}
+                    {% for contact in sales.contacts %}<option value="{{ contact.id }}"{% if contact.id == selected_contact %} selected{% endif %}>{{ contact.name }}{% if contact.persona %} · {{ contact.persona }}{% endif %}</option>{% endfor %}
                 </select>
               </label>
               <label>Outcome

@@ -14,6 +14,7 @@ CONTACT_STATUSES = (
 )
 CONTACT_FIELDS = {"name": 180, "title": 180, "email": 254, "phone": 64, "linkedin_url": 512, "persona": 24}
 EMAIL = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
+DUPLICATE_CONTACT_MESSAGE = "This email or LinkedIn profile already belongs to a contact on the account."
 
 
 class InvalidContact(ValueError):
@@ -35,6 +36,8 @@ class ContactConflict(ValueError):
 class ContactStore(Protocol):
     def person_for(self, account_id: int, person_id: int): ...
 
+    def contact_identity_candidates(self, account_id: int, *, exclude_person_id: int | None = None): ...
+
     def restriction_for(self, account_id: int, person_id: int | None = None, *, candidate_email: str | None = None) -> str | None: ...
 
     def add_contact(self, account_id: int, fields: dict, actor_id: int, occurred_at: datetime) -> int: ...
@@ -46,6 +49,7 @@ class ContactStore(Protocol):
 
 
 def normalized_linkedin_profile(value):
+    value = (value or "").strip()
     if not value:
         return ""
     try:
@@ -62,6 +66,21 @@ def normalized_linkedin_profile(value):
     return None
 
 
+def _email_identity(value):
+    return value.strip().casefold()
+
+
+def _require_unique_contact(store, account_id, *, email="", linkedin_url="", exclude_person_id=None):
+    email_key = _email_identity(email)
+    profile_key = normalized_linkedin_profile(linkedin_url)
+    if not email_key and not profile_key:
+        return
+    for row in store.contact_identity_candidates(account_id, exclude_person_id=exclude_person_id):
+        if ((email_key and _email_identity(row["email"]) == email_key)
+                or (profile_key and normalized_linkedin_profile(row["linkedin_url"]) == profile_key)):
+            raise ContactConflict(DUPLICATE_CONTACT_MESSAGE)
+
+
 def _fields(values, existing=None):
     fields = {}
     for key, maximum in CONTACT_FIELDS.items():
@@ -72,16 +91,22 @@ def _fields(values, existing=None):
         if len(value) > maximum or (key == "name" and not value):
             raise InvalidContact(f"Enter a valid {key.replace('_', ' ')}.")
         fields[key] = value
-    if fields["email"] and (existing is None or fields["email"] != existing["email"]):
-        if not EMAIL.fullmatch(fields["email"]):
-            raise InvalidContact("Enter a valid contact email.")
-    if existing is None or fields["linkedin_url"] != existing["linkedin_url"]:
+    if existing is not None and _email_identity(fields["email"]) == _email_identity(existing["email"]):
+        fields["email"] = existing["email"]
+    elif fields["email"] and not EMAIL.fullmatch(fields["email"]):
+        raise InvalidContact("Enter a valid contact email.")
+    if existing is not None and fields["linkedin_url"].strip() == existing["linkedin_url"].strip():
+        fields["linkedin_url"] = existing["linkedin_url"]
+    else:
         profile = normalized_linkedin_profile(fields["linkedin_url"])
         if profile is None:
             raise InvalidContact("Enter a LinkedIn profile URL such as https://www.linkedin.com/in/name.")
         if len(profile) > 512:
             raise InvalidContact("Enter a shorter LinkedIn profile URL.")
-        fields["linkedin_url"] = profile
+        fields["linkedin_url"] = (
+            existing["linkedin_url"] if existing is not None
+            and normalized_linkedin_profile(existing["linkedin_url"]) == profile else profile
+        )
     return fields
 
 
@@ -120,6 +145,7 @@ def add_contact(store: ContactStore, account, actor_id, revision, values, occurr
     fields = _fields(values)
     if store.restriction_for(account_id, candidate_email=fields["email"]):
         raise ContactRestricted("Contact additions are restricted by suppression.")
+    _require_unique_contact(store, account_id, email=fields["email"], linkedin_url=fields["linkedin_url"])
     return store.add_contact(account_id, fields, actor_id, occurred_at)
 
 
@@ -134,6 +160,11 @@ def edit_contact(store: ContactStore, account, contact, actor_id, revision, deta
     if changed:
         if store.restriction_for(account["id"], contact["id"], candidate_email=fields["email"]):
             raise ContactRestricted("Contact changes are restricted by suppression.")
+        _require_unique_contact(
+            store, account["id"], exclude_person_id=contact["id"],
+            email=fields["email"] if "email" in changed else "",
+            linkedin_url=fields["linkedin_url"] if "linkedin_url" in changed else "",
+        )
         store.edit_contact(account["id"], contact["id"], fields, changed, actor_id, occurred_at)
 
 

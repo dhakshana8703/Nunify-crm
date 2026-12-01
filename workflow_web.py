@@ -609,7 +609,8 @@ def contact_detail(account_id, person_id):
     if active_id != account_id:
         options = {"show_suppressed": 1} if show_suppressed() else {}
         return redirect(url_for("workflow.contact_detail", account_id=active_id, person_id=person_id, **options))
-    contact = dict(row, origin_label=label(row["origin"]))
+    contact = dict(row, origin_label=label(row["origin"]),
+                   linkedin_href=normalized_linkedin_profile(row["linkedin_url"]))
     activities, tasks, evidence = contact_history(store, account_id, person_id, blocked)
     return render_template(
         "contact.html", account=account, contact=contact, blocked=blocked, activities=activities, tasks=tasks,
@@ -623,8 +624,9 @@ def contact_detail(account_id, person_id):
 def add_contact(account_id):
     connection = db()
     with _work_request(), transaction(connection):
+        user = current_user_for_write(connection)
         account = account_required(account_id, write=True)
-        add_contact_rule(SqlWorkStore(connection), account, g.crm_user["id"], request.form.get("revision", type=int),
+        add_contact_rule(SqlWorkStore(connection), account, user["id"], request.form.get("revision", type=int),
                          request.form.to_dict(), now())
     flash("Contact added.", "success")
     return redirect(url_for("account_detail", account_id=account_id), code=303)
@@ -635,9 +637,10 @@ def edit_contact(account_id, person_id):
     connection = db()
     store = SqlWorkStore(connection)
     with _work_request(), transaction(connection):
+        user = current_user_for_write(connection)
         account = account_required(account_id, write=True)
         contact = find_contact(store, account_id, person_id)
-        edit_contact_rule(store, account, contact, g.crm_user["id"], request.form.get("revision", type=int),
+        edit_contact_rule(store, account, contact, user["id"], request.form.get("revision", type=int),
                           request.form.get("details_revision", type=int), request.form.to_dict(), now())
     flash("Contact details saved.", "success")
     return redirect(url_for("workflow.contact_detail", account_id=account_id, person_id=person_id), code=303)
@@ -651,9 +654,10 @@ def update_contact_status(account_id, person_id):
         connection = db()
         store = SqlWorkStore(connection)
         with transaction(connection):
+            user = current_user_for_write(connection)
             account = account_required(account_id, write=True)
             contact = find_contact(store, account_id, person_id)
-            update_status(store, account, contact, g.crm_user["id"], request.form.get("revision", type=int),
+            update_status(store, account, contact, user["id"], request.form.get("revision", type=int),
                           request.form.get("details_revision", type=int), request.form.get("expected_status"), status, now())
     flash("Contact status saved.", "success")
     visibility = {"show_suppressed": 1} if status == "do_not_contact" or status in BLOCKED_OUTREACH_STATUSES else {}

@@ -25,6 +25,10 @@ class MemoryWork:
     def person_for(self, account_id, person_id):
         return {"id": person_id} if account_id == 31 and person_id == 10 else None
 
+    def contact_identity_candidates(self, account_id, *, exclude_person_id=None):
+        return [row for row, _actor in self.contacts
+                if row["account_id"] == account_id and row["id"] != exclude_person_id]
+
     def restriction_for(self, account_id, person_id=None, *, candidate_email=None):
         return self.blocked if person_id or candidate_email else None
 
@@ -47,11 +51,12 @@ class MemoryWork:
         self.acknowledged = (activity_id, actor_id, occurred_at)
 
     def add_contact(self, account_id, fields, actor_id, occurred_at):
-        self.contacts.append(({**fields, "account_id": account_id}, actor_id))
-        return 9
+        person_id = 9 + len(self.contacts)
+        self.contacts.append(({**fields, "account_id": account_id, "id": person_id}, actor_id))
+        return person_id
 
     def edit_contact(self, account_id, person_id, fields, changed, actor_id, occurred_at):
-        self.contacts.append(({**fields, "account_id": account_id}, actor_id))
+        self.contacts.append(({**fields, "account_id": account_id, "id": person_id}, actor_id))
 
     def save_status(self, account_id, contact, status, blocked, actor_id, occurred_at):
         self.status_change = (account_id, contact["id"], status, blocked, actor_id)
@@ -174,6 +179,9 @@ class WorkflowCoreTest(unittest.TestCase):
         fields, actor = store.contacts[0]
         self.assertEqual(fields["linkedin_url"], "https://www.linkedin.com/in/sam")
         self.assertEqual(actor, 7)
+        with self.assertRaises(ContactConflict):
+            add_contact(store, ACCOUNT, 7, 2, {"name": "Duplicate", "linkedin_url": "http://uk.linkedin.com/in/SAM/?trk=old"},
+                        NOW)
         contact = dict(fields, id=9, origin="cvent", unlocked=1, email_verified=1, details_revision=0,
                        status="connected", email="saved@example.test")
         with self.assertRaises(ContactConflict):

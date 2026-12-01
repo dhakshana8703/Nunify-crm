@@ -428,19 +428,21 @@ The local acceptance checks and the 50-test PostgreSQL fixture rehearsal on the 
 
 - [x] Contact page: name, title, persona, email + status, phone, LinkedIn, account link, outreach status, activity timeline, open tasks
 
-  **Verified locally.** The contact profile renders available details, account link, scoped timeline and open follow-ups. Tests cover phone, LinkedIn, persona and contact-specific history (tests/test_contact_workflow.py). (Original line 115.)
+  **Verified locally.** The contact profile shows available details, its company, a scoped timeline and open follow-ups. Email distinguishes verified, unverified, locked and missing states. Saved legacy LinkedIn URLs resolve through a safe profile link. `test_contact_workflow` and `test_r208_contact_details` cover detail visibility, source preservation and contact-specific history. (Original line 115.)
 
 - [x] Actions: log activity, change status, mark wrong person, mark do not contact, edit details, Mark Positive
 
-  **Verified locally.** Scoped contact actions include logging, status changes including wrong person and do not contact, editing, and a local Mark Positive link when eligible (templates/contact.html, tests/test_contact_workflow.py). (Original line 116.)
+  **Verified locally.** Scoped actions include logging, status changes, Do not contact, and editing. Mark Positive opens the existing handoff form for the selected eligible contact. Tests check current sign-in and account access, protected email in new and saved handoffs, and unchanged handoff delivery behavior with an offline provider. (Original line 116.)
 
 - [x] Add contact manually from account page: name, title, email, LinkedIn, phone, persona; `origin = manual`
 
-  **Verified locally.** Manual entry accepts all requested fields and defaults origin to manual. Separate acting and peer users were tested (workflow_web.py, workflow_store.py, tests/test_contact_workflow.py). (Original line 117.)
+  **Verified locally.** Manual entry saves all six fields with manual origin through the rendered company form. The transaction rechecks active authorization, ownership and suppression. `test_r208_contact_writes` verifies the permission check and stored fields. (Original line 117.)
 
 - [x] Duplicate check on email and LinkedIn URL within the account
 
-  **Verified locally.** Email and canonical LinkedIn duplicates are rejected within the account while other account records remain scoped (tests/test_contact_workflow.py). (Original line 118.)
+  **Verified locally.** `test_r208_contact_duplicates` checks normalized email and LinkedIn matches, legacy formats and archive reservations on create and edit. Existing aliases on the edited contact and other accounts remain usable. (Original line 118.)
+
+  See [R2-08 contact page](r2-08-contact-page.md) for the spec and test evidence. GitHub publication and Render verification remain pending.
 
 ##### R2-05 Today queue (SDR home)
 

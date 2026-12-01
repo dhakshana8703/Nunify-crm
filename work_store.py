@@ -3,7 +3,7 @@
 import json
 import sqlite3
 
-from crm_core.contacts import ContactConflict
+from crm_core.contacts import DUPLICATE_CONTACT_MESSAGE, ContactConflict
 from legacy_contact_store import evidence_for_account
 from workflow_store import active_coverage, audit, save_suppression_rule, suppression_reason, timestamp
 
@@ -21,6 +21,14 @@ class SqlWorkStore:
         return self.connection.execute(
             "SELECT * FROM people WHERE account_id = ? AND id = ? AND deleted_at IS NULL", (account_id, person_id),
         ).fetchone()
+
+    def contact_identity_candidates(self, account_id, *, exclude_person_id=None):
+        # Archived contacts reserve their identity through the same unique indexes.
+        return self.connection.execute("""
+            SELECT email, linkedin_url FROM people
+            WHERE account_id = :account_id AND (email != '' OR linkedin_url != '')
+              AND (:exclude_person_id IS NULL OR id != :exclude_person_id)
+        """, {"account_id": account_id, "exclude_person_id": exclude_person_id}).fetchall()
 
     def restriction_for(self, account_id, person_id=None, *, candidate_email=None):
         return suppression_reason(self.connection, account_id, person_id, candidate_email=candidate_email)
@@ -81,7 +89,7 @@ class SqlWorkStore:
             return self.connection.execute(sql, params)
         except sqlite3.IntegrityError as error:
             if getattr(error, "sqlite_errorcode", None) == sqlite3.SQLITE_CONSTRAINT_UNIQUE:
-                raise ContactConflict("This email or LinkedIn profile already belongs to a contact on the account.") from error
+                raise ContactConflict(DUPLICATE_CONTACT_MESSAGE) from error
             raise
 
     def add_contact(self, account_id, fields, actor_id, occurred_at):

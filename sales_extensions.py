@@ -1,6 +1,5 @@
 """Flask adapters for temporary rep coverage and durable AE handoffs."""
 
-import json
 from contextlib import contextmanager
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -9,14 +8,15 @@ from flask import Blueprint, abort, flash, g, redirect, render_template, request
 
 from crm_core.handoffs import (
     MANAGEMENT, POSITIVE_OUTCOMES, DeliveryFailure, HandoffConflict, HandoffMissing, HandoffRestricted,
-    InvalidHandoff, deliver_pending_handoff, end_coverage, handoff_scope, parse_local_time, prepare_handoff,
+    InvalidHandoff, deliver_pending_handoff, end_coverage, handoff_payload_for_contact, handoff_scope,
+    parse_local_time, prepare_handoff,
     qualifies_booked_meeting,
     queue_handoff, reaching_contacts, requeue_failed_handoff, require_ae_visibility, require_handoff_requester,
     schedule_coverage, validate_coverage_window,
 )
 from handoff_store import OfflineAEProvider, SqlHandoffStore, initialize
 from workflow_store import timestamp, utcnow
-from workflow_web import account_required, db, now as request_now, staff_required
+from workflow_web import account_required, current_user_for_write, db, now as request_now, staff_required
 
 bp = Blueprint("sales_extensions", __name__)
 
@@ -101,21 +101,22 @@ def cancel_coverage(account_id, coverage_id):
 
 @bp.post("/accounts/<int:account_id>/handoffs")
 def create_handoff(account_id):
-    user = _handoff_user()
+    _handoff_user()
     at = request_now()
-    with _errors():
+    connection = db()
+    store = SqlHandoffStore(connection)
+    with _errors(), store.atomic():
+        user = current_user_for_write(connection)
         require_handoff_requester(user)
         submission = prepare_handoff(
             request.form.get("person_id", type=int), request.form.get("ae_id", type=int),
             request.form.get("outcome", ""), request.form.get("context", "").strip(),
             request.form.get("next_step", "").strip(), request.form.get("meeting_at", ""), user,
         )
-        store = SqlHandoffStore(db())
-        with store.atomic():
-            account = account_required(account_id, write=True)
-            handoff_id, changed = queue_handoff(
-                store, account, request.form.get("revision", type=int), submission, user["id"], observed=at,
-            )
+        account = account_required(account_id, write=True)
+        handoff_id, changed = queue_handoff(
+            store, account, request.form.get("revision", type=int), submission, user["id"], observed=at,
+        )
     if changed:
         flash("A handoff already exists for this contact. Review its saved next step.")
     return redirect(url_for("sales_extensions.handoff_detail", handoff_id=handoff_id), code=303)
@@ -149,7 +150,8 @@ def handoff_detail(handoff_id):
             require_ae_visibility(handoff, user)
     else:
         account_required(handoff["account_id"])
-    payload = json.loads(handoff["payload"])
+    contact = store.contact(handoff["account_id"], handoff["person_id"])
+    payload = handoff_payload_for_contact(handoff["payload"], contact)
     for activity in payload["conversation"]:
         activity["when_local"] = _display_local(activity["occurred_at"], user)
     return render_template("sales_handoff.html", handoff=handoff, payload=payload,

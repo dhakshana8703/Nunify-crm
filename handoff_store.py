@@ -102,7 +102,8 @@ class SqlHandoffStore:
 
     def contact(self, account_id, person_id):
         return self.connection.execute("""
-            SELECT id, name, title, email, persona FROM people WHERE id = ? AND account_id = ? AND deleted_at IS NULL
+            SELECT id, name, title, email, persona, origin, unlocked
+            FROM people WHERE id = ? AND account_id = ? AND deleted_at IS NULL
         """, (person_id, account_id)).fetchone()
 
     def conversation(self, account_id, person_id):

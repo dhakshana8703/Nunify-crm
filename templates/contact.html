@@ -34,15 +34,19 @@
           {% if contact.title %}<div><dt>Job title</dt><dd>{{ contact.title }}</dd></div>{% endif %}
           {% if contact.persona %}<div><dt>Persona</dt><dd>{{ contact.persona }}</dd></div>{% endif %}
           {% if saved_apollo %}<div><dt>Apollo status</dt><dd>{{ 'Locked candidate' if locked_candidate else 'Previously unlocked' }}</dd></div>{% endif %}
+          <div><dt>Email</dt><dd>
+            {%- if locked_candidate -%}
+              Locked
+            {%- elif contact.email -%}
+              {{ contact.email }} · {{ 'Verified' if contact.email_verified else 'Unverified' }}
+            {%- else -%}
+              No saved email
+            {%- endif -%}
+          </dd></div>
           {% if not locked_candidate %}
-            {% if contact.email %}
-              <div><dt>Email</dt><dd>{{ contact.email }} · {{ 'Verified' if contact.email_verified else 'Unverified' }}</dd></div>
-            {% elif saved_apollo %}
-              <div><dt>Email</dt><dd>No saved email</dd></div>
-            {% endif %}
             {% if contact.phone %}<div><dt>Phone</dt><dd>{{ contact.phone }}</dd></div>{% endif %}
-            {% if contact.linkedin_url.startswith('https://www.linkedin.com/in/') %}
-              <div><dt>LinkedIn</dt><dd><a class="text-link" href="{{ contact.linkedin_url }}" rel="noopener noreferrer">Open profile</a></dd></div>
+            {% if contact.linkedin_href %}
+              <div><dt>LinkedIn</dt><dd><a class="text-link" href="{{ contact.linkedin_href }}" rel="noopener noreferrer">Open profile</a></dd></div>
             {% endif %}
           {% endif %}
           <div><dt>Source</dt><dd>{{ contact.origin_label }}</dd></div>
@@ -64,7 +68,7 @@
         {% if account.owner_id %}
           <p><a class="button" data-activity-open aria-haspopup="dialog" aria-controls="activity-dialog"
                 href="{{ url_for('workflow.contact_activity_form', account_id=account.id, person_id=contact.id) }}">Log activity</a>
-            {% if can_handoff %}<a class="button" href="{{ url_for('account_detail', account_id=account.id, person_id=contact.id) }}#handoff-heading">Mark positive</a>{% endif %}
+            {% if can_handoff %}<a class="button" href="{{ url_for('account_detail', account_id=account.id, person_id=contact.id, mark_positive=1, _anchor='handoff-heading') }}">Mark Positive</a>{% endif %}
           </p>
           {% include 'activity_dialog.html' %}
         {% endif %}

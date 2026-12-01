@@ -161,6 +161,14 @@ def prepare_handoff(person_id, ae_id, outcome, context, next_step, meeting, view
     return HandoffRequest(person_id, ae_id, outcome, context, next_step, meeting_at)
 
 
+def handoff_payload_for_contact(payload, contact):
+    """Project saved handoff details with the contact's current email visibility."""
+    snapshot = json.loads(payload) if isinstance(payload, str) else payload
+    if contact is None or (contact["origin"] == "apollo" and not contact["unlocked"]):
+        return dict(snapshot, contact=dict(snapshot["contact"], email=""))
+    return snapshot
+
+
 def queue_handoff(store: HandoffStore, account, revision, submission: HandoffRequest, actor_id, *, observed):
     account_id = account["id"]
     person_id, ae_id = submission.person_id, submission.ae_id
@@ -177,12 +185,13 @@ def queue_handoff(store: HandoffStore, account, revision, submission: HandoffReq
         raise InvalidHandoff("A booked meeting qualifies for handoff with a P1 or P2 contact.")
     if store.blocked(account_id, person_id):
         raise HandoffRestricted("Outreach restrictions prevent handing off this contact.")
-    payload = {
-        "account": {"id": account_id, "name": account["name"]}, "contact": dict(person),
+    payload = handoff_payload_for_contact({
+        "account": {"id": account_id, "name": account["name"]},
+        "contact": {field: person[field] for field in ("id", "name", "title", "email", "persona")},
         "outcome": submission.outcome, "ae_id": ae_id, "meeting_at": submission.meeting_at,
         "context": submission.context, "next_step": submission.next_step,
         "conversation": [dict(row) for row in store.conversation(account_id, person_id)],
-    }
+    }, person)
     handoff_id = store.add_handoff(account_id, actor_id, submission, payload, uuid4().hex, observed)
     store.mark_positive(account_id, person_id, "positive" if account["stage"] != "handed_off" else None)
     store.audit(actor_id, account_id, "handoff_created", {
@@ -214,13 +223,14 @@ def deliver_pending_handoff(store: HandoffStore, provider: DeliveryProvider, *, 
         if store.blocked(handoff["account_id"], handoff["person_id"]):
             store.fail_before_delivery(handoff_id, "Outreach became restricted. Review the account before retrying.")
             return {"id": handoff_id, "status": "failed"}
+        contact = store.contact(handoff["account_id"], handoff["person_id"])
         store.claim_handoff(handoff_id, lease_id, claim_at + timedelta(seconds=lease_seconds))
 
     receipt = None
     error = None
     try:
-        payload = handoff["payload"]
-        receipt = provider.deliver(handoff["idempotency_key"], json.loads(payload) if isinstance(payload, str) else payload)
+        payload = handoff_payload_for_contact(handoff["payload"], contact)
+        receipt = provider.deliver(handoff["idempotency_key"], payload)
         if not isinstance(receipt, str) or not receipt.strip():
             raise DeliveryFailure("Delivery provider did not return a receipt.")
     except DeliveryFailure as exc:
