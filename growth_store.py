@@ -236,15 +236,23 @@ class SqlGrowthStore:
         self.connection.execute("UPDATE users SET daily_unlock_quota = ? WHERE id = ?", (quota, user_id))
         return user["daily_unlock_quota"]
 
-    def credit_usage(self, user_id, day):
+    def credit_usage(self, user_id, day, *, reserved_job_id=None):
         aggregate = credit_sum_function(self.connection)
+        priority = ""
+        parameters = (user_id, day, user_id, day, day)
+        if reserved_job_id is not None:
+            # A dispatch owns its place among queued reservations. Work that
+            # already started still consumes capacity regardless of queue order.
+            priority = "AND j.id <> ? AND (j.state <> 'queued' OR j.id < ?)"
+            parameters += (reserved_job_id, reserved_job_id)
         posted, reserved = self.connection.execute(f"""
             SELECT COALESCE((SELECT {aggregate}(credits)
                              FROM credit_ledger WHERE user_id = ? AND on_day = ?), 0),
-                   (SELECT COUNT(*) FROM credit_jobs j WHERE actor_id = ? AND on_day = ?
-                      AND state IN ('queued', 'processing', 'failed')
+                   (SELECT COUNT(*) FROM credit_jobs j WHERE actor_id = ?
+                      AND (on_day = ? OR (on_day < ? AND state = 'processing' AND reconciliation_required = 1))
+                      AND state IN ('queued', 'processing', 'failed') {priority}
                       AND NOT EXISTS (SELECT 1 FROM credit_ledger l WHERE l.job_id = j.id))
-        """, (user_id, day, user_id, day)).fetchone()
+        """, parameters).fetchone()
         return Decimal(str(posted)) + reserved
 
     def auto_usage(self, day):

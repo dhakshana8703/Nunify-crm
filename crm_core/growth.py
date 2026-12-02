@@ -9,6 +9,7 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from crm_core.access import STAFF
+from crm_core.credit_history import credit_amount_text
 from crm_core.credit_ledger import parse_credits
 from crm_core.suppression import normalize_domain_rule
 from crm_core.suppression_metadata import REASON_CODES
@@ -96,7 +97,7 @@ class GrowthStore(Protocol):
     def empty_search_job_id(self, account_id): ...
     def daily_quota(self, user_id): ...
     def replace_daily_quota(self, user_id, quota): ...
-    def credit_usage(self, user_id, day): ...
+    def credit_usage(self, user_id, day, *, reserved_job_id=None): ...
     def auto_usage(self, day): ...
     def reserve_credit_job(self, job): ...
     def claimable_credit_jobs(self, observed, *, job_id=None): ...
@@ -328,8 +329,11 @@ def queue_enrichment(store: GrowthStore, account, person_id, user, *, observed, 
     day, budget_day = local_day(user, observed).isoformat(), utc_day(observed)
     if user["role"] == "sdr":
         quota = daily_quota_status(store, user, observed)
-        if not quota["remaining"]:
-            raise GrowthConflict(f"Daily credit quota reached. 0 credits remaining. Your quota resets at local midnight on {quota['reset']}.")
+        if quota["remaining"] < 1:
+            remaining = credit_amount_text(quota["remaining"])
+            raise GrowthConflict(f"Daily credit quota reached. {remaining} credits remaining. "
+                                 f"This request needs 1 available credit to reserve. "
+                                 f"Your quota resets at local midnight on {quota['reset']}.")
     if auto and store.auto_usage(budget_day) >= config["daily_auto_budget"]:
         raise GrowthConflict("Daily automatic enrichment budget reached.")
     store.reserve_credit_job(dict(account_id=account_id, person_id=person_id, actor_id=user["id"], action=action,
@@ -373,11 +377,16 @@ def select_credit_job(store: GrowthStore, observed, *, live=False, job_id=None):
         job = dict(row)
         if not live and job["apollo_person_id"]:
             continue
-        if job["attempts"] == 0:
-            actor_day, budget_day = local_day(job, observed).isoformat(), utc_day(observed)
-            if (job["role"] == "sdr" and actor_day != job["on_day"]
-                    and store.credit_usage(job["actor_id"], actor_day) >= job["daily_unlock_quota"]):
+        actor_day = local_day(job, observed).isoformat()
+        if job["role"] == "sdr":
+            # A job from yesterday has no reservation in today's budget.
+            reserved_job_id = job["id"] if actor_day == job["on_day"] else None
+            used = store.credit_usage(job["actor_id"], actor_day, reserved_job_id=reserved_job_id)
+            if used + 1 > job["daily_unlock_quota"]:
                 continue
+            job["on_day"] = actor_day
+        if job["attempts"] == 0:
+            budget_day = utc_day(observed)
             if (job["auto"] and budget_day != job["budget_day"]
                     and store.auto_usage(budget_day) >= config["daily_auto_budget"]):
                 continue
@@ -477,7 +486,7 @@ def enrich_next(store: GrowthStore, provider: EnrichmentProvider, *, clock, job_
 def change_daily_quota(store: GrowthStore, admin, user_id, quota, observed):
     require_admin(admin)
     if quota is None or not 0 <= quota <= 100_000:
-        raise GrowthInvalid("Enter a nonnegative quota.")
+        raise GrowthInvalid("Enter a whole number from 0 to 100000.")
     previous = store.replace_daily_quota(user_id, quota)
     if previous is None:
         raise GrowthMissing()

@@ -58,6 +58,15 @@ class DailyQuotaTest(unittest.TestCase):
         with closing(connect(self.database)) as db:
             initialize(db)
             initialize(db)
+            with transaction(db):
+                db.execute(
+                    "INSERT INTO users(name, email, role, timezone, password_hash) VALUES (?, ?, ?, ?, ?)",
+                    ("Quota fixture", "quota-default@example.test", "sdr", "Asia/Kolkata", "disabled"),
+                )
+                saved = db.execute(
+                    "SELECT daily_unlock_quota FROM users WHERE email = ?", ("quota-default@example.test",)
+                ).fetchone()
+                self.assertEqual(saved[0], 25)
         self.assertEqual((self.quota(), self.quota("jordan"), self.quota("admin")), (0, 13, 25))
 
     def test_admin_edits_from_team_and_nonadmins_are_denied(self):
@@ -71,6 +80,24 @@ class DailyQuotaTest(unittest.TestCase):
         response = self.post(admin, endpoint, quota=1, return_to="team")
         self.assertEqual((response.status_code, response.location, self.quota()), (303, "/team", 1))
         self.assertIn(b"Daily unlock quota updated.", admin.get(response.location).data)
+
+    def test_invalid_team_edits_preserve_the_quota_and_its_audit_history(self):
+        admin = self.login("admin")
+        endpoint = f"/operations/users/{self.users['riya']}/quota"
+        before = self.quota()
+        with closing(connect(self.database, read_only=True)) as db:
+            query = "SELECT COUNT(*) FROM audit_events WHERE action = 'sdr_quota_updated'"
+            before_edits = db.execute(query).fetchone()[0]
+        for value in ("-1", "100001", "4.5", ""):
+            with self.subTest(value=value):
+                response = self.post(admin, endpoint, quota=value, return_to="team")
+                self.assertEqual(response.status_code, 400)
+                self.assertIn(b"whole number from 0 to 100000", response.data)
+        manager_endpoint = f"/operations/users/{self.users['manager']}/quota"
+        self.assertEqual(self.post(admin, manager_endpoint, quota=1).status_code, 404)
+        self.assertEqual(self.quota(), before)
+        with closing(connect(self.database, read_only=True)) as db:
+            self.assertEqual(db.execute(query).fetchone()[0], before_edits)
 
     def test_both_requests_block_and_header_resets_at_local_midnight(self):
         route, candidates = self.seed_enrichment()
@@ -100,6 +127,27 @@ class DailyQuotaTest(unittest.TestCase):
             client = self.login(role)
             self.assertNotIn(b"daily-quota-remaining", client.get("/assignment").data)
             self.assertEqual(self.post(client, route, person_id=candidates[index]).status_code, 303)
+
+    def test_quota_is_personal_and_resets_at_midnight_after_dst_change(self):
+        self.observed = datetime(2026, 3, 8, 5, 0, tzinfo=timezone.utc)
+        with closing(connect(self.database)) as db, transaction(db):
+            db.execute("UPDATE users SET timezone = ?, daily_unlock_quota = 1 WHERE id = ?",
+                       ("America/New_York", self.users["riya"]))
+            db.execute("UPDATE users SET timezone = ?, daily_unlock_quota = 1 WHERE id = ?",
+                       ("Asia/Kolkata", self.users["jordan"]))
+        route, candidates = self.seed_enrichment()
+        riya, colleague = self.login("riya"), self.login("jordan")
+        self.assertEqual(self.post(riya, route, person_id=candidates[0]).status_code, 303)
+
+        self.observed = datetime(2026, 3, 9, 3, 59, tzinfo=timezone.utc)
+        denied = self.post(riya, route, person_id=candidates[1])
+        self.assertEqual(denied.status_code, 409)
+        self.assertIn(b"2026-03-09 00:00 (America/New_York)", denied.data)
+        full = b'id="daily-quota-remaining">1</strong>'
+        self.assertIn(full, colleague.get("/today").data)
+        self.observed += timedelta(minutes=1)
+        self.assertIn(full, riya.get("/today").data)
+        self.assertEqual(self.post(riya, route, person_id=candidates[1]).status_code, 303)
 
 
 @unittest.skipUnless(TEST_URL, "Set CRM_TEST_POSTGRES_URL to run PostgreSQL quota verification.")

@@ -33,7 +33,7 @@
           <button class="button" type="submit">Save role</button>
         </form>
         {% if user.role == 'sdr' %}
-          <form class="workflow-filters" method="post" action="{{ url_for('growth_ops.set_quota', user_id=user.id) }}">
+          <form class="workflow-filters team-quota-form" method="post" action="{{ url_for('growth_ops.set_quota', user_id=user.id) }}">
             {{ csrf() }}
             <input type="hidden" name="return_to" value="team">
             <label>Daily unlock quota
