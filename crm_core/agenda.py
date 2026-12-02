@@ -119,7 +119,8 @@ def queue_items(store: AgendaStore, accounts, bucket, day, actor_timezone, curre
             rows.append(dict(base, outcome=reply["outcome"], contact_name=reply["name"], due_on=None, person_id=reply["person_id"],
                              reply_id=reply["id"], section="replies", priority=0, reason="Unanswered reply"))
         assigned_at = account["assigned_at"]
-        if _is_current_assignment(assigned_at, observed) and not store.activity_since(
+        owns_assignment = not personal_today or account["owner_id"] == sdr_id
+        if owns_assignment and _is_current_assignment(assigned_at, observed) and not store.activity_since(
             account_id, assigned_at, observed_through=observed,
         ):
             rows.append(dict(base, title="Review account evidence", due_on=None, section="assignments",

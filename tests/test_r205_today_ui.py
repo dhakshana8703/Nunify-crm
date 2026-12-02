@@ -2,7 +2,7 @@
 
 import unittest
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import test_team_follow_up_queue as queue_tests
 from crm_store import connect
@@ -94,6 +94,32 @@ class TodayUiTest(unittest.TestCase):
                     HEADINGS[0], b"Replied from Reply Contact", HEADINGS[1], b"Priority task",
                     HEADINGS[2], b"Review upcoming event", HEADINGS[3], b"Review account evidence",
                 ))
+
+    def test_r2052_coverage_shows_work_without_claiming_permanent_assignment(self):
+        assigned_at = timestamp(OBSERVED - timedelta(minutes=20))
+        with closing(connect(self.database)) as db, transaction(db):
+            self.account_for(db, "My recent assignment", assigned_at=assigned_at)
+            covered = self.account_for(db, "Temporarily covered company", owner="jordan", assigned_at=assigned_at)
+            person = self.contact_for(db, covered, "Cover reply contact", "replied")
+            db.execute("""
+                INSERT INTO coverages(account_id, owner_id, rep_id, starts_at, ends_at, created_by)
+                VALUES (?, ?, ?, ?, ?, ?)
+            """, (covered, self.users["jordan"]["id"], self.users["riya"]["id"],
+                  timestamp(OBSERVED - timedelta(hours=1)), timestamp(OBSERVED + timedelta(hours=1)),
+                  self.users["manager"]["id"]))
+            db.execute("""
+                INSERT INTO activities(account_id, person_id, actor_id, channel, outcome, direction, occurred_at)
+                VALUES (?, ?, ?, 'email', 'replied', 'inbound', ?)
+            """, (covered, person, self.users["jordan"]["id"], timestamp(OBSERVED - timedelta(minutes=30))))
+            self.insert_task(db, covered, "jordan", "Covered follow-up", "2026-11-30", person_id=person)
+        page = self.riya.get("/today")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn(b"Replied from Cover reply contact", page.data)
+        self.assertIn(b"Covered follow-up", page.data)
+        assigned_section = page.data.split(b'aria-labelledby="today-assignments"', 1)[1].split(b"</section>", 1)[0]
+        self.assertIn(b"My recent assignment", assigned_section)
+        self.assertFalse(b"Temporarily covered company" in assigned_section,
+                         "Temporary coverage appeared as a permanent assignment")
 
     def test_r2052_one_pagination_keeps_group_priority_over_account_sort(self):
         with closing(connect(self.database)) as db, transaction(db):
