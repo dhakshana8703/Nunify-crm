@@ -27,9 +27,13 @@ class SourceRunStore(Protocol):
 
     def save_policy(self, source, policy): ...
 
+    def saved_policy(self, source): ...
+
     def queue_again(self, run_id, promote, observed): ...
 
     def schedule(self, source, calendar, days, due_at): ...
+
+    def schedule_state(self, source): ...
 
     def connector_kind(self, source): ...
 
@@ -38,6 +42,8 @@ class SourceRunStore(Protocol):
     def remove_key(self, source): ...
 
     def key_is_current(self, source, digest): ...
+
+    def key_active(self, source): ...
 
     def prior_request(self, source, key): ...
 
@@ -92,7 +98,9 @@ def queue_saved_export(store: SourceRunStore, source, file_name, policy, actor_i
     if active:
         return active["id"], "A source run is already queued or in progress."
     if save_policy:
+        before = store.saved_policy(source)
         store.save_policy(source, policy)
+        store.record(actor_id, "source_policy_changed", {"source": source, "before": before, "after": policy})
     run_id = store.stage_saved(source, file_name, policy, "manual")
     store.record(actor_id, "saved_export_queued", {"run_id": run_id, "source": source, "policy": policy})
     return run_id, None
@@ -123,9 +131,11 @@ def save_schedule(store: SourceRunStore, source, actor_id, observed, *, cadence,
         if cadence != "paused":
             settings = calendar_schedule(cadence, zone, clock, day)
             due_at = next_calendar_run(settings, observed)
+    before = store.schedule_state(source)
     scheduled = store.schedule(source, settings, days or None, due_at)
     store.record(actor_id, "source_schedule_changed", {
         "source": source, "calendar": settings, "interval_days": days or None, "next_run_at": scheduled,
+        "before": before, "after": store.schedule_state(source),
     })
 
 
@@ -135,13 +145,16 @@ def register_key(store: SourceRunStore, source, name, digest, actor_id):
     kind = store.connector_kind(source)
     if kind is not None and kind != "external":
         raise SourceRunConflict("This source ID is reserved for an installed connector.")
+    key_was_active = store.key_active(source)
     store.save_key(source, name, digest)
-    store.record(actor_id, "source_key_rotated", {"source": source})
+    store.record(actor_id, "source_key_rotated", {"source": source, "before": {"key_active": key_was_active},
+                                                "after": {"key_active": True}})
 
 
 def revoke_key(store: SourceRunStore, source, actor_id):
     if store.remove_key(source):
-        store.record(actor_id, "source_key_revoked", {"source": source})
+        store.record(actor_id, "source_key_revoked", {"source": source, "before": {"key_active": True},
+                                                    "after": {"key_active": False}})
 
 
 def legacy_request(body):

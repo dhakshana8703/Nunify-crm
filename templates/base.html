@@ -32,6 +32,7 @@
           {% if current_user.role == 'admin' %}
             <a class="nav-link workflow-nav{% if request.blueprint in ('team', 'account_exports') %} is-current{% endif %}" href="{{ url_for('team.index') }}"{% if request.blueprint in ('team', 'account_exports') %} aria-current="page"{% endif %}>Team</a>
             <a class="nav-link workflow-nav{% if request.endpoint == 'growth_ops.suppression' %} is-current{% endif %}" href="{{ url_for('growth_ops.suppression') }}">Suppression</a>
+            <a class="nav-link workflow-nav{% if request.blueprint == 'audit_log' %} is-current{% endif %}" href="{{ url_for('audit_log.index') }}"{% if request.blueprint == 'audit_log' %} aria-current="page"{% endif %}>Audit log</a>
           {% endif %}
         {% endif %}
         {% if current_user and 'sales_extensions.handoffs' in view_endpoints|default([]) %}

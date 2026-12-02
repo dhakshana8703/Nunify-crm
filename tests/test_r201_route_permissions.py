@@ -34,6 +34,7 @@ ROUTE_POLICIES = {
     ),
     "signed_in": ("GET /", "POST /logout"),
     "admin": (
+        "GET /audit-log",
         "GET /team",
         "POST /team/users/<int:user_id>/role",
         "GET /team/memberships",

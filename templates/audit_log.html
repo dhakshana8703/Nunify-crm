@@ -1,0 +1,71 @@
+{% extends 'base.html' %}
+{% from 'workflow_ui.html' import label, page_links, page_size with context %}
+
+{% block title %}Audit log | Nunify CRM{% endblock %}
+
+{% block content %}
+  <header class="page-header"><h1>Audit log</h1><p>Dates and times use {{ timezone_name }}.</p></header>
+  <section class="source-panel" aria-labelledby="audit-heading">
+    <div class="panel-header">
+      <h2 id="audit-heading">Audit entries</h2>
+      <span class="count-tag">{{ pagination.total }} {{ 'entry' if pagination.total == 1 else 'entries' }}</span>
+    </div>
+    <form class="workflow-filters" action="{{ url_for('audit_log.index') }}" method="get">
+      <label class="grow">Search audit entries
+        <input name="search" type="search" value="{{ search }}" placeholder="User, action or entity">
+      </label>
+      <label>User
+        <select name="user">
+          <option value="">All users</option>
+          {% for actor in actors %}
+            {% set actor_key = actor.id|string %}
+            <option value="{{ actor_key }}"{% if selected_actor == actor_key %} selected{% endif %}>{{ actor.name }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>Action
+        <select name="action">
+          <option value="">All actions</option>
+          {% for action in actions %}
+            <option value="{{ action }}"{% if selected_action == action %} selected{% endif %}>{{ label(action) }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>From <input type="date" name="from" value="{{ start }}"></label>
+      <label>Through <input type="date" name="to" value="{{ end }}"></label>
+      <label>Sort by
+        <select name="sort">
+          <option value="newest"{% if sort == 'newest' %} selected{% endif %}>Newest first</option>
+          <option value="oldest"{% if sort == 'oldest' %} selected{% endif %}>Oldest first</option>
+        </select>
+      </label>
+      {{ page_size(pagination) }}
+      <button type="submit" class="button">Apply</button>
+    </form>
+    <ul class="workflow-list">
+      {% for item in items %}
+        <li class="workflow-row">
+          <div>
+            <h3>{{ label(item.action) }}</h3>
+            <p>{{ item.actor }} - {{ label(item.entity) }}{% if item.entity_id is not none %} {{ item.entity_id }}{% endif %}</p>
+            <details class="workflow-inline-details">
+              <summary>Before and after</summary>
+              <dl class="audit-snapshots">
+                {% for name in ('before', 'after') %}
+                  <div>
+                    <dt>{{ name|capitalize }}</dt>
+                    <dd>{% if item[name] is not none %}<pre>{{ item[name]|tojson(indent=2) }}</pre>{% else %}Snapshot unavailable{% endif %}</dd>
+                  </div>
+                {% endfor %}
+              </dl>
+            </details>
+          </div>
+          <time datetime="{{ item.at }}">{{ item.local_at }}</time>
+        </li>
+      {% else %}
+        <li class="empty-state">No audit entries match.</li>
+      {% endfor %}
+    </ul>
+    {{ page_links(pagination) }}
+  </section>
+{% endblock %}

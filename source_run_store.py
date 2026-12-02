@@ -168,6 +168,9 @@ class SqlSourceRuns:
     def stage_saved(self, source, file_name, policy, trigger):
         return _stage_saved(self.connection, source, file_name, policy, trigger)
 
+    def saved_policy(self, source):
+        return saved_source_policy(self.connection, source, None)
+
     def save_policy(self, source, policy):
         self.connection.execute("""
             INSERT INTO source_promotion_policies(source_slug, policy_json)
@@ -199,6 +202,18 @@ class SqlSourceRuns:
                                 (days, scheduled, source))
         return scheduled
 
+    def schedule_state(self, source):
+        row = self.connection.execute("""
+            SELECT s.schedule_days, s.next_run_at, c.cadence, c.timezone, c.local_time, c.schedule_day
+            FROM ingest_sources s LEFT JOIN source_schedules c ON c.source_slug = s.slug WHERE s.slug = ?
+        """, (source,)).fetchone()
+        if row is None:
+            return None
+        return {"interval_days": row["schedule_days"], "next_run_at": row["next_run_at"],
+                "calendar": None if row["cadence"] is None else {
+                    key: row[key] for key in ("cadence", "timezone", "local_time", "schedule_day")},
+                }
+
     def connector_kind(self, source):
         row = self.connection.execute("SELECT adapter FROM ingest_sources WHERE slug = ?", (source,)).fetchone()
         return row["adapter"] if row else None
@@ -222,6 +237,9 @@ class SqlSourceRuns:
 
     def key_is_current(self, source, digest):
         return self.key_digest(source) == digest
+
+    def key_active(self, source):
+        return bool(self.key_digest(source))
 
     def prior_request(self, source, key):
         return self.connection.execute("""

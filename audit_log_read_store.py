@@ -1,0 +1,62 @@
+"""Read the structured audit log with bound filters and stable pagination."""
+
+import json
+
+
+class SqlAuditLogReadStore:
+    def __init__(self, connection):
+        self.connection = connection
+
+    def actors(self):
+        return self.connection.execute("""
+            SELECT DISTINCT l.user_id AS id, COALESCE(u.name, 'User #' || CAST(l.user_id AS TEXT)) AS name
+            FROM audit_log l LEFT JOIN users u ON u.id = l.user_id
+            ORDER BY name, id
+        """).fetchall()
+
+    def actions(self):
+        return [row["action"] for row in self.connection.execute("SELECT DISTINCT action FROM audit_log ORDER BY action")]
+
+    def page(self, *, user, action, start_at, end_at, search, sort, page, size):
+        clauses = []
+        params = {"limit": size}
+        if user is not None:
+            clauses.append("l.user_id = :user")
+            params["user"] = user
+        for predicate, key, value in (
+            ("l.action = :action", "action", action),
+            ("l.at >= :start_at", "start_at", start_at),
+            ("l.at < :end_at", "end_at", end_at),
+        ):
+            if value:
+                clauses.append(predicate)
+                params[key] = value
+        if search:
+            clauses.append("""
+                LOWER(COALESCE(u.name, 'User #' || CAST(l.user_id AS TEXT)) || ' ' || l.action || ' '
+                      || REPLACE(l.action, '_', ' ') || ' '
+                      || l.entity || ' ' || COALESCE(l.entity_id, '')) LIKE :search ESCAPE '!'
+            """)
+            escaped = search.lower().replace("!", "!!").replace("%", "!%").replace("_", "!_")
+            params["search"] = f"%{escaped}%"
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        records = f"FROM audit_log l LEFT JOIN users u ON u.id = l.user_id {where}"
+        total = self.connection.execute(f"SELECT COUNT(*) {records}", params).fetchone()[0]
+        pages = max(1, (total + size - 1) // size)
+        page = min(pages, max(1, page))
+        params["offset"] = (page - 1) * size
+        order = "ASC" if sort == "oldest" else "DESC"
+        rows = self.connection.execute(f"""
+            SELECT l.id, l.user_id, l.action, l.entity, l.entity_id, l.at, u.name AS actor,
+                   CAST(l."before" AS TEXT) AS before_text, CAST(l."after" AS TEXT) AS after_text
+            {records}
+            ORDER BY l.at {order}, l.id {order} LIMIT :limit OFFSET :offset
+        """, params)
+        items = []
+        for row in rows:
+            item = dict(row)
+            for side in ("before", "after"):
+                snapshot = item.pop(f"{side}_text")
+                item[side] = json.loads(snapshot) if snapshot is not None else None
+            items.append(item)
+        return items, {"page": page, "pages": pages, "size": size, "total": total}

@@ -19,6 +19,7 @@ from organization_identity import matches_domain
 from account_identity_schema import initialize_account_identity
 from account_redirects import account_aliases
 from assignment_history_store import initialize_assignment_history
+from audit_log_store import append_audit_log, initialize_audit_log
 from suppression_projection import ensure_account_projection, refresh_account_suppression, suppression_rules
 
 
@@ -441,6 +442,7 @@ def initialize(connection):
         _migrate_activity_source(connection)
         _migrate_task_metadata(connection)
         initialize_assignment_history(connection)
+        initialize_audit_log(connection)
 
 
 def seed_demo_users(connection):
@@ -490,6 +492,11 @@ def account_relation(connection, account, user, now=None):
 
 def save_suppression_rule(connection, kind, value, reason, actor_id, observed_at, *,
                           source="manual", reason_note="", refresh=True):
+    prior = None
+    if actor_id is not None:
+        prior = connection.execute("""
+            SELECT kind, value, reason, source, removed_at FROM suppression WHERE kind = ? AND value = ?
+        """, (kind, value)).fetchone()
     result = connection.execute("""
         INSERT INTO suppression(kind, value, reason, source, reason_note, created_by, created_at)
         VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -502,7 +509,13 @@ def save_suppression_rule(connection, kind, value, reason, actor_id, observed_at
         return None
     if refresh and kind in ("domain", "account"):
         refresh_account_suppression(connection)
-    return connection.execute("SELECT id FROM suppression WHERE kind = ? AND value = ?", (kind, value)).fetchone()[0]
+    rule_id = connection.execute("SELECT id FROM suppression WHERE kind = ? AND value = ?", (kind, value)).fetchone()[0]
+    if actor_id is not None:
+        audit(connection, actor_id, int(value) if kind == "account" else None, "suppression_add", {
+            "rule_id": rule_id, "before": dict(prior) if prior else None,
+            "after": {"kind": kind, "value": value, "reason": reason, "source": source, "removed_at": None},
+        }, observed_at)
+    return rule_id
 
 
 def suppression_reason(connection, account_id, person_id=None, *, candidate_email=None):
@@ -530,6 +543,8 @@ def is_blocked(connection, account_id, person_id=None, *, candidate_email=None):
 
 
 def audit(connection, user_id, account_id, action, details, now=None):
-    connection.execute("""
+    at = timestamp(now)
+    event = connection.execute("""
         INSERT INTO audit_events(actor_id, account_id, action, details, created_at) VALUES (?, ?, ?, ?, ?)
-    """, (user_id, account_id, action, json.dumps(details, sort_keys=True), timestamp(now)))
+    """, (user_id, account_id, action, json.dumps(details, sort_keys=True), at))
+    append_audit_log(connection, event.lastrowid, user_id, account_id, action, details, at)

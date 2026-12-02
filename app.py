@@ -14,6 +14,7 @@ import account_export_store
 import account_merges_web
 import account_names
 import account_profile
+import audit_log_web
 import campaigns
 import credit_reporting_web
 import growth_ops
@@ -73,6 +74,7 @@ def create_app(database_path=None, *, demo=False):
     app.register_blueprint(account_merges_web.bp)
     app.register_blueprint(account_names.bp)
     app.register_blueprint(account_profile.bp)
+    app.register_blueprint(audit_log_web.bp)
     app.register_blueprint(sales_extensions.bp)
     app.register_blueprint(source_ops.bp)
     app.register_blueprint(scraper_ingest.bp)

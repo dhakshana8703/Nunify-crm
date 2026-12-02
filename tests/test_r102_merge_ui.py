@@ -1,5 +1,6 @@
 """R1-02.7 acceptance for the Admin merge screen."""
 
+import json
 import re
 import unittest
 from contextlib import closing
@@ -124,6 +125,13 @@ class AccountMergeUiTest(unittest.TestCase):
                 WHERE action = 'account_merge'
             """).fetchall()
             self.assertEqual([tuple(row) for row in audits], [(self.first, "admin@example.test")])
+            structured = connection.execute("""
+                SELECT a.entity, a.entity_id, CAST(a."before" AS TEXT), CAST(a."after" AS TEXT), u.email
+                FROM audit_log a JOIN users u ON u.id = a.user_id WHERE a.action = 'account_merge'
+            """).fetchone()
+            self.assertEqual((structured[0], structured[1], structured[4]), ("account", str(self.first), "admin@example.test"))
+            self.assertEqual(json.loads(structured[2])["from_ids"], [self.second])
+            self.assertEqual(json.loads(structured[3])["to_id"], self.first)
 
     def test_manager_previews_and_confirms_with_a_preview_bound_to_their_sign_in(self):
         manager = self.sign_in("manager")

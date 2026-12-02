@@ -93,11 +93,14 @@ class ScraperIntakeStore:
         return row["promotion"] if row else "preview"
 
     def store_promotion(self, slug, promotion, actor_id):
+        before = self.promotion(slug)
         self.connection.execute("""
             INSERT INTO scraper_promotion_settings(source_slug, promotion) VALUES (?, ?)
             ON CONFLICT(source_slug) DO UPDATE SET promotion = excluded.promotion
         """, (slug, promotion))
-        audit(self.connection, actor_id, None, "scraper_promotion_changed", {"source": slug, "promotion": promotion})
+        audit(self.connection, actor_id, None, "scraper_promotion_changed", {
+            "source": slug, "promotion": promotion, "before": {"promotion": before}, "after": {"promotion": promotion},
+        })
 
     def run(self, slug, run_id):
         return self.connection.execute("""

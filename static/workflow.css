@@ -2,7 +2,7 @@
 .workflow-nav + .nav-heading, .sidebar-nav > .nav-link + .nav-heading { margin-top: 1rem; }
 .sidebar-footer.workspace-user { display: flex; flex-wrap: wrap; justify-content: space-between; }
 .workspace-user strong, .workspace-user small { display: block; }
-.workspace-credit-header { display: flex; justify-content: flex-end; margin-bottom: 1rem; }
+.workspace-credit-header { display: flex; flex-wrap: wrap; gap: 0.5rem; justify-content: flex-end; margin-bottom: 1rem; }
 .credit-badge {
   padding: 0.3rem 0.65rem;
   border: 1px solid #c4e0d0;
@@ -13,6 +13,9 @@
   text-decoration: none;
 }
 a.credit-badge:hover { text-decoration: underline; }
+.handoff-table-scroll { overflow-x: auto; }
+.handoff-table { border-collapse: collapse; width: 100%; text-align: left; }
+.handoff-table th, .handoff-table td { padding: 0.7rem 1rem; border-bottom: 1px solid var(--border); vertical-align: top; }
 
 .button {
   display: inline-flex;
@@ -125,10 +128,10 @@ a.credit-badge:hover { text-decoration: underline; }
 
 .workflow-list { padding: 0; list-style: none; }
 .workflow-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.7rem 1.25rem; align-items: start; padding: 1rem 1.4rem; }
+.workflow-row.is-overdue { background: #fff7ed; box-shadow: inset 0.25rem 0 #b9501d; }
 .workflow-row + .workflow-row, .workflow-detail-form { border-top: 1px solid var(--border); }
 .workflow-row h3 { font-size: 1rem; overflow-wrap: anywhere; }
 .workflow-row p { margin-top: 0.25rem; color: var(--muted); font-size: 0.9rem; overflow-wrap: anywhere; }
-.workflow-row.is-overdue { background: #fff7ed; box-shadow: inset 0.25rem 0 #b9501d; }
 .workflow-row .workflow-item-meta { margin-top: 0; margin-bottom: 0.32rem; }
 .workflow-item-meta time { margin-left: 0.45rem; }
 .workflow-item-actions { display: grid; gap: 0.4rem; justify-items: end; }
@@ -137,6 +140,7 @@ a.credit-badge:hover { text-decoration: underline; }
 .workflow-compact-list .workflow-row { align-items: center; }
 .workflow-badge { padding: 0.2rem 0.55rem; border: 1px solid #cfe5d9; border-radius: 0.45rem; background: #edf7f1; color: var(--accent-hover); font-size: 0.8125rem; font-weight: 700; }
 .workflow-badge.is-blocked { border-color: #edcec8; background: #fdf0ed; color: #842d24; }
+.workflow-badge.is-overdue { display: inline-block; border-color: #d68958; background: #ffead7; color: #8a340e; }
 .assignment-details { display: flex; flex-wrap: wrap; gap: 0.45rem 1rem; margin-top: 0.5rem; }
 .assignment-details dt { font-size: 0.8125rem; }
 .assignment-details dd { font-size: 0.9rem; font-weight: 650; }
@@ -146,13 +150,14 @@ a.credit-badge:hover { text-decoration: underline; }
   .assignment-workload { grid-area: 1 / 2; }
   .assignment-pool { grid-area: 1 / 1; }
 }
-.workflow-badge.is-overdue { display: inline-block; border-color: #d68958; background: #ffead7; color: #8a340e; }
 .account-result .assignment-details { margin-top: 0; }
 .activity-result time { color: var(--muted); font-size: 0.875rem; }
 .activity-result .activity-note { margin-top: 0.55rem; color: var(--ink); white-space: pre-wrap; }
 .workload-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); gap: 0.75rem; padding: 1rem 1.4rem; }
 .workload-grid > div { padding: 0.85rem; border: 1px solid var(--border); border-radius: 0.55rem; }
 .workload-grid h3 { font-size: 1rem; }
+.audit-snapshots { display: grid; gap: 0.75rem; }
+.audit-snapshots pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 
 @media (max-width: 52rem) {
   .account-context, .account-result { grid-template-columns: minmax(0, 1fr); }
