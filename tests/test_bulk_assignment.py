@@ -7,15 +7,19 @@ from uuid import uuid4
 
 from app import create_app
 from crm_store import connect
-from workflow_store import DEMO_PASSWORD
+from test_postgres_pilot import PostgresDatabase, TEST_URL
+from workflow_store import DEMO_PASSWORD, audit, timestamp
 
 
 class BulkAssignmentTest(unittest.TestCase):
-    def setUp(self):
+    def database_target(self):
         self.folder = Path(__file__).resolve().parents[1] / "instance" / f"bulk-assignment-test-{uuid4().hex}"
         self.folder.mkdir(parents=True)
         self.addCleanup(self.remove_files)
-        self.database = self.folder / "test.sqlite3"
+        return self.folder / "test.sqlite3"
+
+    def setUp(self):
+        self.database = self.database_target()
         self.app = create_app(self.database, demo=True)
         self.app.config.update(TESTING=True, CRM_CLOCK=lambda: datetime(2026, 11, 20, 12, tzinfo=timezone.utc))
         with closing(connect(self.database)) as connection, connection:
@@ -83,6 +87,87 @@ class BulkAssignmentTest(unittest.TestCase):
         with closing(connect(self.database, read_only=True)) as connection:
             row = connection.execute("SELECT owner_id FROM account_work WHERE account_id = ?", (account_id,)).fetchone()
             return row["owner_id"] if row else None
+
+    def test_r211_qualified_pool_combines_region_platform_event_and_fit_range(self):
+        manager = self.sign_in("manager")
+        with closing(connect(self.database)) as db, db:
+            for account, region in ((self.directory, "Europe"), (self.cvent, "US"), (self.both, "Europe")):
+                db.execute("INSERT INTO account_work(account_id, stage) VALUES (?, 'qualified')", (account,))
+                db.execute("""UPDATE accounts SET region = ?, platform = 'cvent', next_event_date = '2027-05-20',
+                    facts_as_of = '2026-11-20' WHERE id = ?""", (region, account))
+            db.execute("INSERT INTO qualifications(account_id, score, signals, observed_at) VALUES (?, 75, '[]', '2026-11-20')",
+                       (self.cvent,))
+        query = "filter=qualified_unassigned&region=Europe&platform=cvent&event_window=4-9&score_min=70&score_max=80"
+        response = manager.get(f"/assignment?{query}")
+        self.assertEqual(self.selections(response), [f"{self.directory}:0"])
+        self.assertIn(b'name="region"', response.data)
+        self.assertIn(b'region=Europe', response.data)
+
+    def test_r211_assignment_history_closes_the_old_period_and_retries_once(self):
+        manager = self.sign_in("manager")
+        actor = self.users["manager@example.test"]
+        riya, jordan = self.users["riya@example.test"], self.users["jordan@example.test"]
+        token = self.csrf(manager.get("/assignment"))
+        for revision, owner in ((0, riya), (1, jordan), (2, jordan)):
+            response = manager.post(f"/assignment/{self.directory}", data={"csrf_token": token, "owner_id": owner,
+                                                                            "revision": revision})
+            self.assertEqual(response.status_code, 303)
+        with closing(connect(self.database, read_only=True)) as db:
+            rows = db.execute("""SELECT user_id, assigned_by, assigned_at, ended_at FROM assignments
+                              WHERE account_id = ? ORDER BY id""", (self.directory,)).fetchall()
+        self.assertEqual([(row["user_id"], row["assigned_by"]) for row in rows], [(riya, actor), (jordan, actor)])
+        self.assertEqual(rows[0]["ended_at"], rows[1]["assigned_at"])
+        self.assertIsNone(rows[1]["ended_at"])
+
+    def test_r211_owner_period_backfill_retries_without_rewriting_history(self):
+        first = datetime(2026, 11, 19, 3, tzinfo=timezone.utc)
+        second = datetime(2026, 11, 20, 4, tzinfo=timezone.utc)
+        owner, replacement = self.users["riya@example.test"], self.users["jordan@example.test"]
+        actor = self.users["manager@example.test"]
+        with closing(connect(self.database)) as db, db:
+            db.execute("DROP TABLE assignments")
+            db.execute("DELETE FROM workflow_settings WHERE key = 'assignment_history_v1'")
+            db.execute("INSERT INTO account_work(account_id, owner_id, assigned_at) VALUES (?, ?, ?)",
+                       (self.directory, replacement, timestamp(second)))
+            db.execute("INSERT INTO account_work(account_id, owner_id) VALUES (?, ?)", (self.cvent, owner))
+            audit(db, actor, self.directory, "assignment", {"owner_id": owner}, first)
+            audit(db, actor, self.directory, "assignment", {"owner_id": replacement}, second)
+
+        expected = [(owner, actor, timestamp(first), timestamp(second)),
+                    (replacement, actor, timestamp(second), None)]
+        for _ in range(2):
+            create_app(self.database, demo=True)
+            with closing(connect(self.database, read_only=True)) as db:
+                rows = db.execute("""SELECT user_id, assigned_by, assigned_at, ended_at FROM assignments
+                                     WHERE account_id = ? ORDER BY id""", (self.directory,)).fetchall()
+                unrecorded = db.execute("""SELECT user_id, assigned_by, assigned_at, ended_at FROM assignments
+                                          WHERE account_id = ?""", (self.cvent,)).fetchone()
+            self.assertEqual(list(map(tuple, rows)), expected)
+            self.assertEqual(tuple(unrecorded), (owner, None, None, None))
+
+    def test_r211_manager_allocates_twenty_qualified_accounts_by_region(self):
+        manager = self.sign_in("manager")
+        riya, jordan = self.users["riya@example.test"], self.users["jordan@example.test"]
+        with closing(connect(self.database)) as db, db:
+            accounts = [row[0] for row in db.execute("SELECT id FROM accounts WHERE name LIKE 'Extra Organization%' ORDER BY id")]
+            for index, account in enumerate(accounts):
+                db.execute("UPDATE accounts SET region = ? WHERE id = ?", ("Europe" if index < 20 else "US", account))
+                db.execute("INSERT INTO account_work(account_id, stage) VALUES (?, 'qualified')", (account,))
+        path = "/assignment?filter=qualified_unassigned&region=Europe&org_type=Association"
+        page = manager.get(path)
+        selection = self.selections(page)
+        self.assertEqual([int(item.split(":")[0]) for item in selection], accounts[:20])
+        token = self.csrf(page)
+        route = path.replace("/assignment?", "/assignment/round-robin?", 1)
+        preview = manager.post(route, data={"csrf_token": token, "account": selection,
+                                            "rep_id": [riya, jordan], "cap": 10})
+        self.assertEqual(preview.status_code, 200)
+        allocation = re.search(rb'name="allocation" value="([^"]+)"', preview.data)[1].decode()
+        self.assertEqual(manager.post(route, data={"csrf_token": token, "allocation": allocation}).status_code, 303)
+        with closing(connect(self.database, read_only=True)) as db:
+            periods = db.execute("SELECT user_id, COUNT(*) FROM assignments GROUP BY user_id ORDER BY user_id").fetchall()
+        self.assertEqual(dict(periods), {riya: 10, jordan: 10})
+        self.assertTrue(all(self.owner(account) is None for account in accounts[20:]))
 
     def test_source_and_score_filters_with_page_scoped_select_all(self):
         manager = self.sign_in("manager")
@@ -293,6 +378,11 @@ class BulkAssignmentTest(unittest.TestCase):
         }).status_code, 409)
         self.assertIsNone(self.owner(self.both))
         self.assertIsNone(self.owner(self.directory))
+
+
+@unittest.skipUnless(TEST_URL, "Set CRM_TEST_POSTGRES_URL to a disposable PostgreSQL database.")
+class PostgresBulkAssignmentTest(PostgresDatabase, BulkAssignmentTest):
+    pass
 
 
 if __name__ == "__main__":

@@ -1,5 +1,6 @@
 """SQL adapter for soft deletion and its audit events."""
 
+from assignment_history_store import end_assignment
 from workflow_store import audit, timestamp
 
 
@@ -21,8 +22,10 @@ class SqlRecordDeletion:
                                        (person_id, account_id)).fetchone()
 
     def delete_account(self, account_id, actor_id, observed):
+        at = timestamp(observed)
         self.connection.execute("UPDATE accounts SET deleted_at = ?, deleted_by = ? WHERE id = ?",
-                                (timestamp(observed), actor_id, account_id))
+                                (at, actor_id, account_id))
+        end_assignment(self.connection, account_id, at)
         audit(self.connection, actor_id, account_id, "account_deleted", {}, observed)
         return True
 

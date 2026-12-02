@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Protocol
 
+from crm_core.calendar_dates import event_window_bounds, matches_event_window, upcoming_date
 
 class StaleAssignment(ValueError):
     pass
@@ -186,3 +187,18 @@ def assignment_rows(accounts, sources_by_account, scores_by_account, selected, s
             visible.append(dict(account, evidence_labels=[item["name"] for item in evidence],
                                 fit_score=scores_by_account.get(account["id"])))
     return visible
+
+
+def assignment_fact_matches(accounts, today, *, region, platform, event_window, score_min, score_max):
+    bounds = event_window_bounds(event_window, today)
+    for account in accounts:
+        score = account["fit_score"]
+        if region and account["region"] != region or platform and account["platform"] != platform:
+            continue
+        if not matches_event_window(upcoming_date(account["next_event"], today), event_window, bounds):
+            continue
+        if score_min is not None and (score is None or score < score_min):
+            continue
+        if score_max is not None and (score is None or score > score_max):
+            continue
+        yield account

@@ -18,6 +18,7 @@ from crm_core.task_fields import TASK_KINDS, activity_task_kind, task_due_at
 from organization_identity import matches_domain
 from account_identity_schema import initialize_account_identity
 from account_redirects import account_aliases
+from assignment_history_store import initialize_assignment_history
 from suppression_projection import ensure_account_projection, refresh_account_suppression, suppression_rules
 
 
@@ -437,6 +438,7 @@ def initialize(connection):
         _migrate_outreach_status(connection)
         _migrate_activity_source(connection)
         _migrate_task_metadata(connection)
+        initialize_assignment_history(connection)
 
 
 def seed_demo_users(connection):

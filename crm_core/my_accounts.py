@@ -3,17 +3,9 @@
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
-from crm_core.account_facts import verified_event_date
 from crm_core.account_profile import ORGANIZATION_TYPES, organization_type_or_unknown
-from crm_core.calendar_dates import offset_months
+from crm_core.calendar_dates import EVENT_WINDOWS, event_window_bounds, matches_event_window, upcoming_date
 from crm_core.growth import ACCOUNT_STAGES
-
-
-EVENT_WINDOWS = {
-    "0-3": (0, 4),
-    "4-9": (4, 10),
-    "10-18": (10, 19),
-}
 
 
 def _platform(row, event_count):
@@ -35,7 +27,7 @@ def filter_my_accounts(accounts, metrics, args, *, day, timezone_name):
     kind = next((value for value in ORGANIZATION_TYPES if value.casefold() == kind), "")
     window = args.get("event_window", "").casefold()
     window = window if window in EVENT_WINDOWS or window == "none" else ""
-    bounds = tuple(offset_months(day, offset) for offset in EVENT_WINDOWS[window]) if window in EVENT_WINDOWS else None
+    bounds = event_window_bounds(window, day)
     search = args.get("search", "").strip()
     needle = search.casefold()
     zone = ZoneInfo(timezone_name)
@@ -47,12 +39,8 @@ def filter_my_accounts(accounts, metrics, args, *, day, timezone_name):
             continue
         if needle and needle not in account["name"].casefold() and needle not in (account["domain"] or "").casefold():
             continue
-        event_day = verified_event_date(account["next_event"])
-        if event_day is not None and event_day < day:
-            event_day = None
-        if (window == "none" and event_day is not None) or (
-            bounds and (event_day is None or not bounds[0] <= event_day < bounds[1])
-        ):
+        event_day = upcoming_date(account["next_event"], day)
+        if not matches_event_window(event_day, window, bounds):
             continue
         summary = metrics[account["id"]]
         last_touch = summary["last_touch_at"]

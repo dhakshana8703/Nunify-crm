@@ -2,6 +2,7 @@
 
 from datetime import timedelta
 
+from assignment_history_store import add_assignment, end_assignment
 from crm_core.assignment import AssignmentChange
 from workflow_store import audit, suppression_reason, timestamp
 
@@ -39,6 +40,8 @@ class SqlAssignmentStore:
             ON CONFLICT(account_id) DO UPDATE SET owner_id = excluded.owner_id, stage = excluded.stage,
                 revision = excluded.revision, assigned_at = excluded.assigned_at
         """, (change.account_id, change.owner_id, change.stage, change.revision, at))
+        end_assignment(self.connection, change.account_id, at)
+        add_assignment(self.connection, change.account_id, change.owner_id, change.actor_id, at)
         self.connection.execute(
             "UPDATE tasks SET owner_id = ? WHERE account_id = ? AND status != 'done'",
             (change.owner_id, change.account_id),

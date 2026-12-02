@@ -140,6 +140,12 @@ a.credit-badge:hover { text-decoration: underline; }
 .assignment-details { display: flex; flex-wrap: wrap; gap: 0.45rem 1rem; margin-top: 0.5rem; }
 .assignment-details dt { font-size: 0.8125rem; }
 .assignment-details dd { font-size: 0.9rem; font-weight: 650; }
+.assignment-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.25rem; align-items: start; }
+@media (min-width: 76rem) {
+  .assignment-layout:has(.assignment-workload) { grid-template-columns: minmax(0, 1fr) minmax(14rem, 20%); }
+  .assignment-workload { grid-area: 1 / 2; }
+  .assignment-pool { grid-area: 1 / 1; }
+}
 .workflow-badge.is-overdue { display: inline-block; border-color: #d68958; background: #ffead7; color: #8a340e; }
 .account-result .assignment-details { margin-top: 0; }
 .activity-result time { color: var(--muted); font-size: 0.875rem; }

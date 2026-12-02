@@ -29,6 +29,7 @@ from crm_core.activity import (
 from crm_core.agenda import delegated_followups, open_followups, queue_items
 from crm_core.assignment import (
     AllocationDenied, AssignmentBlocked, InvalidAssignment, StaleAssignment, apply_round_robin, assign_account,
+    assignment_fact_matches,
     assign_selected, assignment_rows, bulk_selection, pool_accounts, require_active_owner, require_preview_owner,
     require_revision, round_robin_plan,
 )
@@ -69,7 +70,9 @@ ASSIGNMENT_SOURCES = (
     ("both", "Both Cvent and Directory"), ("multi", "2+ sources"), ("other", "Other sources"),
 )
 ASSIGNMENT_FILTERS = ("filter", "source", "org_type", "owner", "stage", "show_suppressed",
-                      "company", "search", "sort", "page_size", "page")
+                      "region", "platform", "event_window", "score_min", "score_max", "company", "search", "sort",
+                      "page_size", "page")
+ASSIGNMENT_PLATFORMS = (("cvent", "Cvent"), ("other_detected", "Other detected"), ("none", "None"), ("unknown", "Unknown"))
 LABELS = {
     "call": "Call", "email": "Email", "linkedin": "LinkedIn", "note": "Note",
     "not_contacted": "Not contacted", "do_not_contact": "Do not contact",
@@ -442,6 +445,15 @@ def assignment():
     sources_by_account = account_sources(db())
     filtered_rows = assignment_rows(rows, sources_by_account, SqlWorkStore(db()).qualification_scores(),
                                     selected, source, owner, stage, organization_type)
+    regions = sorted({row["region"] for row in rows if row["region"]}, key=str.casefold)
+    facts = {key: request.args.get(key, "") for key in ("region", "platform", "event_window")}
+    for key in ("score_min", "score_max"):
+        facts[key] = request.args.get(key, type=int)
+        if request.args.get(key) and (facts[key] is None or facts[key] < 0):
+            abort(400, "Enter a nonnegative fit score.")
+    if all(facts[key] is not None for key in ("score_min", "score_max")) and facts["score_min"] > facts["score_max"]:
+        abort(400, "The minimum fit score must be less than or equal to the maximum.")
+    filtered_rows = list(assignment_fact_matches(filtered_rows, user_day(), **facts))
 
     company_options = sorted(
         filtered_rows, key=lambda row: (row["name"].casefold(), row["domain"], row["id"]),
@@ -464,6 +476,7 @@ def assignment():
         organization_type=organization_type, owner_options=owner_options, owner=owner,
         stage_options=stage_options, stage=stage, show_suppressed=include_suppressed,
         account_request_count=SqlAccountRequestStore(db()).count(),
+        regions=regions, platform_options=ASSIGNMENT_PLATFORMS, **facts,
     )
 
 

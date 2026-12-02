@@ -48,8 +48,9 @@
     <h1>Assignments</h1>
     <a class="button" href="{{ url_for('workflow.account_requests') }}">Account requests ({{ account_request_count }})</a>
   </header>
+  <div class="assignment-layout">
   {% if reps %}
-    <section class="source-panel workflow-section" aria-labelledby="workload-heading">
+    <section class="source-panel assignment-workload" aria-labelledby="workload-heading">
       <header class="panel-header"><h2 id="workload-heading">Rep workload</h2></header>
       <div class="workload-grid">
         {% for rep in reps %}
@@ -66,7 +67,7 @@
       </div>
     </section>
   {% endif %}
-  <section class="source-panel" aria-labelledby="assignments-heading">
+  <section class="source-panel assignment-pool" aria-labelledby="assignments-heading">
     <header class="panel-header">
       <h2 id="assignments-heading">Account owners</h2>
       <span class="count-tag" data-assignment-count role="status">{{ pagination.total }} {{ 'account' if pagination.total == 1 else 'accounts' }}</span>
@@ -121,6 +122,26 @@
           {% endfor %}
         </select>
       </label>
+      <label>Region
+        <select name="region">
+          <option value="">All regions</option>
+          {% for value in regions %}<option value="{{ value }}"{% if region == value %} selected{% endif %}>{{ value }}</option>{% endfor %}
+        </select>
+      </label>
+      <label>Platform
+        <select name="platform">
+          <option value="">All platforms</option>
+          {% for value, name in platform_options %}<option value="{{ value }}"{% if platform == value %} selected{% endif %}>{{ name }}</option>{% endfor %}
+        </select>
+      </label>
+      <label>Next event window
+        <select name="event_window">
+          <option value="">Any date</option>
+          {% for value, name in [('0-3', '0-3 months'), ('4-9', '4-9 months'), ('10-18', '10-18 months'), ('none', 'No upcoming event')] %}<option value="{{ value }}"{% if event_window == value %} selected{% endif %}>{{ name }}</option>{% endfor %}
+        </select>
+      </label>
+      <label>Minimum fit score <input type="number" name="score_min" min="0" value="{{ score_min if score_min is not none else '' }}"></label>
+      <label>Maximum fit score <input type="number" name="score_max" min="0" value="{{ score_max if score_max is not none else '' }}"></label>
       <label>Sort by
         <select name="sort">
           {% for value, text in (('name', 'Name'), ('fit_score', 'Fit score'), ('next_event', 'Next event'), ('stage', 'Stage')) %}
@@ -223,6 +244,7 @@
     {{ page_links(pagination) }}
     </div>
   </section>
+  </div>
   <script defer src="{{ url_for('static', filename='workflow.js') }}"></script>
   {% endif %}
 {% endblock %}

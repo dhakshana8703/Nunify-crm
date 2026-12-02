@@ -4,6 +4,7 @@ import json
 
 from account_facts_store import refresh_account_facts
 from account_identity_schema import refresh_account_roots
+from assignment_history_store import add_assignment, end_assignment
 from crm_store import table_exists
 from suppression_projection import account_projection_available, refresh_account_suppression
 from workflow_store import audit, timestamp
@@ -70,6 +71,17 @@ class SqlAccountMergeStore:
                     (winner, json.dumps(losers)),
                 )
         self._merge_allocations(winner, plan["allocation"])
+        if table_exists(self.connection, "assignments"):
+            at = timestamp(observed)
+            for loser in losers:
+                end_assignment(self.connection, loser, at)
+            owner = plan["allocation"]["owner_id"] if plan["allocation"] else None
+            active = self.connection.execute("""SELECT user_id FROM assignments
+                WHERE account_id = ? AND ended_at IS NULL""", (winner,)).fetchone()
+            if owner != (active[0] if active else None):
+                end_assignment(self.connection, winner, at)
+                if owner is not None:
+                    add_assignment(self.connection, winner, owner, actor_id, at)
         self._merge_qualifications(winner, plan["qualification"])
         if plan["counts"]["qualification_job_accounts"]:
             self._repoint_completed_batches(winner, losers)
