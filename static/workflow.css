@@ -128,6 +128,8 @@ a.credit-badge:hover { text-decoration: underline; }
 
 .workflow-list { padding: 0; list-style: none; }
 .workflow-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.7rem 1.25rem; align-items: start; padding: 1rem 1.4rem; }
+.account-result { grid-template-columns: minmax(min(100%, 15rem), 1fr) minmax(0, 3fr); }
+.account-result__identity { min-width: 0; }
 .workflow-row.is-overdue { background: #fff7ed; box-shadow: inset 0.25rem 0 #b9501d; }
 .workflow-row + .workflow-row, .workflow-detail-form { border-top: 1px solid var(--border); }
 .workflow-row h3 { font-size: 1rem; overflow-wrap: anywhere; }

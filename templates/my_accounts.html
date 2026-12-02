@@ -64,7 +64,7 @@
       {% for item in items %}
         {% set in_pool = selected == 'pool' and item.relation == 'Unassigned' and current_user.role == 'sdr' %}
         <li class="workflow-row account-result">
-          <div>
+          <div class="account-result__identity">
             <h3>{% if in_pool %}{{ item.name }}{% else %}<a class="text-link" href="{{ url_for('account_detail', account_id=item.id) }}">{{ item.name }}</a>{% endif %}</h3>
             <p>{% if not in_pool %}{{ item.domain or 'Domain unavailable' }} - {% endif %}{{ item.organization_type }}</p>
             {{ source_tags(sources_by_account.get(item.id)) }}

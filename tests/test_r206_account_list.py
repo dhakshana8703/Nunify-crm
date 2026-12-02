@@ -5,6 +5,7 @@ import re
 import unittest
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import test_team_follow_up_queue as queue_tests
 from crm_store import connect
@@ -134,6 +135,18 @@ class MyAccountsUiTest(unittest.TestCase):
                 _, rows = self.page(f"?search={label.replace(' ', '%20')}")
                 self.assertIn(label, rows)
                 self.assertIn(f"<dt>Fit score</dt><dd>{expected}</dd>", rows)
+
+    def test_r2061_account_identity_keeps_readable_width_when_metrics_are_present(self):
+        template = Path("templates/my_accounts.html").read_text(encoding="utf-8")
+        stylesheet = Path("static/workflow.css").read_text(encoding="utf-8")
+
+        self.assertIn('class="account-result__identity"', template)
+        self.assertRegex(
+            stylesheet,
+            r"\.account-result\s*\{[^}]*grid-template-columns:\s*"
+            r"minmax\(min\(100%,\s*15rem\),\s*1fr\)\s+minmax\(0,\s*3fr\)",
+        )
+        self.assertRegex(stylesheet, r"\.account-result__identity\s*\{[^}]*min-width:\s*0")
 
     def test_r2062_filters_combine_and_clamp_calendar_bounds(self):
         with closing(connect(self.database)) as db, transaction(db):
