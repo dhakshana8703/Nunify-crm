@@ -13,7 +13,9 @@ from crm_core.campaign import (
     save_campaign, save_view,
 )
 from workflow_store import transaction
-from workflow_web import account_required, db, list_params, now, readable_accounts, staff_required, submitted
+from workflow_web import (
+    account_required, current_user_for_write, db, list_params, now, readable_accounts, staff_required, submitted,
+)
 
 
 bp = Blueprint("campaigns", __name__)
@@ -66,11 +68,12 @@ def index():
 
 @bp.post("/campaigns/views")
 def create_view():
-    user = staff_required()
+    staff_required()
     name = submitted("name", required=True, max_length=120)
     account_type = submitted("organization_type", max_length=80)
     platform = request.form.get("platform", "")
     with _campaign_write() as store:
+        user = staff_required(connection=store.connection)
         view_id = save_view(store, name, account_type, platform, user["id"], now())
     return redirect(url_for("campaigns.view_detail", view_id=view_id), code=303)
 
@@ -92,10 +95,11 @@ def view_detail(view_id):
 
 @bp.post("/campaigns")
 def create_campaign():
-    user = staff_required()
+    staff_required()
     name = submitted("name", required=True, max_length=120)
     view_id = request.form.get("view_id", type=int)
     with _campaign_write() as store:
+        user = staff_required(connection=store.connection)
         campaign_id = save_campaign(store, name, view_id, user["id"], now())
     return redirect(url_for("campaigns.detail", campaign_id=campaign_id), code=303)
 
@@ -125,13 +129,15 @@ def add_member(campaign_id):
     _allowed()
     person_id = request.form.get("person_id", type=int)
     with _campaign_write() as store:
+        user = current_user_for_write(store.connection)
+        _allowed()
         campaign = _campaign(store, campaign_id)
         person = store.person(person_id)
         if person is None:
             abort(400, "Choose an eligible contact.")
         account = account_required(person["account_id"], write=True)
         view = _view(store, campaign["view_id"]) if campaign["view_id"] is not None else None
-        enroll(store, campaign, person, account, view, g.crm_user["id"], now())
+        enroll(store, campaign, person, account, view, user["id"], now())
     flash("Campaign membership saved locally.", "success")
     return redirect(url_for("campaigns.detail", campaign_id=campaign_id), code=303)
 

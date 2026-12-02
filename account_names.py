@@ -82,10 +82,10 @@ def record_provenance():
 
 @bp.post("/accounts/<int:account_id>/name")
 def save(account_id):
-    user = staff_required()
     connection = db()
     try:
         with transaction(connection):
+            user = staff_required(connection=connection)
             apply_name(
                 SqlAccountNames(connection), user, account_id, now(), decision=request.form.get("decision"),
                 version=request.form.get("version"), candidate=request.form.get("candidate"),

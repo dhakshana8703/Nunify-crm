@@ -72,27 +72,28 @@ def account_context(connection, account_id, user):
 
 @bp.post("/accounts/<int:account_id>/coverages")
 def create_coverage(account_id):
-    user = _manage_user()
     at = request_now()
-    store = SqlHandoffStore(db())
-    with _errors():
+    connection = db()
+    store = SqlHandoffStore(connection)
+    with _errors(), store.atomic():
+        user = staff_required(connection=connection)
         starts_at = parse_local_time(request.form.get("starts_at", ""), user)
         ends_at = parse_local_time(request.form.get("ends_at", ""), user)
         validate_coverage_window(starts_at, ends_at, at)
-        with store.atomic():
-            account = account_required(account_id, write=True)
-            schedule_coverage(store, account, request.form.get("revision", type=int),
-                              request.form.get("rep_id", type=int), starts_at, ends_at, user["id"], observed=at)
+        account = account_required(account_id, write=True)
+        schedule_coverage(store, account, request.form.get("revision", type=int),
+                          request.form.get("rep_id", type=int), starts_at, ends_at, user["id"], observed=at)
     flash("Coverage scheduled.")
     return redirect(url_for("account_detail", account_id=account_id), code=303)
 
 
 @bp.post("/accounts/<int:account_id>/coverages/<int:coverage_id>/cancel")
 def cancel_coverage(account_id, coverage_id):
-    user = _manage_user()
     at = request_now()
-    store = SqlHandoffStore(db())
+    connection = db()
+    store = SqlHandoffStore(connection)
     with _errors(), store.atomic():
+        user = staff_required(connection=connection)
         account = account_required(account_id, write=True)
         end_coverage(store, account, request.form.get("revision", type=int), coverage_id, user["id"], observed=at)
     flash("Coverage ended.")

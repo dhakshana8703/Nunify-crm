@@ -36,12 +36,12 @@ def context(connection, account, listings):
 
 @bp.post("/accounts/<int:account_id>/organization-type")
 def update_type(account_id):
-    actor = staff_required()
     selected = request.form.get("organization_type")
     connection = db()
     try:
-        validate_organization_type(actor, selected)
         with transaction(connection):
+            actor = staff_required(connection=connection)
+            validate_organization_type(actor, selected)
             set_organization_type(SqlAccountProfile(connection), actor, account_required(account_id),
                                   request.form.get("previous_type"), selected, now())
     except PermissionError:

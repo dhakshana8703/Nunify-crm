@@ -6,7 +6,7 @@ import json
 from contextlib import contextmanager
 from html.parser import HTMLParser
 
-from flask import Blueprint, Response, abort, current_app, flash, g, redirect, render_template, request, url_for
+from flask import Blueprint, Response, abort, current_app, flash, redirect, render_template, request, url_for
 
 from crm_core.growth import (
     DEFAULT_RULES, QUALIFICATION_BATCH_SIZE, QUALIFICATION_SCOPES, GrowthConflict, GrowthInvalid, GrowthMissing, GrowthRestricted,
@@ -19,7 +19,7 @@ from crm_core.suppression_metadata import REASON_LABELS
 from growth_store import OfflineApollo, SqlGrowthStore, initialize
 from worker_status import last_pass
 from workflow_store import utcnow
-from workflow_web import account_required, db, list_params, now, staff_required, submitted
+from workflow_web import account_required, current_user_for_write, db, list_params, now, staff_required, submitted
 
 bp = Blueprint("growth_ops", __name__)
 SUPPRESSION_SOURCE_LABELS = {
@@ -170,11 +170,12 @@ def index():
 
 @bp.post("/operations/qualification-jobs")
 def queue_qualification():
-    user = staff_required()
+    connection = db()
     scope = request.form.get("scope", "all")
     planning = (current_app.config["PLANNING_MONTHS_MIN"], current_app.config["PLANNING_MONTHS_MAX"])
-    store = SqlGrowthStore(db())
+    store = SqlGrowthStore(connection)
     with _errors(), store.atomic():
+        user = staff_required(connection=connection)
         job_id = queue_qualification_job(store, user, scope, now(), planning)
     flash("Qualification queued." if job_id else "A qualification job is already active.",
           "success" if job_id else "error")
@@ -183,9 +184,10 @@ def queue_qualification():
 
 @bp.post("/operations/qualification-jobs/<int:job_id>/retry")
 def retry_qualification(job_id):
-    user = staff_required()
-    store = SqlGrowthStore(db())
+    connection = db()
+    store = SqlGrowthStore(connection)
     with _errors(), store.atomic():
+        user = staff_required(connection=connection)
         retry_qualification_job(store, user, job_id, now())
     return redirect(url_for("growth_ops.index"), code=303)
 
@@ -196,9 +198,10 @@ def source_funnel(connection):
 
 @bp.post("/operations/source-report")
 def export_source_funnel():
-    user = admin()
-    store = SqlGrowthStore(db())
+    connection = db()
+    store = SqlGrowthStore(connection)
     with store.atomic():
+        user = admin(connection=connection)
         rows = audited_source_report(store, user, now())
     body = io.StringIO()
     writer = csv.writer(body)
@@ -222,7 +225,7 @@ def set_quota(user_id):
 
 @bp.post("/accounts/<int:account_id>/qualify")
 def qualify_account(account_id):
-    user = staff_required()
+    staff_required()
     upload = request.files.get("evidence")
     page_url = submitted("evidence_url", max_length=1000)
     page = None
@@ -238,6 +241,7 @@ def qualify_account(account_id):
         return qualify(connection, account, page=page, page_url=page_url, **options)
 
     with store.atomic():
+        user = staff_required(connection=connection)
         account = account_required(account_id)
         warning = manual_qualification(store, account, user, scorer, clock=now)
     if warning:
@@ -248,15 +252,16 @@ def qualify_account(account_id):
 
 @bp.post("/accounts/<int:account_id>/enrich")
 def enrich(account_id):
-    user = g.crm_user
     person_id = request.form.get("person_id", type=int)
     if "person_id" in request.form and (person_id is None or person_id <= 0):
         abort(400, "Choose a contact for email unlock.")
     previous_search_id = request.form.get("previous_search_id", type=int)
     if "previous_search_id" in request.form and (person_id or not previous_search_id or previous_search_id < 0):
         abort(400, "Choose a previous empty search to run again.")
-    store = SqlGrowthStore(db())
+    connection = db()
+    store = SqlGrowthStore(connection)
     with _errors(), store.atomic():
+        user = current_user_for_write(connection)
         account = account_required(account_id, write=True)
         provider = web_enrichment_provider(person_id)
         if previous_search_id is not None and provider is None:
@@ -274,9 +279,10 @@ def enrich(account_id):
 
 @bp.post("/operations/credits/<int:job_id>/retry")
 def retry(job_id):
-    user = staff_required()
-    store = SqlGrowthStore(db())
+    connection = db()
+    store = SqlGrowthStore(connection)
     with _errors(), store.atomic():
+        user = staff_required(connection=connection)
         retry_enrichment(store, user, job_id, now())
         provider = web_enrichment_provider(store.credit_job(job_id)["person_id"])
     if provider is not None:
@@ -284,8 +290,8 @@ def retry(job_id):
     return redirect(url_for("growth_ops.index"), code=303)
 
 
-def admin():
-    user = staff_required()
+def admin(*, connection=None):
+    user = staff_required(connection=connection)
     with _errors():
         require_admin(user)
     return user
@@ -293,9 +299,10 @@ def admin():
 
 @bp.post("/operations/qualification-settings")
 def edit_rules():
-    user = admin()
-    store = SqlGrowthStore(db())
+    connection = db()
+    store = SqlGrowthStore(connection)
     with _errors(), store.atomic():
+        user = admin(connection=connection)
         change_qualification_rules(
             store, user, request.form.get("terms", ""), request.form.get("platform_domains", ""),
             request.form.get("daily_auto_budget", "0"), request.form.get("auto_enabled") == "1", now(),
@@ -321,7 +328,7 @@ def suppression():
 
 @bp.post("/suppression")
 def add_rule():
-    user = admin()
+    admin()
     upload = request.files.get("rules")
     if upload and upload.filename:
         source = "csv"
@@ -349,8 +356,10 @@ def add_rule():
             submitted("kind", max_length=10), submitted("value", max_length=254),
             submitted("reason", max_length=180), submitted("reason_note", max_length=180),
         )]
-    store = SqlGrowthStore(db())
+    connection = db()
+    store = SqlGrowthStore(connection)
     with _errors(), store.atomic():
+        user = admin(connection=connection)
         add_suppression_rules(store, user, entries, source=source, clock=now)
     flash("Suppression rules saved.", "success")
     return redirect(url_for("growth_ops.suppression"), code=303)
@@ -358,8 +367,9 @@ def add_rule():
 
 @bp.post("/suppression/<int:rule_id>/remove")
 def remove_rule(rule_id):
-    user = admin()
-    store = SqlGrowthStore(db())
+    connection = db()
+    store = SqlGrowthStore(connection)
     with store.atomic():
+        user = admin(connection=connection)
         remove_suppression_rule(store, user, rule_id, now())
     return redirect(url_for("growth_ops.suppression"), code=303)

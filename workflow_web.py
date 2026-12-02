@@ -114,10 +114,11 @@ def authenticate_request():
             abort(400, "This form expired. Reload the page and try again.")
 
 
-def staff_required():
-    if g.crm_user["role"] not in STAFF:
+def staff_required(*, connection=None):
+    user = current_user_for_write(connection) if connection is not None else g.crm_user
+    if user["role"] not in STAFF:
         abort(403)
-    return g.crm_user
+    return user
 
 
 def user_day():
@@ -533,9 +534,9 @@ def _work_request():
 
 @bp.post("/assignment/<int:account_id>")
 def assign(account_id):
-    user = staff_required()
     connection = db()
     with _work_request(), transaction(connection):
+        user = staff_required(connection=connection)
         account = account_required(account_id)
         require_revision(account, request.form.get("revision", type=int))
         owner_id = _selected_sdr(connection)
@@ -553,11 +554,12 @@ def _bulk_selection():
 
 @bp.post("/assignment/bulk")
 def assign_bulk():
-    user = staff_required()
+    staff_required()
     connection = db()
     with _work_request():
         changes, explicit = _bulk_selection()
         with transaction(connection):
+            user = staff_required(connection=connection)
             selection = ((account_required(account_id), rev) for account_id, rev in changes.items())
             count = assign_selected(SqlAssignmentStore(connection), selection, explicit,
                                     request.form.get("allow_transfer") == "yes", _selected_sdr(connection), user["id"], now())
@@ -594,6 +596,7 @@ def assign_round_robin():
         connection = db()
         store = SqlAssignmentStore(connection)
         with transaction(connection):
+            user = staff_required(connection=connection)
             accounts = ((account_required(account_id), rev) for account_id, rev in selection)
             groups, unallocated, snapshot = round_robin_plan(store.rep_workloads(now()), accounts, rep_ids, cap,
                                                              store.restriction_for)
@@ -698,6 +701,8 @@ def contact_detail(account_id, person_id):
     contact = dict(row, origin_label=label(row["origin"]),
                    linkedin_href=normalized_linkedin_profile(row["linkedin_url"]))
     activities, tasks, evidence = contact_history(store, account_id, person_id, blocked)
+    local_day = account_day(account).isoformat()
+    tasks = [dict(task, overdue=task_is_overdue(task, local_day)) for task in tasks]
     return render_template(
         "contact.html", account=account, contact=contact, blocked=blocked, activities=activities, tasks=tasks,
         evidence=evidence, email_locked=email_locked(contact), contact_statuses=CONTACT_STATUSES,
@@ -714,8 +719,6 @@ def add_contact(account_id):
         account = account_required(account_id, write=True)
         add_contact_rule(SqlWorkStore(connection), account, user["id"], request.form.get("revision", type=int),
                          request.form.to_dict(), now())
-    local_day = account_day(account).isoformat()
-    tasks = [dict(task, overdue=task_is_overdue(task, local_day)) for task in tasks]
     flash("Contact added.", "success")
     return redirect(url_for("account_detail", account_id=account_id), code=303)
 

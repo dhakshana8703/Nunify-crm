@@ -30,3 +30,7 @@ The final `python -B -m unittest discover -s tests` run passed 301 checks, with 
 The designated `r2-01` branch passed on 29 November 2026. The normal CRM schema initialization ran twice. Both runs preserved the existing records and relationships checked in the branch, including accounts, ownership, source records, users, contacts and follow-ups. All 13 PostgreSQL permission and credit-reporting tests passed. The final preservation check matched the starting records and confirmed removal of the temporary fixture schemas.
 
 Production deployment is a separate step.
+
+## Transaction-time role enforcement
+
+R2-01.2 and R2-01.3 require protected writes to use the actor's current active role inside the transaction. Loading a staff or SDR session early in the request does not authorize a later write after a role change. Assignment, local campaign management and enrollment, coverage, enrichment, source administration and review, and qualification and suppression operations now recheck the actor before changing records. The existing account, contact, team, and role scopes still govern the operation. A role-change regression must receive 403 and find the protected records and audit events unchanged.

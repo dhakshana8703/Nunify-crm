@@ -3,7 +3,7 @@
 import json
 
 from crm_core.account_names import name_evidence
-from workflow_store import account_rows, active_coverage, audit, suppression_reason, transaction
+from workflow_store import SAVED_CVENT_EVENT, account_rows, active_coverage, audit, suppression_reason, transaction
 
 
 def active_session_user(connection, user_id):
@@ -124,8 +124,9 @@ class SqlAccountProfile:
         qualification = self.connection.execute("""
             SELECT score, signals FROM qualifications WHERE account_id = ?
         """, (account_id,)).fetchone()
-        cvent = self.connection.execute("""
-            SELECT 1 FROM source_records WHERE account_id = ? AND source = 'cvent' LIMIT 1
+        cvent = self.connection.execute(f"""
+            SELECT 1 FROM source_records e
+            WHERE e.account_id = ? AND e.source = 'cvent' AND {SAVED_CVENT_EVENT} LIMIT 1
         """, (account_id,)).fetchone()
         if qualification:
             qualification = dict(qualification, signals=json.loads(qualification["signals"]))

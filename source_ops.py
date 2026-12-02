@@ -118,14 +118,15 @@ def _saved_export_run(connection, run_id):
     return SourceWorkerStore(connection).saved_run(run_id)
 
 
-def _admin_db():
-    from workflow_web import db
+def _admin_db(connection=None):
+    from workflow_web import current_user_for_write, db
 
+    user = current_user_for_write(connection) if connection is not None else g.crm_user
     try:
-        source_runs.require_source_admin(g.crm_user)
+        source_runs.require_source_admin(user)
     except PermissionError:
         abort(403)
-    return db()
+    return connection if connection is not None else db()
 
 
 def _require_saved_export(slug):
@@ -226,6 +227,7 @@ def upload():
         flash(str(exc) if type(exc) is ValueError else "Could not read this CSV or XLSX file.", "error")
         return redirect(url_for("source_ops.index"), code=303)
     with transaction(connection):
+        _admin_db(connection)
         run_id = source_runs.stage_upload(SqlSourceRuns(connection), filename, rows, g.crm_user["id"])
     return redirect(url_for("source_ops.run_detail", run_id=run_id), code=303)
 
@@ -252,6 +254,7 @@ def queue_directory_export():
 
 def _queue_saved_export(connection, source, connector, policy, *, save_policy=False):
     with transaction(connection):
+        _admin_db(connection)
         run_id, message = source_runs.queue_saved_export(
             SqlSourceRuns(connection), source, connector.adapter.FILE_NAME, policy, g.crm_user["id"],
             save_policy=save_policy,
@@ -266,6 +269,7 @@ def queue_run(run_id):
     connection = _admin_db()
     try:
         with transaction(connection):
+            _admin_db(connection)
             run = _run_details(connection, run_id)
             message = source_runs.queue_run_again(SqlSourceRuns(connection), run, current_app.config["SOURCE_CONNECTORS"],
                                                   g.crm_user["id"], utcnow())
@@ -284,6 +288,7 @@ def schedule(slug):
     day_field = "weekday" if cadence == "weekly" else "month_day"
     try:
         with transaction(connection):
+            _admin_db(connection)
             source_runs.save_schedule(
                 SqlSourceRuns(connection), slug, g.crm_user["id"], utcnow(), cadence=cadence,
                 days=request.form.get("schedule_days", type=int), zone=request.form.get("timezone", ""),
@@ -305,6 +310,7 @@ def create_key():
     digest = hashlib.sha256(key.encode()).hexdigest()
     try:
         with transaction(connection):
+            _admin_db(connection)
             source_runs.register_key(SqlSourceRuns(connection), slug, name, digest, g.crm_user["id"])
     except source_runs.SourceRunConflict:
         abort(409)
@@ -318,6 +324,7 @@ def create_key():
 def revoke_key(slug):
     connection = _admin_db()
     with transaction(connection):
+        _admin_db(connection)
         source_runs.revoke_key(SqlSourceRuns(connection), slug, g.crm_user["id"])
     flash("Source key revoked.", "success")
     return redirect(url_for("source_ops.index"), code=303)

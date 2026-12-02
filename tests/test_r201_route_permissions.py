@@ -6,6 +6,8 @@ from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
 
+from flask import g, request
+
 from app import create_app
 from crm_store import connect
 from import_demo import import_demo
@@ -333,6 +335,68 @@ class RoutePermissionsTest(unittest.TestCase):
         wrong_context = f"/accounts/{self.other_account_id}/contacts/{self.person_id}"
         self.assertEqual(peer.get(wrong_context).status_code, 404)
         self.assertEqual(peer.post(wrong_context, data={"csrf_token": self.csrf(peer)}).status_code, 404)
+
+    def test_web_writes_honor_role_change_after_session_authentication(self):
+        app = create_app(self.database, demo=True)
+        app.config.update(TESTING=True, SOURCE_CONNECTORS={})
+
+        @app.before_request
+        def change_role_after_session_load():
+            role = request.headers.get("X-Fixture-Role")
+            if role:
+                with closing(connect(self.database)) as connection, connection:
+                    connection.execute("UPDATE users SET role = ? WHERE id = ?", (role, g.crm_user["id"]))
+
+        with closing(connect(self.database)) as connection, connection:
+            self.addCleanup(self.restore_fixture_roles)
+            connection.execute("UPDATE people SET unlocked = 1, email_verified = 1 WHERE id = ?", (self.person_id,))
+            peer_id = connection.execute("SELECT id FROM users WHERE email = 'jordan@example.test'").fetchone()[0]
+            revision = connection.execute("SELECT revision FROM account_work WHERE account_id = ?",
+                                          (self.account_id,)).fetchone()[0]
+
+        cases = (
+            ("manager", "sdr", "/campaigns", {"name": "Role changed campaign"}),
+            ("manager", "sdr", f"/accounts/{self.account_id}/coverages", {
+                "rep_id": peer_id, "revision": revision, "starts_at": "2099-01-01T09:00",
+                "ends_at": "2099-01-02T09:00",
+            }),
+            ("riya", "ae", f"/campaigns/{self.campaign_id}/members", {"person_id": self.person_id}),
+            ("riya", "ae", f"/accounts/{self.account_id}/enrich", {}),
+            ("admin", "manager", "/sources/keys", {"name": "Role changed source", "slug": "role-changed-fixture"}),
+            ("admin", "manager", "/operations/qualification-settings", {"terms": "conference", "daily_auto_budget": 0}),
+            ("admin", "manager", "/operations/source-report", {}),
+            ("admin", "manager", "/suppression", {"kind": "email", "value": "role-change@example.test",
+                                                  "reason": "opt_out"}),
+            ("manager", "sdr", f"/assignment/{self.account_id}", {"owner_id": peer_id, "revision": revision}),
+        )
+
+        def snapshot():
+            with closing(connect(self.database, read_only=True)) as connection:
+                return (
+                    tuple(connection.execute("SELECT owner_id, revision FROM account_work WHERE account_id = ?",
+                                             (self.account_id,)).fetchone()),
+                    [tuple(row) for row in connection.execute("SELECT key, value FROM workflow_settings ORDER BY key")],
+                    [connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] for table in (
+                        "audit_events", "campaigns", "campaign_members", "coverages", "credit_jobs", "credit_ledger",
+                        "ingest_sources", "suppression",
+                    )],
+                )
+
+        for actor, new_role, path, fields in cases:
+            with self.subTest(actor=actor, path=path):
+                self.restore_fixture_roles()
+                client = self.login(actor, app=app)
+                before = snapshot()
+                response = client.post(path, headers={"X-Fixture-Role": new_role,
+                                                      "X-CSRF-Token": self.csrf(client)}, data=fields)
+                self.assertEqual(response.status_code, 403)
+                self.assertEqual(snapshot(), before)
+
+    def restore_fixture_roles(self):
+        with closing(connect(self.database)) as connection, connection:
+            connection.executemany("UPDATE users SET role = ? WHERE email = ?", (
+                ("admin", "admin@example.test"), ("manager", "manager@example.test"), ("sdr", "riya@example.test"),
+            ))
 
 
 if __name__ == "__main__":

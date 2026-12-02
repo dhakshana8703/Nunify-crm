@@ -39,7 +39,9 @@ def _intake_write(connection):
 
 @bp.post("/sources/<slug>/promotion")
 def set_promotion(slug):
-    with _intake_write(_admin_db()) as store:
+    connection = _admin_db()
+    with _intake_write(connection) as store:
+        _admin_db(connection)
         choose_promotion(store, slug, request.form.get("promotion"), g.crm_user["id"])
     flash("Scraper promotion setting updated.", "success")
     return redirect(url_for("source_ops.index"), code=303)

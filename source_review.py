@@ -58,11 +58,11 @@ def detail(run_id, row_number):
 
 @bp.post("/source-review/<int:run_id>/<int:row_number>")
 def decide(run_id, row_number):
-    user = staff_required()
     state = request.form.get("decision")
     connection = db()
     try:
         with transaction(connection):
+            user = staff_required(connection=connection)
             apply_decision(ReviewStore(connection), run_id, row_number, state, request.form.get("reason", ""),
                            request.form.get("version"), request.form.get("evidence_url", ""),
                            request.form.get("corrected_name", ""), request.form.get("account_id", type=int),
