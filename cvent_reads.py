@@ -2,6 +2,7 @@
 
 import json
 from source_identity import parse_date_to_iso
+from workflow_store import SAVED_CVENT_EVENT
 
 
 _SORT_COLUMNS = {"name": "event_name", "date": "start_date_iso", "company": "organizer_company", "city": "city"}
@@ -14,7 +15,7 @@ def _event_dict(row):
     event["organizer_website"] = event["company_website"] or (
         f"https://{event['company_domain']}" if event["company_domain"] else ""
     )
-    event["evidence_keys"] = json.loads(event["evidence_keys"])
+    event["evidence_keys"] = json.loads(event["evidence_keys"] or "[]")
     return event
 
 
@@ -46,7 +47,8 @@ def get_all_cvent_events(
     scoped_ids=None, *, upcoming_from=None, page=None,
 ):
     """Fetch a page of legacy Cvent event records from the local CRM projection."""
-    conditions = ["EXISTS (SELECT 1 FROM accounts a WHERE a.id = cvent_read.company_id AND a.deleted_at IS NULL)"]
+    conditions = [SAVED_CVENT_EVENT,
+                  "EXISTS (SELECT 1 FROM accounts a WHERE a.id = e.company_id AND a.deleted_at IS NULL)"]
     params = {"limit": limit, "offset": offset}
     if search:
         conditions.append("""(
@@ -64,8 +66,8 @@ def get_all_cvent_events(
         conditions.append("company_id IN (SELECT value FROM json_each(:scoped_ids))")
         params["scoped_ids"] = json.dumps(scoped_ids)
 
-    where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
-    total = connection.execute(f"SELECT COUNT(*) FROM cvent_read {where}", params).fetchone()[0]
+    where = f"WHERE {' AND '.join(conditions)}"
+    total = connection.execute(f"SELECT COUNT(*) FROM cvent_read e {where}", params).fetchone()[0]
     if page is not None:
         pages = max(1, (total + limit - 1) // limit)
         offset = (min(max(1, page), pages) - 1) * limit
@@ -74,12 +76,12 @@ def get_all_cvent_events(
         params["upcoming_from"] = upcoming_from
     order_by = _event_order(sort_by, sort_dir, upcoming_from)
     rows = connection.execute(
-        f"SELECT * FROM cvent_read {where} ORDER BY {order_by} LIMIT :limit OFFSET :offset", params,
+        f"SELECT e.* FROM cvent_read e {where} ORDER BY {order_by} LIMIT :limit OFFSET :offset", params,
     )
     return {"events": [_event_dict(row) for row in rows], "total": total, "limit": limit, "offset": offset}
 
 
 def get_cvent_event_by_id(connection, event_id):
     """Fetch one CRM-backed Cvent event by its stable local row ID."""
-    row = connection.execute("SELECT * FROM cvent_read WHERE id = ?", (event_id,)).fetchone()
+    row = connection.execute(f"SELECT e.* FROM cvent_read e WHERE e.id = ? AND {SAVED_CVENT_EVENT}", (event_id,)).fetchone()
     return _event_dict(row) if row else None

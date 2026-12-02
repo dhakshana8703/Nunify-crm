@@ -18,7 +18,8 @@ class AccountPageEvidenceTest(unittest.TestCase):
         folder.mkdir(parents=True)
         self.addCleanup(folder.rmdir)
         path = folder / "crm.sqlite3"
-        self.addCleanup(path.unlink, missing_ok=True)
+        for suffix in ("", "-wal", "-shm"):
+            self.addCleanup(path.with_name(path.name + suffix).unlink, missing_ok=True)
         return path
 
     def setUp(self):
@@ -65,10 +66,10 @@ class AccountPageEvidenceTest(unittest.TestCase):
                 self.add_event(db, key, title, day)
 
     def add_source(self, db, account, source, source_id, details, url=""):
-        db.execute("""
+        return db.execute("""
             INSERT INTO source_records(source, source_id, source_url, source_file, account_id, details_json, raw_json)
             VALUES (?, ?, ?, 'test', ?, ?, '{}')
-        """, (source, source_id, url, account, json.dumps(details)))
+        """, (source, source_id, url, account, json.dumps(details))).lastrowid
 
     def add_event(self, db, key, title, day):
         self.add_source(db, self.account, "cvent", key, {
@@ -130,6 +131,51 @@ class AccountPageEvidenceTest(unittest.TestCase):
         self.assertIn('Next event</dt><dd><time datetime="2026-11-30">', header)
         events = page.split('aria-labelledby="events-heading"', 1)[1]
         self.assertLess(events.index("Past forum fixture"), events.index("Today forum fixture"))
+
+    def test_r2072_company_and_blank_cvent_evidence_never_appear_as_events(self):
+        with closing(connect(self.database)) as db, transaction(db):
+            identifiers = [
+                self.add_source(db, self.account, "cvent", key, {
+                    "event_name": f"{name} evidence fixture", "start_date_iso": "2026-12-02", "evidence_keys": [],
+                }, f"https://web.cvent.com/{name}/summary")
+                for key, name in (("company:demo", "Company-only"), ("   ", "Blank-key"))
+            ]
+        page = self.account_html(self.account)
+        for title in ("Company-only evidence fixture", "Blank-key evidence fixture"):
+            self.assertFalse(title in page, f"{title} appeared as an event")
+        self.assertIn("4 saved", page)
+        api = self.client.get(f"/api/events?account_id={self.account}").get_json()
+        self.assertEqual(api["total"], 4)
+        for identifier in identifiers:
+            self.assertEqual(self.client.get(f"/api/events/{identifier}").status_code, 404)
+        with closing(connect(self.database, read_only=True)) as db:
+            for identifier in identifiers:
+                self.assertIsNotNone(db.execute("SELECT id FROM source_records WHERE id = ?", (identifier,)).fetchone())
+
+    def test_r2072_company_only_evidence_does_not_confirm_event_usage(self):
+        with closing(connect(self.database)) as db, transaction(db):
+            self.add_source(db, self.directory, "cvent", "company:directory-fixture", {"evidence_keys": []})
+        page = self.account_html(self.directory)
+        self.assertFalse("Confirmed by event evidence" in page)
+        self.assertFalse("Uses Cvent - confirmed" in page)
+        self.assertIn("No Cvent events are linked to this account.", page)
+
+        with closing(connect(self.database)) as db, transaction(db):
+            db.execute("UPDATE accounts SET platform = 'cvent', platform_confidence = 'confirmed', facts_as_of = ? WHERE id = ?",
+                       ("2026-12-01", self.directory))
+        verified_company = self.account_html(self.directory)
+        self.assertIn("Confirmed by Cvent company evidence", verified_company)
+        self.assertIn("Uses Cvent - confirmed", verified_company)
+
+    def test_r2073_legacy_event_without_optional_evidence_keys_is_readable(self):
+        with closing(connect(self.database)) as db, transaction(db):
+            identifier = self.add_source(db, self.account, "cvent", "legacy-event", {
+                "event_name": "Legacy event fixture", "start_date_iso": "2026-12-09",
+            })
+        self.assertIn("Legacy event fixture", self.account_html(self.account))
+        response = self.client.get(f"/api/events/{identifier}")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()["evidence_keys"], [])
 
 
 @unittest.skipUnless(TEST_URL, "Set CRM_TEST_POSTGRES_URL for disposable PostgreSQL.")
