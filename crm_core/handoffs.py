@@ -55,11 +55,10 @@ class HandoffStore(Protocol):
     def mark_positive(self, account_id, person_id, stage): ...
     def handoff_status(self, handoff_id): ...
     def requeue_handoff(self, handoff_id): ...
-    def pending_handoff(self, at): ...
+    def pending_handoff(self, at, handoff_id=None): ...
     def fail_before_delivery(self, handoff_id, reason): ...
     def claim_handoff(self, handoff_id, lease_id, lease_until): ...
     def complete_delivery(self, handoff_id, lease_id, status, receipt, error, at): ...
-    def transition_delivery(self, account_id, person_id, previous, target, *, advance_contact): ...
     def audit(self, actor_id, account_id, action, details, observed): ...
 
 
@@ -155,7 +154,10 @@ def qualifies_booked_meeting(person):
 
 
 def prepare_handoff(person_id, ae_id, outcome, context, next_step, meeting, viewer):
-    if outcome not in POSITIVE_OUTCOMES or not (1 <= len(context) <= 4000 and 1 <= len(next_step) <= 2000):
+    context = context.strip()
+    if not 30 <= len(context) <= 4000:
+        raise InvalidHandoff("Enter conversation context with at least 30 characters and at most 4000.")
+    if outcome not in POSITIVE_OUTCOMES or not 1 <= len(next_step) <= 2000:
         raise InvalidHandoff("Enter a qualifying outcome, conversation context, and the agreed next step.")
     meeting_at = parse_local_time(meeting, viewer, required=outcome == "meeting_booked")
     return HandoffRequest(person_id, ae_id, outcome, context, next_step, meeting_at)
@@ -187,7 +189,7 @@ def queue_handoff(store: HandoffStore, account, revision, submission: HandoffReq
         raise HandoffRestricted("Outreach restrictions prevent handing off this contact.")
     payload = handoff_payload_for_contact({
         "account": {"id": account_id, "name": account["name"]},
-        "contact": {field: person[field] for field in ("id", "name", "title", "email", "persona")},
+        "contact": {field: person[field] for field in ("id", "name", "title", "email", "phone", "linkedin_url", "persona")},
         "outcome": submission.outcome, "ae_id": ae_id, "meeting_at": submission.meeting_at,
         "context": submission.context, "next_step": submission.next_step,
         "conversation": [dict(row) for row in store.conversation(account_id, person_id)],
@@ -196,6 +198,13 @@ def queue_handoff(store: HandoffStore, account, revision, submission: HandoffReq
     store.mark_positive(account_id, person_id, "positive" if account["stage"] != "handed_off" else None)
     store.audit(actor_id, account_id, "handoff_created", {
         "handoff_id": handoff_id, "person_id": person_id, "ae_id": ae_id, "outcome": submission.outcome,
+        "before": {"account_stage": account["stage"], "outreach_status": person["outreach_status"]},
+        "after": {
+            "account_id": account_id, "person_id": person_id, "ae_id": ae_id, "outcome": submission.outcome,
+            "account_stage": "handed_off" if account["stage"] == "handed_off" else "positive",
+            "outreach_status": "handed_off" if person["outreach_status"] == "handed_off" else "positive",
+            "meeting_at": submission.meeting_at, "hubspot_status": "pending",
+        },
     }, observed)
     return handoff_id, False
 
@@ -211,12 +220,12 @@ def requeue_failed_handoff(store: HandoffStore, handoff_id, actor_id, *, observe
     return True
 
 
-def deliver_pending_handoff(store: HandoffStore, provider: DeliveryProvider, *, clock, lease_seconds=60):
+def deliver_pending_handoff(store: HandoffStore, provider: DeliveryProvider, *, clock, lease_seconds=60, handoff_id=None):
     """Claim a handoff and settle delivery under the same lease."""
     lease_id = uuid4().hex
     claim_at = clock()
     with store.atomic():
-        handoff = store.pending_handoff(claim_at)
+        handoff = store.pending_handoff(claim_at, handoff_id) if handoff_id is not None else store.pending_handoff(claim_at)
         if handoff is None:
             return None
         handoff_id = handoff["id"]
@@ -244,8 +253,4 @@ def deliver_pending_handoff(store: HandoffStore, provider: DeliveryProvider, *, 
                                           error, clock() if error is None else None)
         if not changed:
             return {"id": handoff_id, "status": "lease_lost"}
-        if status == "delivered":
-            account_id, person_id = handoff["account_id"], handoff["person_id"]
-            store.transition_delivery(account_id, person_id, "positive", "handed_off",
-                                      advance_contact=not store.blocked(account_id, person_id))
     return {"id": handoff_id, "status": status}

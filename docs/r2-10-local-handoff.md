@@ -1,0 +1,14 @@
+# R2-10 local Mark Positive technical specification
+
+| Criterion | Observable pass and failure conditions |
+| --- | --- |
+| R2-10.1 | The account form opens a labelled browser dialog from the account or a contact's Mark Positive link. The click from a contact retains the selected contact. The booked-meeting outcome requires a valid meeting time. The server rejects fewer than 30 trimmed context characters, other accounts' contacts, invalid AEs, and meetings with people outside P1/P2. |
+| R2-10.2 | Saving retains the current actor, account, contact, AE, outcome, meeting time, context, promised next step and creation date. HubSpot status begins Pending and remains independent of the local mail queue. Upgrade adds Pending to existing rows without changing local delivery history. |
+| R2-10.3 | Contact and eligible account move to Positive. Local email delivery retains Positive because Release 3 owns the HubSpot transition. A prior Handed off state stays intact. |
+| R2-10.4 | A separately enabled notification adapter submits the saved handoff immediately after the database commit and preserves the claim/retry model. A test SMTP sink receives selected AE plus all active Managers, with account, visible contact details, selected outcome, meeting time, context, next step and the 10 most recent applicable activities. Rejected recipients prevent DATA acceptance. Stable message ID supports manual reconciliation after uncertain delivery. Existing suppression, ownership and locked Apollo email protections remain. |
+| R2-10.5 | Manager and Admin headers surface a count of positive handoffs awaiting HubSpot. It links to the role-scoped Handoffs view. Other roles do not receive the staff notification. |
+| R2-10.6 | The Handoffs view displays local delivery and HubSpot status distinctly. Pending HubSpot status carries forward to Release 3. |
+
+The web route sends using SMTP only when `CRM_HANDOFF_EMAIL_ENABLED=1` and required SMTP settings are configured. The outbox is the existing `handoffs` table. Delivery failure keeps the saved record and requires staff review or retry. SMTP provides no guarantee of deduplication after an accepted message loses its response. The error explicitly calls for checking the deterministic message ID before retrying an uncertain transmission. No configured SMTP connection is used for fixture tests. HubSpot delivery and real notification provider rollout require separately authorized verification.
+
+SMTP uses `CRM_HANDOFF_SMTP_HOST`, `CRM_HANDOFF_SMTP_FROM`, optional `CRM_HANDOFF_SMTP_PORT` (default 587), and optional paired `CRM_HANDOFF_SMTP_USERNAME` and `CRM_HANDOFF_SMTP_PASSWORD`. The server must support STARTTLS. To process a saved item after a web interruption, use the existing worker with `--send-handoff-email`. This flag and the SMTP setting both have to be enabled for worker email delivery. The worker's Apollo mode remains independent.

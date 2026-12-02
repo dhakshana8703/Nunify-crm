@@ -33,6 +33,7 @@ CREATE TABLE IF NOT EXISTS handoffs (
     payload TEXT NOT NULL,
     idempotency_key TEXT NOT NULL UNIQUE,
     status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'delivering', 'delivered', 'failed')),
+    hubspot_status TEXT NOT NULL DEFAULT 'pending' CHECK (hubspot_status IN ('pending', 'pushed', 'failed')),
     lease_token TEXT,
     lease_until TEXT,
     attempts INTEGER NOT NULL DEFAULT 0,
@@ -55,6 +56,12 @@ CREATE TABLE IF NOT EXISTS offline_handoff_receipts (
 
 def initialize(connection):
     connection.executescript(SCHEMA)
+    with transaction(connection):
+        if not any(row[1] == "hubspot_status" for row in connection.execute("PRAGMA table_info(handoffs)")):
+            connection.execute("""
+                ALTER TABLE handoffs ADD COLUMN hubspot_status TEXT NOT NULL DEFAULT 'pending'
+                CHECK (hubspot_status IN ('pending', 'pushed', 'failed'))
+            """)
 
 
 class SqlHandoffStore:
@@ -102,7 +109,7 @@ class SqlHandoffStore:
 
     def contact(self, account_id, person_id):
         return self.connection.execute("""
-            SELECT id, name, title, email, persona, origin, unlocked
+            SELECT id, name, title, email, phone, linkedin_url, persona, origin, unlocked, outreach_status
             FROM people WHERE id = ? AND account_id = ? AND deleted_at IS NULL
         """, (person_id, account_id)).fetchone()
 
@@ -139,11 +146,14 @@ class SqlHandoffStore:
     def requeue_handoff(self, handoff_id):
         self.connection.execute("UPDATE handoffs SET status = 'pending', last_error = NULL WHERE id = ?", (handoff_id,))
 
-    def pending_handoff(self, at):
-        return self.connection.execute("""
-            SELECT * FROM handoffs WHERE status = 'pending'
-              OR (status = 'delivering' AND lease_until <= ?) ORDER BY id LIMIT 1
-        """, (timestamp(at),)).fetchone()
+    def pending_handoff(self, at, handoff_id=None):
+        selection = """SELECT * FROM handoffs WHERE (status = 'pending'
+                       OR (status = 'delivering' AND lease_until <= ?))"""
+        args = (timestamp(at),)
+        if handoff_id is not None:
+            selection += " AND id = ?"
+            args += (handoff_id,)
+        return self.connection.execute(selection + " ORDER BY id LIMIT 1", args).fetchone()
 
     def blocked(self, account_id, person_id=None):
         return is_blocked(self.connection, account_id, person_id)
@@ -167,17 +177,21 @@ class SqlHandoffStore:
             WHERE id = ? AND lease_token = ?
         """, (status, receipt, error, timestamp(at) if at is not None else None, handoff_id, lease_id)).rowcount == 1
 
-    def transition_delivery(self, account_id, person_id, previous, target, *, advance_contact):
-        if advance_contact:
-            self.connection.execute("""
-                UPDATE people SET outreach_status = ?, status = ? WHERE id = ? AND outreach_status = ?
-            """, (target, target, person_id, previous))
-        self.connection.execute("""
-            UPDATE account_work SET stage = ? WHERE account_id = ? AND stage = ?
-        """, (target, account_id, previous))
-
     def audit(self, actor_id, account_id, action, details, observed):
         audit(self.connection, actor_id, account_id, action, details, observed)
+
+    def notification_recipients(self, ae_id):
+        ae = self.connection.execute("SELECT email FROM users WHERE id = ? AND role = 'ae' AND active = 1",
+                                     (ae_id,)).fetchone()
+        managers = self.connection.execute("SELECT email FROM users WHERE role = 'manager' AND active = 1 ORDER BY id")
+        return (ae["email"] if ae else None, [row["email"] for row in managers])
+
+    def pending_hubspot_count(self):
+        return self.connection.execute("""
+            SELECT COUNT(*) FROM handoffs h JOIN accounts a ON a.id = h.account_id
+            JOIN people p ON p.id = h.person_id WHERE h.hubspot_status = 'pending'
+            AND a.deleted_at IS NULL AND p.deleted_at IS NULL
+        """).fetchone()[0]
 
     def account_coverages(self, account_id, at):
         return self.connection.execute("""

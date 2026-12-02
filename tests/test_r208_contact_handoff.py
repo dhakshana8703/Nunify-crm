@@ -91,7 +91,7 @@ class ContactHandoffTest(unittest.TestCase):
 
     def values(self, page, person_id):
         return {**self.fields(page, self.action), "person_id": person_id, "ae_id": self.ae,
-                "outcome": "demo_requested", "context": "They requested a demo.",
+                "outcome": "demo_requested", "context": "They requested a demo of our event registration flow.",
                 "next_step": "Discuss the demo with the AE."}
 
     def stored_handoffs(self):

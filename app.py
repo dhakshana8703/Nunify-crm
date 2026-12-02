@@ -112,6 +112,7 @@ def create_app(database_path=None, *, demo=False):
         return {
             "current_user": user,
             "credit_overview": credit_reporting_web.workspace_credits(),
+            "pending_positive_handoffs": sales_extensions.workspace_handoff_count(user),
             "accounts": workflow_web.readable_accounts()[:8] if user and user["role"] == "sdr" else [],
             "review_count": unlinked_source_count(db()) if user and user["role"] in workflow_web.STAFF else None,
         }

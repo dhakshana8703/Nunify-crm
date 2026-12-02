@@ -4,7 +4,8 @@
   <header class="page-header">
     <a class="text-link" href="{{ url_for('sales_extensions.handoffs') }}">All handoffs</a>
     <h1>{{ handoff.account_name }} handoff</h1>
-    <p>{{ outcomes[handoff.outcome] }} · {{ 'Pending delivery' if handoff.status in ('pending', 'delivering') else handoff.status|capitalize }}</p>
+    <p>{{ outcomes[handoff.outcome] }} - {{ 'Pending delivery' if handoff.status in ('pending', 'delivering') else handoff.status|capitalize }}</p>
+    <p>HubSpot status {{ handoff.hubspot_status|capitalize }}</p>
   </header>
   <section class="source-panel workflow-section" aria-labelledby="handoff-details-heading">
     <header class="panel-header"><h2 id="handoff-details-heading">Handoff details</h2></header>

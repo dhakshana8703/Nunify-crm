@@ -22,14 +22,25 @@
     <button class="button button-primary" type="submit">Apply</button>
   </form>
   <section class="source-panel workflow-section" aria-label="Handoff results">
-    {% for handoff in handoffs %}
-      <article class="event-row">
-        <h2><a class="text-link" href="{{ url_for('sales_extensions.handoff_detail', handoff_id=handoff.id) }}">{{ handoff.account_name }} · {{ handoff.person_name }}</a></h2>
-        <p>{{ outcomes[handoff.outcome] }} · {{ handoff.ae_name }} · {{ 'Pending delivery' if handoff.status in ('pending', 'delivering') else handoff.status|capitalize }}</p>
-      </article>
+    {% if handoffs %}
+      <div class="handoff-table-scroll">
+        <table class="handoff-table" aria-label="AE handoff statuses">
+          <thead><tr><th scope="col">Account and contact</th><th scope="col">Positive outcome</th><th scope="col">Receiving AE</th><th scope="col">Local delivery</th><th scope="col">HubSpot status</th></tr></thead>
+          <tbody>
+            {% for handoff in handoffs %}
+              <tr>
+                <th scope="row"><a class="text-link" href="{{ url_for('sales_extensions.handoff_detail', handoff_id=handoff.id) }}">{{ handoff.account_name }} - {{ handoff.person_name }}</a></th>
+                <td>{{ outcomes[handoff.outcome] }}</td><td>{{ handoff.ae_name }}</td>
+                <td>{{ 'Pending delivery' if handoff.status in ('pending', 'delivering') else handoff.status|capitalize }}</td>
+                <td>{{ handoff.hubspot_status|capitalize }}</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
     {% else %}
       <p class="empty-state">No handoffs match your filters.</p>
-    {% endfor %}
+    {% endif %}
   </section>
   {% if pages > 1 %}
     <nav class="pagination" aria-label="Handoff pages">

@@ -15,16 +15,22 @@ from crm_core.growth import QUALIFICATION_BATCH_SIZE, enrich_next, run_qualifica
 from crm_core.handoffs import deliver_pending_handoff
 from crm_store import configured_database, connect, initialize
 from growth_store import OfflineApollo, SqlGrowthStore, initialize as initialize_growth
+from handoff_email import configured_email_delivery
 from handoff_store import OfflineAEProvider, SqlHandoffStore, initialize as initialize_handoffs
 from source_connectors import CVENT_DIR, DIRECTORY_DIR, configured_saved_exports
 from source_run_store import initialize as initialize_sources
 from source_worker_service import work_one as process_source_run
 
 
-def run_pass(connection, cvent_dir, directory_dir, *, connectors=None, apollo=None):
+def run_pass(connection, cvent_dir, directory_dir, *, connectors=None, apollo=None, send_handoff_email=False):
     clock = workflow_store.utcnow
     growth = SqlGrowthStore(connection)
-    handoff = deliver_pending_handoff(SqlHandoffStore(connection), OfflineAEProvider(connection), clock=clock)
+    handoffs = SqlHandoffStore(connection)
+    mail = configured_email_delivery(handoffs)
+    delivery = mail if send_handoff_email else None
+    if mail is None and not send_handoff_email:
+        delivery = OfflineAEProvider(connection)
+    handoff = deliver_pending_handoff(handoffs, delivery, clock=clock) if delivery else None
     credit = enrich_next(growth, apollo if apollo is not None else OfflineApollo(), clock=clock)
     sources = process_source_run(connection, cvent_dir=cvent_dir, directory_dir=directory_dir, connectors=connectors,
                                  clock=clock)
@@ -40,10 +46,13 @@ def main():
     parser.add_argument("--cvent-dir", type=Path, default=CVENT_DIR)
     parser.add_argument("--directory-dir", type=Path, default=DIRECTORY_DIR)
     mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--offline", action="store_true", help="Use simulated provider responses.")
+    mode.add_argument("--offline", action="store_true", help="Use simulated Apollo responses.")
     mode.add_argument("--live-apollo", action="store_true", help="Allow real Apollo lookups and credit usage.")
     parser.add_argument("--once", action="store_true", help="Drain current jobs and exit.")
+    parser.add_argument("--send-handoff-email", action="store_true", help="Allow configured handoff notification email.")
     args = parser.parse_args()
+    if args.send_handoff_email and os.environ.get("CRM_HANDOFF_EMAIL_ENABLED") != "1":
+        parser.error("Email notifications require CRM_HANDOFF_EMAIL_ENABLED=1.")
     apollo = None
     if args.live_apollo:
         from apollo_provider import ApolloProvider
@@ -66,6 +75,7 @@ def main():
             try:
                 handoff, credit, sources, qualification = run_pass(
                     connection, args.cvent_dir, args.directory_dir, connectors=connectors, apollo=apollo,
+                    send_handoff_email=args.send_handoff_email,
                 )
                 observed_at = time.monotonic()
                 if observed_at >= next_status_update:

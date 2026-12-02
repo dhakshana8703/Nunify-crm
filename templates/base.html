@@ -100,6 +100,12 @@
           {% endif %}
         </header>
       {% endif %}
+      {% if pending_positive_handoffs %}
+        <div class="workflow-notice" role="status">
+          <a class="text-link" href="{{ url_for('sales_extensions.handoffs') }}">Positive handoffs awaiting HubSpot</a>
+          <span class="count-tag">{{ pending_positive_handoffs }}</span>
+        </div>
+      {% endif %}
       {% for category, message in get_flashed_messages(with_categories=true) %}
         <div class="workflow-notice{% if category in ('error', 'danger') %} is-error{% endif %}" role="status">{{ message }}</div>
       {% endfor %}

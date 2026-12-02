@@ -14,6 +14,7 @@ from crm_core.handoffs import (
     queue_handoff, reaching_contacts, requeue_failed_handoff, require_ae_visibility, require_handoff_requester,
     schedule_coverage, validate_coverage_window,
 )
+from handoff_email import configured_email_delivery
 from handoff_store import OfflineAEProvider, SqlHandoffStore, initialize
 from workflow_store import timestamp, utcnow
 from workflow_web import account_required, current_user_for_write, db, now as request_now, staff_required
@@ -41,15 +42,23 @@ def _errors():
         abort(404)
 
 
-def _manage_user():
-    return staff_required()
-
-
 def _handoff_user():
     user = g.get("crm_user")
     if user is None:
         abort(401)
     return user
+
+
+def workspace_handoff_count(user):
+    if user and user["role"] in MANAGEMENT:
+        return SqlHandoffStore(db()).pending_hubspot_count()
+    return 0
+
+
+def _deliver_handoff_email(store, handoff_id):
+    provider = configured_email_delivery(store)
+    if provider is not None:
+        deliver_pending_handoff(store, provider, clock=request_now, handoff_id=handoff_id)
 
 
 def account_context(connection, account_id, user):
@@ -109,17 +118,19 @@ def create_handoff(account_id):
     with _errors(), store.atomic():
         user = current_user_for_write(connection)
         require_handoff_requester(user)
+        account = account_required(account_id, write=True)
         submission = prepare_handoff(
             request.form.get("person_id", type=int), request.form.get("ae_id", type=int),
             request.form.get("outcome", ""), request.form.get("context", "").strip(),
             request.form.get("next_step", "").strip(), request.form.get("meeting_at", ""), user,
         )
-        account = account_required(account_id, write=True)
         handoff_id, changed = queue_handoff(
             store, account, request.form.get("revision", type=int), submission, user["id"], observed=at,
         )
     if changed:
         flash("A handoff already exists for this contact. Review its saved next step.")
+    else:
+        _deliver_handoff_email(store, handoff_id)
     return redirect(url_for("sales_extensions.handoff_detail", handoff_id=handoff_id), code=303)
 
 
@@ -163,12 +174,14 @@ def handoff_detail(handoff_id):
 
 @bp.post("/handoffs/<int:handoff_id>/retry")
 def retry_handoff(handoff_id):
-    user = _manage_user()
-    store = SqlHandoffStore(db())
+    connection = db()
+    store = SqlHandoffStore(connection)
     with _errors(), store.atomic():
+        user = staff_required(connection=connection)
         changed = requeue_failed_handoff(store, handoff_id, user["id"], observed=request_now())
     if changed:
         flash("Handoff queued for delivery.")
+        _deliver_handoff_email(store, handoff_id)
     return redirect(url_for("sales_extensions.handoff_detail", handoff_id=handoff_id), code=303)
 
 

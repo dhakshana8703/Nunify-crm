@@ -15,8 +15,8 @@
         {% set selected_contact = request.args.get('person_id')|int %}
         {% set contact_intent = request.args.get('mark_positive') == '1' and selected_contact in sales.contacts|map(attribute='id')|list %}
         <details class="event-details"{% if booked_meeting or contact_intent %} open{% endif %}>
-          <summary>Send a positive outcome to an AE</summary>
-          <form method="post" action="{{ url_for('sales_extensions.create_handoff', account_id=account.id) }}" class="workflow-form">
+          <summary>Mark Positive</summary>
+          <form method="post" action="{{ url_for('sales_extensions.create_handoff', account_id=account.id) }}" class="workflow-form" data-positive-form>
             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
             <input type="hidden" name="revision" value="{{ account.revision }}">
             <div class="workflow-form-grid">
@@ -39,14 +39,21 @@
                 </select>
               </label>
               <label>Meeting time (required for a booked meeting)
-                <input type="datetime-local" name="meeting_at">
+                <input type="datetime-local" name="meeting_at"{% if booked_meeting %} required{% endif %}>
               </label>
             </div>
-            <label>Conversation context<textarea name="context" required maxlength="4000" rows="3"></textarea></label>
+            <label>Conversation context (at least 30 characters)<textarea name="context" required minlength="30" maxlength="4000" rows="3"></textarea></label>
             <label>Promised next step<textarea name="next_step" required maxlength="2000" rows="2"></textarea></label>
             <div><button class="button button-primary" type="submit">Queue AE handoff</button></div>
           </form>
         </details>
+        <dialog id="positive-dialog" class="activity-dialog source-panel" aria-labelledby="positive-dialog-heading">
+          <header class="panel-header">
+            <h2 id="positive-dialog-heading">Mark Positive</h2>
+            <button type="button" class="button button-small" data-positive-close>Close</button>
+          </header>
+        </dialog>
+        <script defer src="{{ url_for('static', filename='handoff.js') }}"></script>
       {% endif %}
     </div>
   </section>

@@ -195,9 +195,9 @@ class SalesExtensionsTest(unittest.TestCase):
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM offline_handoff_receipts").fetchone()[0], 1)
             row = connection.execute("SELECT attempts, status FROM handoffs").fetchone()
             self.assertEqual((row["attempts"], row["status"]), (2, "delivered"))
-            self.assertEqual(connection.execute("SELECT stage FROM account_work").fetchone()[0], "handed_off")
+            self.assertEqual(connection.execute("SELECT stage FROM account_work").fetchone()[0], "positive")
             self.assertEqual(tuple(connection.execute("SELECT outreach_status, status FROM people").fetchone()),
-                             ("handed_off", "handed_off"))
+                             ("positive", "positive"))
         delivered = ae.get(detail)
         self.assertIn(b"Delivered", delivered.data)
         self.assertIn(b"Prepare a product demo", delivered.data)
@@ -210,7 +210,7 @@ class SalesExtensionsTest(unittest.TestCase):
         queued = rep.post(account_url + "/handoffs", data={
             "csrf_token": token, "revision": 1, "person_id": self.person_id,
             "ae_id": self.users["ae@example.test"], "outcome": "demo_requested",
-            "context": "Registration demo requested", "next_step": "Prepare the demo",
+            "context": "The contact requested a registration demo for their next event.", "next_step": "Prepare the demo",
         })
         self.assertEqual(queued.status_code, 303)
         contact_url = account_url + f"/contacts/{self.person_id}/status"
