@@ -128,6 +128,7 @@ a.credit-badge:hover { text-decoration: underline; }
 .workflow-row + .workflow-row, .workflow-detail-form { border-top: 1px solid var(--border); }
 .workflow-row h3 { font-size: 1rem; overflow-wrap: anywhere; }
 .workflow-row p { margin-top: 0.25rem; color: var(--muted); font-size: 0.9rem; overflow-wrap: anywhere; }
+.workflow-row.is-overdue { background: #fff7ed; box-shadow: inset 0.25rem 0 #b9501d; }
 .workflow-row .workflow-item-meta { margin-top: 0; margin-bottom: 0.32rem; }
 .workflow-item-meta time { margin-left: 0.45rem; }
 .workflow-item-actions { display: grid; gap: 0.4rem; justify-items: end; }
@@ -139,6 +140,7 @@ a.credit-badge:hover { text-decoration: underline; }
 .assignment-details { display: flex; flex-wrap: wrap; gap: 0.45rem 1rem; margin-top: 0.5rem; }
 .assignment-details dt { font-size: 0.8125rem; }
 .assignment-details dd { font-size: 0.9rem; font-weight: 650; }
+.workflow-badge.is-overdue { display: inline-block; border-color: #d68958; background: #ffead7; color: #8a340e; }
 .account-result .assignment-details { margin-top: 0; }
 .activity-result time { color: var(--muted); font-size: 0.875rem; }
 .activity-result .activity-note { margin-top: 0.55rem; color: var(--ink); white-space: pre-wrap; }

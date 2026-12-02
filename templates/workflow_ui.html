@@ -62,6 +62,10 @@
   {% if blocked %}<span class="workflow-badge is-blocked">Suppressed</span>{% endif %}
 {%- endmacro %}
 
+{% macro overdue_badge() -%}
+  <span class="workflow-badge is-overdue">Overdue</span>
+{%- endmacro %}
+
 {% macro task_details(kind, note) -%}
   {% if kind and kind != 'other' %}<p>{{ 'LinkedIn' if kind == 'linkedin' else label(kind) }}</p>{% endif %}
   {% if note %}<p>{{ note }}</p>{% endif %}

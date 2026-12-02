@@ -17,6 +17,7 @@ class TaskUiTest(unittest.TestCase):
     login = fixture.login
     assign = fixture.assign
     create_follow_up = fixture.create_follow_up
+    insert_task = fixture.insert_task
     selected_queue = fixture.selected_queue
     task_row = fixture.task_row
 
@@ -100,3 +101,35 @@ class TaskUiTest(unittest.TestCase):
         self.assertNotIn(f'href="{self.account_url}"'.encode(), row)
         self.assertNotIn(b"Log activity", row)
         self.assertNotIn(b"Private follow-up notes", row)
+
+    def test_r2044_only_past_due_active_rows_are_visually_marked(self):
+        with closing(connect(self.database)) as db, transaction(db):
+            for title, day, state in (("Missed follow-up", "2026-11-26", "open"),
+                                      ("Missed snoozed follow-up", "2026-11-26", "snoozed"),
+                                      ("Due today", "2026-11-27", "open"),
+                                      ("Completed follow-up", "2026-11-26", "done")):
+                self.insert_task(db, self.company, "riya", title, day, person_id=self.contact_id, status=state)
+
+        today = self.riya.get("/today")
+        self.assertLess(today.data.index(b"Missed follow-up"), today.data.index(b"Due today"))
+        for page in (today, self.manager.get(self.selected_queue("riya")),
+                     self.riya.get(self.account_url), self.riya.get(self.contact_url)):
+            for title in ("Missed follow-up", "Missed snoozed follow-up"):
+                with self.subTest(url=page.request.path, title=title):
+                    row = self.task_row(page, title)
+                    self.assertIn(b'class="workflow-row is-overdue"', row)
+                    self.assertIn(b'class="workflow-badge is-overdue">Overdue</span>', row)
+            self.assertNotIn(b"is-overdue", self.task_row(page, "Due today"))
+        self.assertNotIn(b"Completed follow-up", today.data)
+        self.assertNotIn(b"is-overdue", self.task_row(self.riya.get(self.account_url), "Completed follow-up"))
+
+    def test_r2042_form_retry_differs_from_a_separate_follow_up(self):
+        action = f"{self.contact_url.rsplit('/contacts/', 1)[0]}/tasks"
+        fields = {"title": "Review conference notes", "due_on": "2026-11-27", "kind": "research"}
+        first = self.form_data(self.riya.get(self.contact_url), action)
+        for form in (first, first, self.form_data(self.riya.get(self.contact_url), action)):
+            self.assertEqual(self.riya.post(action, data={**form, **fields}).status_code, 303)
+        with closing(connect(self.database, read_only=True)) as db:
+            rows = db.execute("SELECT id, request_key FROM tasks WHERE account_id = ? ORDER BY id", (self.company,)).fetchall()
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(len({row["request_key"] for row in rows}), 2)

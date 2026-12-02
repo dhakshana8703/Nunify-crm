@@ -1,4 +1,4 @@
-{% from 'workflow_ui.html' import contact_channels, csrf, label, outreach_badges, task_details, task_form with context %}
+{% from 'workflow_ui.html' import contact_channels, csrf, label, outreach_badges, overdue_badge, task_details, task_form with context %}
 
 <section class="source-panel workflow-section" aria-labelledby="why-account-heading">
   <header class="panel-header">
@@ -136,14 +136,14 @@
     {% endif %}
     <ul class="workflow-list workflow-compact-list">
       {% for task in tasks %}
-        <li class="workflow-row">
+        <li class="workflow-row{% if task.overdue %} is-overdue{% endif %}">
           <div>
             <h3>{{ task.title }}</h3>
             {% if task.contact_name %}<p>{{ task.contact_name }}</p>{% endif %}
             <p>{{ task.owner_name or 'Unassigned' }} · <time datetime="{{ task.due_on }}">{{ task.due_on }}</time></p>
             {{ task_details(task.kind, task.note) }}
           </div>
-          <span class="workflow-badge">{{ label(task.status) }}</span>
+          <div>{% if task.overdue %}{{ overdue_badge() }} {% endif %}<span class="workflow-badge">{{ label(task.status) }}</span></div>
         </li>
       {% else %}
         <li class="empty-state">No follow-ups on this account.</li>

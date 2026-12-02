@@ -1,5 +1,5 @@
 {% extends 'base.html' %}
-{% from 'workflow_ui.html' import csrf, label, page_size, page_links, task_details with context %}
+{% from 'workflow_ui.html' import csrf, label, page_size, page_links, task_details, overdue_badge with context %}
 {% set team_view = current_user.role in ('manager', 'admin') %}
 {% set all_open = team_view and bucket == 'all_open' %}
 {% set personal_today = current_user.role == 'sdr' and bucket == 'today' %}

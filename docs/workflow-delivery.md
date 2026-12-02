@@ -386,7 +386,7 @@ The local acceptance checks and the 50-test PostgreSQL fixture rehearsal on the 
 
 - [x] Overdue tasks highlighted
 
-  **Verified locally.** Today prioritizes overdue tasks and labels their reason Overdue (workflow_web.py, templates/today.html). (Original line 82.)
+  **Verified locally on the audit candidate.** Real Edge rendering showed that overdue rows have an amber background, accent and bold Overdue badge. Due-today rows retain their ordinary appearance. The task UI test covers Today, Team queue, and the account and contact follow-up lists. The published starting revision had a plain label only. (Original line 82.)
 
 - [x] When an account is reassigned, its open tasks move to the new owner
 

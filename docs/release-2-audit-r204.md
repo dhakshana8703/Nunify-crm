@@ -1,0 +1,17 @@
+# R2-04 Tasks and next actions acceptance audit
+
+Baseline `0c3d951`, [original story](stories/02_R2a_sdr_core.md#r2-04-tasks-and-next-actions-migration), [technical specification](r2-04-tasks.md). Baseline statuses reflect the delivered code and local evidence available before this correction. The final signed-in production check is separate.
+
+| ID | Original criterion | Baseline | Implementation and test evidence | Gap and action |
+|---|---|---|---|---|
+| R2-04.1 | Table `tasks` (id, user_id, account_id, person_id, kind: call / email / linkedin / research / other, due_at, status: open / done / snoozed, note, created_at, completed_at) | Pass | `workflow_store.py`, `crm_core/task_fields.py`, `test_r204_storage`. Stored `owner_id` supplies `user_id` and `due_on` preserves the calendar day. The 30 November Neon rehearsal passed migration, repeat startup and preservation. | Retain previous data and timezone semantics. Rerun adapters. |
+| R2-04.2 | Created from Log activity (next action date) or manually from account / contact page | Pass | `crm_core/activity.py`, `crm_core/tasks.py`, `activity_store.py`, `work_store.py`, `test_workflow`, `test_r204_ui`. | Verify the distinction between replaying one form and submitting an intentionally separate task with equivalent fields. Inspect actual hosted examples only with scoped read access. |
+| R2-04.3 | Complete, snooze (1 day / 3 days / 1 week / custom), reassign (manager only) | Pass | `crm_core/tasks.py`, `workflow_web.update_task`, `today_queue_row.html`, `test_r204_storage`, `test_r204_ui`, `test_team_follow_up_queue`. | Rerun role and stale-owner coverage. |
+| R2-04.4 | Overdue tasks highlighted | Fail | `crm_core/agenda._task_row` detects and ranks overdue work. `today_queue_row.html` rendered `Overdue` as the same muted paragraph as due-today. On 2 December, an Edge comparison reproduced identical row and reason styles. `test_team_follow_up_queue` asserted the word only. | Give only past-due open or snoozed tasks a distinct row treatment and a visible `Overdue` badge in Today, Team queue and the account and contact follow-up lists. Use the existing owner-local date and scope. Automated checks must assert the overdue markup only on eligible rows, and Edge must verify distinct computed styles. |
+| R2-04.5 | When an account is reassigned, its open tasks move to the new owner | Pass | `crm_core/assignment.py`, `assignment_store.py`, `test_workflow` and `test_team_follow_up_queue`. Existing evidence covers open and snoozed work and retained completed history. | Rerun the transfer path with the new presentation. |
+
+## Corrected visual behavior
+
+The new regression first failed the overdue class assertion in Today, Team queue and both follow-up lists. The class and badge now appear on past-due open and snoozed rows. Due-today and completed rows retain their normal styling. Chromium confirmed the overdue row uses an amber background and inset accent with a bold badge. The due-today row has a transparent background and ordinary label. A signed-in Edge run saved an evidence screenshot in the local `instance/release2-browser` directory.
+
+The manual task form replay test saved two records after three submissions. The two identical submissions with one form key saved one record. Submitting the same fields from a fresh form saved a distinct record. This establishes the replay behavior, while identifying any particular hosted pair requires inspection of that pair's task IDs, activity links and creation history.

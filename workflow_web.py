@@ -43,6 +43,7 @@ from crm_core.contacts import (
 )
 from crm_core.my_accounts import filter_my_accounts
 from crm_core.outreach_status import BLOCKED_OUTREACH_STATUSES, OUTREACH_STATUSES
+from crm_core.task_fields import task_is_overdue
 from crm_core.tasks import (
     InvalidTask, MissingWork, TaskAccessDenied, TaskConflict, TaskSubmission, account_date,
     acknowledge_reply as acknowledge_reply_rule, can_manage_task, create_task as create_task_rule,
@@ -243,7 +244,8 @@ def activity_context(account):
         group = contact_groups.get(tier, contact_groups["Other"])
         group.append(dict(contact, last_touch=last_touches.get(contact["id"]),
                           linkedin_url=normalized_linkedin_profile(contact["linkedin_url"])))
-    return dict(context, activities=activities, tasks=store.account_tasks(account_id), contact_groups=contact_groups,
+    tasks = [dict(task, overdue=task_is_overdue(task, context["local_day"])) for task in store.account_tasks(account_id)]
+    return dict(context, activities=activities, tasks=tasks, contact_groups=contact_groups,
                 task_action_key=uuid4().hex, activity_person_id=request.args.get("person_id", type=int))
 
 
@@ -687,7 +689,7 @@ def contact_detail(account_id, person_id):
         "contact.html", account=account, contact=contact, blocked=blocked, activities=activities, tasks=tasks,
         evidence=evidence, email_locked=email_locked(contact), contact_statuses=CONTACT_STATUSES,
         can_handoff=can_handoff_contact(account, blocked, store.active_ae_exists),
-        task_action_key=uuid4().hex, local_day=account_day(account).isoformat(),
+        task_action_key=uuid4().hex, local_day=local_day,
     )
 
 
@@ -699,6 +701,8 @@ def add_contact(account_id):
         account = account_required(account_id, write=True)
         add_contact_rule(SqlWorkStore(connection), account, user["id"], request.form.get("revision", type=int),
                          request.form.to_dict(), now())
+    local_day = account_day(account).isoformat()
+    tasks = [dict(task, overdue=task_is_overdue(task, local_day)) for task in tasks]
     flash("Contact added.", "success")
     return redirect(url_for("account_detail", account_id=account_id), code=303)
 

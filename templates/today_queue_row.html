@@ -1,4 +1,4 @@
-<li class="workflow-row">
+<li class="workflow-row{% if item.overdue %} is-overdue{% endif %}">
   {% set contact_url = url_for('workflow.contact_detail', account_id=item.account_id, person_id=item.person_id) if personal_today and not item.task_only and item.person_id and item.contact_name else none %}
   <div>
     <p class="workflow-item-meta">
@@ -14,7 +14,7 @@
     {% if all_open %}
       <p>Owner {{ item.owner_name }} <span class="workflow-badge">{{ label(item.status) }}</span></p>
     {% endif %}
-    <p>{{ item.reason }}</p>
+    {% if item.overdue %}<p>{{ overdue_badge() }}</p>{% else %}<p>{{ item.reason }}</p>{% endif %}
     {% if item.task_id and not item.task_only %}{{ task_details(item.kind, item.note) }}{% endif %}
   </div>
   <div class="workflow-item-actions">

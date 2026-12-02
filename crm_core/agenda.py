@@ -5,7 +5,7 @@ from typing import Protocol
 
 from crm_core.activity import DEFAULT_FOLLOW_UP_TITLE, DEFAULT_PERSON_FOLLOW_UP_PREFIX, REPLIES
 from crm_core.calendar_dates import offset_months
-from crm_core.task_fields import task_due_at
+from crm_core.task_fields import task_due_at, task_is_overdue
 from crm_core.tasks import account_date, can_manage_task
 
 
@@ -38,7 +38,7 @@ def open_followups(store: AgendaStore, accounts, owner_id, actor_timezone, curre
 def _task_row(task, account, local_day, *, reason="Follow-up due", task_only=False):
     fields = dict(task)
     local_day = local_day.isoformat()
-    overdue = task["due_on"] < local_day
+    overdue = task_is_overdue(task, local_day)
     title = task["title"]
     if (task_only and fields.get("activity_id") is not None and task["person_id"] is not None
             and title.startswith(DEFAULT_PERSON_FOLLOW_UP_PREFIX)):
@@ -49,7 +49,8 @@ def _task_row(task, account, local_day, *, reason="Follow-up due", task_only=Fal
         "section": "tasks", "contact_name": None if task_only else fields.get("contact_name"),
         "owner_id": task["owner_id"], "owner_name": fields.get("owner_name", ""), "status": task["status"],
         "kind": task["kind"], "note": "" if task_only else task["note"], "local_day": local_day,
-        "task_only": task_only, "priority": 1 if overdue else 2, "reason": "Overdue" if overdue else reason,
+        "task_only": task_only, "overdue": overdue, "priority": 1 if overdue else 2,
+        "reason": "Overdue" if overdue else reason,
     }
 
 
