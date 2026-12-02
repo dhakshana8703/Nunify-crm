@@ -66,10 +66,14 @@ class AccountPageEvidenceTest(unittest.TestCase):
                 self.add_event(db, key, title, day)
 
     def add_source(self, db, account, source, source_id, details, url=""):
-        return db.execute("""
+        db.execute("""
             INSERT INTO source_records(source, source_id, source_url, source_file, account_id, details_json, raw_json)
             VALUES (?, ?, ?, 'test', ?, ?, '{}')
-        """, (source, source_id, url, account, json.dumps(details))).lastrowid
+        """, (source, source_id, url, account, json.dumps(details)))
+        return db.execute(
+            "SELECT id FROM source_records WHERE source = ? AND source_id = ?",
+            (source, source_id),
+        ).fetchone()["id"]
 
     def add_event(self, db, key, title, day):
         self.add_source(db, self.account, "cvent", key, {
