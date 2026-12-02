@@ -98,11 +98,11 @@ class MyAccountMetricsTest(unittest.TestCase):
         self.assertEqual(self.metrics([self.owned, self.empty, self.owned]), {
             self.owned: {
                 "event_count": 2, "lead_count": 2, "unlocked_count": 1, "open_task_count": 2,
-                "has_activity": True, "last_touch_at": timestamp(NOW),
+                "has_activity": True, "last_touch_at": timestamp(NOW), "fit_score": None,
             },
             self.empty: {
                 "event_count": 0, "lead_count": 0, "unlocked_count": 0, "open_task_count": 0,
-                "has_activity": False, "last_touch_at": None,
+                "has_activity": False, "last_touch_at": None, "fit_score": None,
             },
         })
         self.assertEqual(self.metrics([]), {})

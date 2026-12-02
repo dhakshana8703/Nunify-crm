@@ -82,6 +82,7 @@
             <div><dt>Next event</dt><dd>{% if item.next_event %}<time datetime="{{ item.next_event }}">{{ item.next_event }}</time>{% else %}No upcoming date{% endif %}</dd></div>
             {% if sdr_list %}
               <div><dt>Events</dt><dd>{{ item.event_count }}</dd></div>
+              <div><dt>Fit score</dt><dd>{{ item.fit_score if item.fit_score is not none else 'Unscored' }}</dd></div>
               <div><dt>Leads unlocked / total</dt><dd>{{ item.unlocked_count }} / {{ item.lead_count }}</dd></div>
               <div><dt>Last touch</dt><dd>{% if item.last_touch_date %}<time datetime="{{ item.last_touch_date }}">{{ item.last_touch_date }}</time>{% else %}No touch logged{% endif %}</dd></div>
               <div><dt>Open tasks</dt><dd>{{ item.open_task_count }}</dd></div>

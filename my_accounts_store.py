@@ -34,12 +34,13 @@ ACCOUNT_METRICS = f"""
     )
     SELECT s.id, COALESCE(e.event_count, 0) AS event_count, COALESCE(p.lead_count, 0) AS lead_count,
            COALESCE(p.unlocked_count, 0) AS unlocked_count, COALESCE(t.open_task_count, 0) AS open_task_count,
-           a.account_id IS NOT NULL AS has_activity, a.last_touch_at
+           a.account_id IS NOT NULL AS has_activity, a.last_touch_at, q.score AS fit_score
     FROM selected s
     LEFT JOIN event_counts e ON e.account_id = s.id
     LEFT JOIN lead_counts p ON p.account_id = s.id
     LEFT JOIN task_counts t ON t.account_id = s.id
     LEFT JOIN activity_dates a ON a.account_id = s.id
+    LEFT JOIN qualifications q ON q.account_id = s.id
 """
 
 

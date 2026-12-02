@@ -122,6 +122,19 @@ class MyAccountsUiTest(unittest.TestCase):
                       'aria-label="Account sources"'):
             self.assertIn(value, rows)
 
+    def test_r2061_owned_accounts_display_saved_fit_scores_and_unscored_state(self):
+        with closing(connect(self.database)) as db, transaction(db):
+            for label, score in (("Score seventy", 70), ("Score zero", 0), ("No qualification", None)):
+                account = self.account_for(db, label.lower().replace(" ", "-"), label)
+                if score is not None:
+                    db.execute("INSERT INTO qualifications(account_id, score, signals, observed_at) VALUES (?, ?, '[]', ?)",
+                               (account, score, timestamp(OBSERVED)))
+        for label, expected in (("Score seventy", "70"), ("Score zero", "0"), ("No qualification", "Unscored")):
+            with self.subTest(account=label):
+                _, rows = self.page(f"?search={label.replace(' ', '%20')}")
+                self.assertIn(label, rows)
+                self.assertIn(f"<dt>Fit score</dt><dd>{expected}</dd>", rows)
+
     def test_r2062_filters_combine_and_clamp_calendar_bounds(self):
         with closing(connect(self.database)) as db, transaction(db):
             cases = (("today", LOCAL_DAY), ("before-four", "2028-02-28"), ("on-four", "2028-02-29"),
