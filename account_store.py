@@ -149,7 +149,7 @@ class SqlPilotUsers:
 
     def add(self, sign_in, password_hash, timezone, quota):
         self.connection.execute("""
-            INSERT INTO users(name, email, role, timezone, password_hash, daily_credit_quota)
+            INSERT INTO users(name, email, role, timezone, password_hash, daily_unlock_quota)
             VALUES (?, ?, ?, ?, ?, ?)
         """, (sign_in.name, sign_in.email, sign_in.role, timezone, password_hash, quota))
 

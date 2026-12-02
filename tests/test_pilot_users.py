@@ -67,7 +67,7 @@ class PilotUsersTest(unittest.TestCase):
         for role, _, email, landing in self.USERS:
             with self.subTest(role=role):
                 self.assertEqual(users[email]["role"], role)
-                self.assertEqual(users[email]["daily_credit_quota"], 0)
+                self.assertEqual(users[email]["daily_unlock_quota"], 0)
                 _, response = self.login(email, self.passwords[f"CRM_{role.upper()}_PASSWORD"])
                 self.assertEqual((response.status_code, response.location), (303, landing))
                 _, response = self.login(email, token_urlsafe(20))

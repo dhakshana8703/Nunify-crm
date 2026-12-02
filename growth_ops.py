@@ -215,12 +215,15 @@ def export_source_funnel():
 
 @bp.post("/operations/users/<int:user_id>/quota")
 def set_quota(user_id):
-    user = admin()
     quota = request.form.get("quota", type=int)
-    store = SqlGrowthStore(db())
+    connection = db()
+    store = SqlGrowthStore(connection)
     with _errors(), store.atomic():
+        user = admin(connection=connection)
         change_daily_quota(store, user, user_id, quota, now())
-    return redirect(url_for("growth_ops.index"), code=303)
+    flash("Daily unlock quota updated.", "success")
+    target = "team.index" if request.form.get("return_to") == "team" else "growth_ops.index"
+    return redirect(url_for(target), code=303)
 
 
 @bp.post("/accounts/<int:account_id>/qualify")

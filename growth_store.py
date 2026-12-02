@@ -226,15 +226,15 @@ class SqlGrowthStore:
         return None
 
     def daily_quota(self, user_id):
-        return self.connection.execute("SELECT daily_credit_quota FROM users WHERE id = ?", (user_id,)).fetchone()[0]
+        return self.connection.execute("SELECT daily_unlock_quota FROM users WHERE id = ?", (user_id,)).fetchone()[0]
 
     def replace_daily_quota(self, user_id, quota):
-        user = self.connection.execute("SELECT daily_credit_quota FROM users WHERE id = ? AND role = 'sdr'",
+        user = self.connection.execute("SELECT daily_unlock_quota FROM users WHERE id = ? AND role = 'sdr'",
                                       (user_id,)).fetchone()
         if user is None:
             return None
-        self.connection.execute("UPDATE users SET daily_credit_quota = ? WHERE id = ?", (quota, user_id))
-        return user["daily_credit_quota"]
+        self.connection.execute("UPDATE users SET daily_unlock_quota = ? WHERE id = ?", (quota, user_id))
+        return user["daily_unlock_quota"]
 
     def credit_usage(self, user_id, day):
         aggregate = credit_sum_function(self.connection)
@@ -275,7 +275,7 @@ class SqlGrowthStore:
 
     def claimable_credit_jobs(self, observed, *, job_id=None):
         return self.connection.execute("""
-            SELECT j.*, a.organization_type, u.role, u.timezone, u.active, u.daily_credit_quota,
+            SELECT j.*, a.organization_type, u.role, u.timezone, u.active, u.daily_unlock_quota,
                    p.apollo_person_id
             FROM credit_jobs j JOIN accounts a ON a.id = j.account_id JOIN users u ON u.id = j.actor_id
             LEFT JOIN people p ON p.id = j.person_id AND p.account_id = j.account_id
@@ -397,7 +397,7 @@ class SqlGrowthStore:
     def workload(self, observed):
         result = []
         for user in self.connection.execute("""
-            SELECT u.id, u.name, u.timezone, u.daily_credit_quota,
+            SELECT u.id, u.name, u.timezone, u.daily_unlock_quota,
                    (SELECT COUNT(*) FROM account_work w JOIN accounts a ON a.id = w.account_id
                     WHERE w.owner_id = u.id AND a.deleted_at IS NULL
                     AND NOT EXISTS (SELECT 1 FROM account_merges WHERE from_id = w.account_id)) AS accounts

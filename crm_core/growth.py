@@ -122,6 +122,13 @@ def local_day(user, observed):
     return observed.astimezone(ZoneInfo(user["timezone"])).date()
 
 
+def daily_quota_status(store: GrowthStore, user, observed):
+    day = local_day(user, observed)
+    remaining = max(0, store.daily_quota(user["id"]) - store.credit_usage(user["id"], day.isoformat()))
+    reset_day = day + timedelta(days=1)
+    return {"remaining": remaining, "reset": f"{reset_day} 00:00 ({user['timezone']})"}
+
+
 def utc_day(observed):
     return observed.astimezone(timezone.utc).date().isoformat()
 
@@ -142,10 +149,7 @@ def require_admin(user):
 
 
 def account_credit_access(store: GrowthStore, user, qualification, config, *, observed):
-    remaining = None
-    if user["role"] == "sdr":
-        day = local_day(user, observed).isoformat()
-        remaining = max(0, store.daily_quota(user["id"]) - store.credit_usage(user["id"], day))
+    remaining = daily_quota_status(store, user, observed)["remaining"] if user["role"] == "sdr" else None
     return {
         "can_approve": user["role"] in STAFF,
         "can_enrich": fit_satisfies(qualification, config),
@@ -322,8 +326,10 @@ def queue_enrichment(store: GrowthStore, account, person_id, user, *, observed, 
     elif store.has_credit_job(account_id, action, person_id):
         return False
     day, budget_day = local_day(user, observed).isoformat(), utc_day(observed)
-    if user["role"] == "sdr" and store.credit_usage(user["id"], day) >= store.daily_quota(user["id"]):
-        raise GrowthConflict("Daily credit quota reached. Your quota resets at local midnight.")
+    if user["role"] == "sdr":
+        quota = daily_quota_status(store, user, observed)
+        if not quota["remaining"]:
+            raise GrowthConflict(f"Daily credit quota reached. 0 credits remaining. Your quota resets at local midnight on {quota['reset']}.")
     if auto and store.auto_usage(budget_day) >= config["daily_auto_budget"]:
         raise GrowthConflict("Daily automatic enrichment budget reached.")
     store.reserve_credit_job(dict(account_id=account_id, person_id=person_id, actor_id=user["id"], action=action,
@@ -370,7 +376,7 @@ def select_credit_job(store: GrowthStore, observed, *, live=False, job_id=None):
         if job["attempts"] == 0:
             actor_day, budget_day = local_day(job, observed).isoformat(), utc_day(observed)
             if (job["role"] == "sdr" and actor_day != job["on_day"]
-                    and store.credit_usage(job["actor_id"], actor_day) >= job["daily_credit_quota"]):
+                    and store.credit_usage(job["actor_id"], actor_day) >= job["daily_unlock_quota"]):
                 continue
             if (job["auto"] and budget_day != job["budget_day"]
                     and store.auto_usage(budget_day) >= config["daily_auto_budget"]):
@@ -469,6 +475,7 @@ def enrich_next(store: GrowthStore, provider: EnrichmentProvider, *, clock, job_
 
 
 def change_daily_quota(store: GrowthStore, admin, user_id, quota, observed):
+    require_admin(admin)
     if quota is None or not 0 <= quota <= 100_000:
         raise GrowthInvalid("Enter a nonnegative quota.")
     previous = store.replace_daily_quota(user_id, quota)
@@ -494,10 +501,13 @@ def change_qualification_rules(store: GrowthStore, user, terms_text, domains_tex
             raise ValueError
     except ValueError:
         raise GrowthInvalid("Enter valid platform domains and a nonnegative budget.") from None
-    config = dict(store.rules(), conference_terms=terms, platform_domains=domains, daily_auto_budget=budget,
-                  auto_enabled=enabled)
+    previous = store.rules()
+    updated = dict(conference_terms=terms, platform_domains=domains, daily_auto_budget=budget, auto_enabled=enabled)
+    before = {key: previous[key] for key in updated}
+    config = dict(previous, **updated)
     store.save_rules(config)
-    store.audit(user["id"], None, "qualification_settings", {"budget": budget, "enabled": enabled}, observed)
+    store.audit(user["id"], None, "qualification_settings", {"budget": budget, "enabled": enabled,
+                                                               "before": before, "after": updated}, observed)
 
 
 def add_suppression_rules(store: GrowthStore, user, entries, *, source, clock):
@@ -524,7 +534,6 @@ def add_suppression_rules(store: GrowthStore, user, entries, *, source, clock):
         rule_id = store.save_rule(kind, value, reason, user["id"], observed, source=source, reason_note=note)
         if rule_id is not None:
             refresh_accounts |= kind in {"domain", "account"}
-            store.audit(user["id"], account_id, "suppression_add", {"rule_id": rule_id}, observed)
     if refresh_accounts:
         store.refresh_suppressed_accounts()
 

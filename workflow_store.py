@@ -69,7 +69,7 @@ CREATE TABLE IF NOT EXISTS users (
     timezone TEXT NOT NULL,
     password_hash TEXT NOT NULL,
     active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
-    daily_credit_quota INTEGER NOT NULL DEFAULT 25 CHECK (daily_credit_quota >= 0)
+    daily_unlock_quota INTEGER NOT NULL DEFAULT 25 CHECK (daily_unlock_quota >= 0)
 );
 CREATE TABLE IF NOT EXISTS account_work (
     account_id INTEGER PRIMARY KEY REFERENCES accounts(id),
@@ -384,6 +384,8 @@ def _migrate_task_metadata(connection):
 def initialize(connection):
     connection.executescript(SCHEMA)
     with transaction(connection):
+        if any(row[1] == "daily_credit_quota" for row in connection.execute("PRAGMA table_info(users)")):
+            connection.execute("ALTER TABLE users RENAME COLUMN daily_credit_quota TO daily_unlock_quota")
         _install_account_stage_guards(connection)
         if not connection.execute("PRAGMA table_info(account_merges)").fetchone():
             initialize_account_identity(connection)

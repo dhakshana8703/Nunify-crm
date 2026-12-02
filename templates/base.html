@@ -94,6 +94,9 @@
             <a class="credit-badge" href="{{ url_for('growth_ops.index', _anchor='team-credits') }}">Apollo credits <strong id="credit-header-total">{{ credit_overview.total|credit_amount }}</strong></a>
           {% else %}
             <span class="credit-badge">My Apollo credits <strong id="credit-header-total">{{ credit_overview.total|credit_amount }}</strong></span>
+            {% if credit_overview.quota is defined and credit_overview.quota %}
+              <span class="credit-badge">Daily unlock quota <strong id="daily-quota-remaining">{{ credit_overview.quota.remaining|credit_amount }}</strong> remaining. Resets {{ credit_overview.quota.reset }}.</span>
+            {% endif %}
           {% endif %}
         </header>
       {% endif %}

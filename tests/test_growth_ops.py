@@ -73,7 +73,7 @@ class GrowthOpsTest(unittest.TestCase):
         route = self._assign_and_qualify()
         self.assertEqual(self.rep.get("/operations").status_code, 403)
         with closing(connect(self.database)) as connection, connection:
-            connection.execute("UPDATE users SET daily_credit_quota = 1 WHERE id = ?", (self.owner,))
+            connection.execute("UPDATE users SET daily_unlock_quota = 1 WHERE id = ?", (self.owner,))
         self.assertEqual(self._post(self.rep, route).status_code, 303)
         self.assertEqual(self._post(self.rep, route).status_code, 303)
         offline = Mock(side_effect=OfflineApollo())

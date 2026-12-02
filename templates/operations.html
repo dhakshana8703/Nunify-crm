@@ -41,7 +41,7 @@
           {% if current_user.role == 'admin' %}
             <form class="workflow-form" method="post" action="{{ url_for('growth_ops.set_quota', user_id=rep.id) }}">
               <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-              <label>Daily credits <input type="number" name="quota" min="0" value="{{ rep.daily_credit_quota }}" required></label>
+              <label>Daily credits <input type="number" name="quota" min="0" max="100000" value="{{ rep.daily_unlock_quota }}" required></label>
               <button type="submit">Save quota</button>
             </form>
           {% endif %}

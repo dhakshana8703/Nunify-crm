@@ -18,7 +18,8 @@ class SqlTeamRoles:
 
     def users(self):
         return self.connection.execute("""
-            SELECT id, name, email, role, active, role_revision FROM users ORDER BY LOWER(name), id
+            SELECT id, name, email, role, active, role_revision, daily_unlock_quota
+            FROM users ORDER BY LOWER(name), id
         """).fetchall()
 
     def user(self, user_id):
