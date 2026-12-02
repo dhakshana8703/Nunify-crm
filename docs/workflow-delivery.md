@@ -281,6 +281,8 @@ The local acceptance checks and the 50-test PostgreSQL fixture rehearsal on the 
 
 #### R2a SDR core
 
+See the [2 December Release 2 acceptance audit](../RELEASE_2_ACCEPTANCE_AUDIT.md) for candidate verification, original criteria, browser evidence and hosted release status. The prior overdue checkbox recorded identification alone. Candidate verification now includes computed visual styling.
+
 [Original story file](stories/02_R2a_sdr_core.md)
 
 ##### R2-01 Roles and server-side permissions [migration]
@@ -372,17 +374,17 @@ The local acceptance checks and the 50-test PostgreSQL fixture rehearsal on the 
 
 ##### R2-04 Tasks and next actions [migration]
 
-- [ ] Table `tasks` (id, user_id, account_id, person_id, kind: call / email / linkedin / research / other, due_at, status: open / done / snoozed, note, created_at, completed_at)
+- [x] Table `tasks` (id, user_id, account_id, person_id, kind: call / email / linkedin / research / other, due_at, status: open / done / snoozed, note, created_at, completed_at)
 
-  **Partial.** Task records have owner, account, optional contact, title, due date and state. The requested kind, separate note, creation and completion fields are absent (workflow_store.py). (Original line 79.)
+  **Verified locally.** The task schema stores kind, note, timezone-aware due time, creation and completion timestamps and the required states. The existing `owner_id` holds the assigned user. Migration checks preserve historical data and retain unknown timestamps as blank. (Original line 79.)
 
 - [x] Created from Log activity (next action date) or manually from account / contact page
 
   **Verified locally.** Activity next-action dates and standalone account/contact forms all create scoped follow-ups, verified with saved data (tests/test_workflow.py, docs/workflow-delivery.md). (Original line 80.)
 
-- [ ] Complete, snooze (1 day / 3 days / 1 week / custom), reassign (manager only)
+- [x] Complete, snooze (1 day / 3 days / 1 week / custom), reassign (manager only)
 
-  **Partial.** Complete, tomorrow/default snooze and custom due date work. Dedicated 3-day and 1-week shortcuts and individual manager task reassignment are missing (workflow_web.py, templates/today.html). (Original line 81.)
+  **Verified locally.** `tests/test_r204_ui.py` covers the preset and custom snooze controls, Manager-only task reassignment, stable ownership and stale forms. Completion preserves the recorded history. (Original line 81.)
 
 - [x] Overdue tasks highlighted
 
@@ -506,17 +508,17 @@ The local acceptance checks and the 50-test PostgreSQL fixture rehearsal on the 
 
   **Verified locally.** A second SDR received 403 for the other rep's account URL and account-scoped events API (tests/test_workflow.py, docs/workflow-delivery.md). (Original line 166.)
 
-- [ ] Log a no-answer call with next action tomorrow in under 10 seconds; task appears in tomorrow's queue
+- [x] Log a no-answer call with next action tomorrow in under 10 seconds; task appears in tomorrow's queue
 
-  **Superseded.** The active brief retired the 10-second threshold. A no-answer call and one timezone-correct Tomorrow follow-up were verified (tests/test_workflow.py, docs/workflow-delivery.md). (Original line 167.)
+  **Verified in a local browser fixture.** A timed keyboard no-answer save took 1.258 seconds and the following-day task appeared in Tomorrow. The active brief retires timing as a rollout gate. (Original line 167.)
 
 - [x] Log a reply; person status and account stage update automatically
 
   **Verified locally.** A saved reply marks the contact Replied and moves eligible account work to Engaged (workflow_web.py, disposable SDR check). (Original line 168.)
 
-- [ ] Account page shows events, contacts by persona tier and full timeline
+- [x] Account page shows events, contacts by persona tier and full timeline
 
-  **Partial.** Events and the full timeline are visible. Contacts are a single list and lack the required persona tier groups (templates/workflow_account.html). (Original line 169.)
+  **Verified locally.** The signed-in browser account shows saved events, distinct P1/P2/Other groups and the activity timeline. The event adapter excludes company-only evidence from the event list. (Original line 169.)
 
 - [x] Add a manual contact; duplicate email is rejected
 
@@ -532,17 +534,17 @@ The local acceptance checks and the 50-test PostgreSQL fixture rehearsal on the 
 
 ##### R2-09 Daily unlock quota
 
-- [ ] `users.daily_unlock_quota` (default 25), editable by admin in Team screen
+- [x] `users.daily_unlock_quota` (default 25), editable by admin in Team screen
 
-  **Partial.** An SDR defaults to 25 daily credits and an admin edits the quota in Operations. The requested Team screen and daily_unlock_quota field name are absent (workflow_store.py, templates/operations.html). (Original line 19.)
+  **Verified on the candidate.** The column migration preserves saved values, and the Admin Team form saves the daily quota. The browser verified a change from 25 to 9. (Original line 19.)
 
-- [ ] Enrich / unlock blocked when the SDR's credits today (from credit ledger) reach quota; message shows remaining and reset time (midnight user's timezone)
+- [x] Enrich / unlock blocked when the SDR's credits today (from credit ledger) reach quota; message shows remaining and reset time (midnight user's timezone)
 
-  **Partial.** Offline search and unlock both respect the SDR's timezone and daily quota. The error explains midnight reset, while remaining balance appears separately on the account page (growth_ops.py, tests/test_growth_ops.py). (Original line 20.)
+  **Verified with the offline provider.** The credit ledger and reservations gate SDR spending. The denied request reports the remaining amount and reset in the SDR's timezone. Tests cover local midnight and staff exemptions. (Original line 20.)
 
-- [ ] Remaining quota visible in SDR header
+- [x] Remaining quota visible in SDR header
 
-  **Partial.** The remaining daily demo credits appear in account Qualification. The SDR header does not show them (templates/growth_account.html, templates/base.html). (Original line 21.)
+  **Verified in Edge.** Riya's header shows the remaining daily quota and reset time after an Admin edit. (Original line 21.)
 
 - [x] Admin and manager not limited
 
@@ -550,13 +552,13 @@ The local acceptance checks and the 50-test PostgreSQL fixture rehearsal on the 
 
 ##### R2-10 Mark Positive (local)
 
-- [ ] Modal fields (required): contact, positive type (meeting booked / demo requested / pricing requested), meeting date-time if booked, context note (min 30 characters), suggested AE (dropdown of AE users)
+- [x] Modal fields (required): contact, positive type (meeting booked / demo requested / pricing requested), meeting date-time if booked, context note (min 30 characters), suggested AE (dropdown of AE users)
 
-  **Partial.** The inline positive form takes the listed outcomes, meeting date when required, context and active AE. It accepts context shorter than 30 characters (sales_extensions.py, templates/sales_account.html). (Original line 35.)
+  **Verified in Edge and server checks.** The modal retains the selected contact, requires an active AE, validates the context and asks for a date and time for a booked meeting. (Original line 35.)
 
 - [x] Saves a `handoffs` row (id, account_id, person_id, user_id, ae_id, type, meeting_at, note, created_at, hubspot_status: pending)
 
-  **Verified locally.** The positive action persists the account, person, actor, selected AE, outcome, meeting, context and timestamp in a durable pending local handoff (sales_extensions.py, tests/test_sales_extensions.py). (Original line 36.)
+  **Verified locally.** The positive action stores the account, person, actor, selected AE, outcome, meeting, context, timestamp and independent HubSpot Pending status. (Original line 36.)
 
 - [x] Person status -> positive; account stage -> Positive
 
@@ -564,11 +566,11 @@ The local acceptance checks and the 50-test PostgreSQL fixture rehearsal on the 
 
 - [ ] Until Release 3: email sent immediately to the selected AE and all managers with account, contact (name, title, email, phone, LinkedIn), positive type, meeting time, SDR note and last 10 activities
 
-  **Partial.** The local AE inbox receives a saved handoff, available email and recent history. Real email to AE and managers, and all listed contact fields in the outgoing payload, are missing (sales_extensions.py, docs/workflow-delivery.md). (Original line 38.)
+  **Verified through a disposable mail sink.** The worker sent the selected AE and active managers the saved handoff context, eligible contact fields and recent activities. Hosted SMTP setup and live delivery remain open. (Original line 38.)
 
-- [ ] Manager / admin also notified in-app
+- [x] Manager / admin also notified in-app
 
-  **Partial.** Managers and admins see positive handoffs and statuses in Handoffs. A separate in-app notification is missing (sales_extensions.py, templates/sales_handoffs.html). (Original line 39.)
+  **Verified locally.** The manager sees the new notification in the signed-in workspace and can open the handoff status list. (Original line 39.)
 
 - [x] Handoffs list for admin / manager with status column (HubSpot push comes in R3)
 
@@ -576,9 +578,9 @@ The local acceptance checks and the 50-test PostgreSQL fixture rehearsal on the 
 
 ##### R2-11 Assignment screen
 
-- [ ] Left: unassigned qualified accounts (filters as Accounts list)
+- [x] Left: unassigned qualified accounts (filters as Accounts list)
 
-  **Partial.** Assignments has a Qualified and unassigned filter, source and type filters, and fit sorting. Full Accounts filters such as region and date-window are missing (workflow_web.py, templates/assignment.html). (Original line 53.)
+  **Verified in Edge and fixture tests.** The left pane has the Qualified and unassigned selection and combined region, platform, event window and score filters alongside the existing filters. The explicit All accounts selection supports direct assignment. (Original line 53.)
 
 - [x] Right: reps with assigned accounts count, open tasks, touches last 7 days
 
@@ -588,13 +590,13 @@ The local acceptance checks and the 50-test PostgreSQL fixture rehearsal on the 
 
   **Verified locally.** Single and selected bulk assignment and manager transfer work with revision checks and confirmation (tests/test_workflow.py, tests/test_bulk_assignment.py). (Original line 55.)
 
-- [ ] Rule-based assign: by region and / or type, round robin across selected reps, capped at N accounts per rep
+- [x] Rule-based assign: by region and / or type, round robin across selected reps, capped at N accounts per rep
 
-  **Partial.** Capped round robin supports selected reps and a type-filtered pool. Region-based allocation is still pending (tests/test_bulk_assignment.py, templates/assignment.html). (Original line 56.)
+  **Verified in Edge.** The Manager filtered 20 qualified accounts for the region, previewed and confirmed a capped allocation, and both SDRs independently saw ten new accounts. (Original line 56.)
 
-- [ ] Every assignment change written to `assignments` history (account_id, user_id, assigned_by, assigned_at, ended_at)
+- [x] Every assignment change written to `assignments` history (account_id, user_id, assigned_by, assigned_at, ended_at)
 
-  **Partial.** Assignments write actor, old/new owner, account and timestamp to durable audit events. The dedicated assignment history table with ended_at is absent (workflow_web.py, workflow_store.py). (Original line 57.)
+  **Verified locally.** The transaction closes the previous period and records the new actor, owner and time. A separate fixture covers backfill and repeat startup. (Original line 57.)
 
 - [x] Reassignment moves people ownership and open tasks with the account
 
@@ -602,17 +604,17 @@ The local acceptance checks and the 50-test PostgreSQL fixture rehearsal on the 
 
 ##### R2-12 Audit log [migration]
 
-- [ ] Table `audit_log` (id, user_id, action, entity, entity_id, before JSON, after JSON, at)
+- [x] Table `audit_log` (id, user_id, action, entity, entity_id, before JSON, after JSON, at)
 
-  **Partial.** audit_events records actor, account, action, details and timestamp. Generic entity, arbitrary before/after snapshots and the exact audit_log schema are missing (workflow_store.py). (Original line 71.)
+  **Verified locally.** The write-through table stores typed entities and whitelisted before/after values. Available historical fields are preserved in an idempotent backfill. (Original line 71.)
 
-- [ ] Logged: exports, deletes, merges, reassignments, role changes, suppression changes, config changes, Mark Positive
+- [x] Logged: exports, deletes, merges, reassignments, role changes, suppression changes, config changes, Mark Positive
 
-  **Partial.** Source report export, assignment, suppression, configuration and positive outcomes generate audit events. Full delete, merge and role-change auditing is missing with those workflows (growth_ops.py, workflow_web.py, sales_extensions.py). (Original line 72.)
+  **Verified locally.** Required action-family tests and actual merge and Mark Positive write assertions cover the saved record. Signed-in browser checks confirmed export, soft delete and assignment entries. (Original line 72.)
 
-- [ ] Admin view with filters by user, action and date
+- [x] Admin view with filters by user, action and date
 
-  **Open.** No admin audit-log browser with user, action and date filters. (Original line 73.)
+  **Verified in Edge.** Admin combined user, action and date filters and expanded the saved snapshots. Direct Manager, SDR and AE access returned 403. (Original line 73.)
 
 ##### Release 2b demo checklist
 
@@ -622,19 +624,19 @@ The local acceptance checks and the 50-test PostgreSQL fixture rehearsal on the 
 
 - [ ] Mark Positive creates a handoff and the AE receives the email within a minute
 
-  **Partial.** A local handoff and AE inbox delivery were verified. Actual email remains open, and the active brief retired the one-minute demo threshold (tests/test_sales_extensions.py, NUNIFY_CRM_CODEX_BUILD.md). (Original line 83.)
+  **Verified in the local mail sink.** A measured booked-meeting submission reached the test sink in 3.870 seconds with delivery for the selected AE and active managers. Hosted email delivery remains unverified. The active brief retires the one-minute rollout gate. (Original line 83.)
 
-- [ ] Manager assigns 20 unassigned accounts by region round robin; reps see them in My Accounts
+- [x] Manager assigns 20 unassigned accounts by region round robin; reps see them in My Accounts
 
-  **Partial.** Capped round robin and rep My Accounts were exercised. No region-based allocation or the stated 20-account demo is verified (tests/test_bulk_assignment.py). (Original line 84.)
+  **Verified locally.** The Manager assigned 20 qualified India accounts in the browser using capped round robin. Two separate SDR sessions each verified ten new accounts in My Accounts. The region control account was excluded. (Original line 84.)
 
-- [ ] Manager reassigns an account; people and open tasks move with it; audit log shows the change
+- [x] Manager reassigns an account; people and open tasks move with it; audit log shows the change
 
-  **Partial.** Replacement SDR contact access and active follow-up transfer are verified, and the audit row persists. The staff audit-log screen to inspect it is missing (tests/test_workflow.py, tests/test_bulk_assignment.py). (Original line 85.)
+  **Verified locally.** The ownership tests verify replacement SDR contact access, transfer of active follow-ups and retained completed history. The signed-in Admin audit screen shows assignment changes and before/after ownership. (Original line 85.)
 
-- [ ] Export and delete actions appear in the audit log
+- [x] Export and delete actions appear in the audit log
 
-  **Partial.** The source funnel CSV export is audited. Delete auditing and the full account/contact export coverage are absent (growth_ops.py). (Original line 86.)
+  **Verified locally.** A signed-in Admin exported a CSV and soft-deleted a synthetic contact, then found both stored actions in Audit log. The Admin filtered by action and date and opened the deletion details. (Original line 86.)
 
 #### R1b data foundation
 
