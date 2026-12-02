@@ -230,8 +230,11 @@ class ActivityDialogTest(unittest.TestCase):
         cases = (
             ("call", ("no_answer", "voicemail", "connected", "wrong_number", "not_interested", "meeting_booked")),
             ("linkedin", ("connection_sent", "accepted", "message_sent", "replied")),
+            ("meeting", ("meeting_booked", "no_show")),
+            ("note", ("noted", "nurture")),
             ("email", ("sent", "replied", "bounced")),
         )
+        inbound = {"accepted", "replied", "bounced"}
         rows = []
         for channel, outcomes in cases:
             for outcome in outcomes:
@@ -243,9 +246,14 @@ class ActivityDialogTest(unittest.TestCase):
                     self.assertIsNotNone(group)
                     self.assertIn(f'value="{outcome}"', group[1])
                     saved = rep.post(self.action, data={**data, "channel": channel, "outcome": outcome,
-                                                        "person_id": self.person})
+                                                        "person_id": self.person, "note": "Offline fixture activity."})
                     self.assertEqual(saved.status_code, 303)
-                    rows.append((channel, outcome))
+                    direction = "internal" if channel == "note" else "inbound" if outcome in inbound else "outbound"
+                    rows.append((self.person, self.account_id, self.owner, channel, outcome, direction,
+                                 "Offline fixture activity.", timestamp(self.clock), "manual"))
         with closing(connect(self.database, read_only=True)) as connection:
-            history = connection.execute("SELECT channel, outcome FROM activities ORDER BY id")
+            history = connection.execute("""
+                SELECT person_id, account_id, actor_id, channel, outcome, direction, note, occurred_at, source
+                FROM activities ORDER BY id
+            """)
             self.assertEqual([tuple(row) for row in history], rows)
