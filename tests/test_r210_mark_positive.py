@@ -1,5 +1,6 @@
 import json
 import os
+import sys
 import unittest
 from contextlib import closing
 from datetime import timedelta
@@ -12,6 +13,7 @@ from handoff_store import initialize as initialize_handoffs
 from test_postgres_pilot import PostgresDatabase, TEST_URL
 from test_r208_contact_handoff import NOW, ContactHandoffTest
 from workflow_store import timestamp, transaction
+import worker
 
 
 class MailSink:
@@ -72,6 +74,44 @@ class MarkPositiveTest(unittest.TestCase):
         self.assertIn(b"at least 30 characters", response.data)
         self.assertEqual(self.submit(outcome="meeting_booked").status_code, 400)
         self.assertEqual(self.submit(context="X" * 30).status_code, 303)
+
+    def test_live_worker_without_mail_keeps_handoff_pending_for_real_delivery(self):
+        self.assertEqual(self.submit().status_code, 303)
+
+        def run_once(mode):
+            args = ["worker.py", "--db", str(self.database), "--once", mode]
+            with patch.object(sys, "argv", args), patch.dict(os.environ, {"APOLLO_API_KEY": "fixture"}), \
+                    patch("apollo_provider.ApolloProvider", autospec=True) as provider:
+                worker.main()
+                self.assertFalse(provider.return_value.method_calls)
+
+        run_once("--live-apollo")
+        with closing(connect(self.database)) as db:
+            row = db.execute("SELECT status, attempts, receipt, hubspot_status FROM handoffs").fetchone()
+            self.assertEqual(tuple(row), ("pending", 0, None, "pending"))
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM offline_handoff_receipts").fetchone()[0], 0)
+
+        run_once("--offline")
+        with closing(connect(self.database)) as db:
+            row = db.execute("SELECT status, attempts, receipt, hubspot_status FROM handoffs").fetchone()
+            self.assertEqual((row["status"], row["attempts"], row["hubspot_status"]), ("delivered", 1, "pending"))
+            self.assertTrue(row["receipt"])
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM offline_handoff_receipts").fetchone()[0], 1)
+
+    def test_deleted_contact_handoff_is_retained_but_no_longer_linked_from_the_account(self):
+        handoff_url = self.submit().location
+        link = f'href="{handoff_url}"'.encode()
+        admin = self.login("admin")
+        self.assertIn(link, admin.get(self.account_url).data)
+        contact_url = f"{self.account_url}/contacts/{self.manual}"
+        action = contact_url + "/delete"
+        form = self.fields(admin.get(contact_url), action)
+        self.assertEqual(admin.post(action, data=form).status_code, 303)
+        self.assertNotIn(link, admin.get(self.account_url).data)
+        self.assertNotIn(link, admin.get("/handoffs").data)
+        self.assertEqual(admin.get(handoff_url).status_code, 404)
+        with closing(connect(self.database)) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM handoffs WHERE person_id = ?", (self.manual,)).fetchone()[0], 1)
 
     def test_saves_pending_hubspot_and_notifies_the_staff_in_app(self):
         out = self.submit()

@@ -97,6 +97,8 @@ a.credit-badge:hover { text-decoration: underline; }
 }
 .activity-dialog:not([open]) { display: none; }
 .activity-dialog::backdrop { background: rgb(15 33 24 / 48%); }
+#positive-dialog .workflow-form { padding: clamp(1rem, 3vw, 1.5rem); }
+#positive-dialog .workflow-form-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); }
 .activity-dialog [data-activity-company] { margin-top: 0.2rem; color: var(--muted); }
 .activity-outcomes { min-width: 0; margin: 0; padding: 0; border: 0; }
 .activity-outcomes legend { margin-bottom: 0.35rem; color: var(--muted); font-size: 0.875rem; font-weight: 700; }

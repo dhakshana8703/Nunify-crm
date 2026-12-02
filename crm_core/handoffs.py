@@ -8,6 +8,7 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from crm_core.access import STAFF as MANAGEMENT
+from crm_core.account_stage import PROTECTED_STAGES
 
 POSITIVE_OUTCOMES = {
     "demo_requested": "Demo requested",
@@ -57,6 +58,7 @@ class HandoffStore(Protocol):
     def requeue_handoff(self, handoff_id): ...
     def pending_handoff(self, at, handoff_id=None): ...
     def fail_before_delivery(self, handoff_id, reason): ...
+    def recorded_delivery(self, key): ...
     def claim_handoff(self, handoff_id, lease_id, lease_until): ...
     def complete_delivery(self, handoff_id, lease_id, status, receipt, error, at): ...
     def audit(self, actor_id, account_id, action, details, observed): ...
@@ -90,7 +92,10 @@ def parse_local_time(value, viewer, *, required=True):
     later = local.replace(tzinfo=zone, fold=1)
     if earlier.utcoffset() != later.utcoffset():
         raise InvalidHandoff("This local time changes with daylight saving. Select another time.")
-    return _utc_text(earlier)
+    try:
+        return _utc_text(earlier)
+    except OverflowError:
+        raise InvalidHandoff("Enter a local date and time within the supported UTC range.") from None
 
 
 def require_revision(account, revision):
@@ -154,6 +159,8 @@ def qualifies_booked_meeting(person):
 
 
 def prepare_handoff(person_id, ae_id, outcome, context, next_step, meeting, viewer):
+    if any(value is None or not 0 < value < 2**63 for value in (person_id, ae_id)):
+        raise InvalidHandoff("Choose a contact from this account and an active receiving AE.")
     context = context.strip()
     if not 30 <= len(context) <= 4000:
         raise InvalidHandoff("Enter conversation context with at least 30 characters and at most 4000.")
@@ -195,13 +202,14 @@ def queue_handoff(store: HandoffStore, account, revision, submission: HandoffReq
         "conversation": [dict(row) for row in store.conversation(account_id, person_id)],
     }, person)
     handoff_id = store.add_handoff(account_id, actor_id, submission, payload, uuid4().hex, observed)
-    store.mark_positive(account_id, person_id, "positive" if account["stage"] != "handed_off" else None)
+    stage = account["stage"] if account["stage"] in PROTECTED_STAGES else "positive"
+    store.mark_positive(account_id, person_id, stage if stage != account["stage"] else None)
     store.audit(actor_id, account_id, "handoff_created", {
         "handoff_id": handoff_id, "person_id": person_id, "ae_id": ae_id, "outcome": submission.outcome,
         "before": {"account_stage": account["stage"], "outreach_status": person["outreach_status"]},
         "after": {
             "account_id": account_id, "person_id": person_id, "ae_id": ae_id, "outcome": submission.outcome,
-            "account_stage": "handed_off" if account["stage"] == "handed_off" else "positive",
+            "account_stage": stage,
             "outreach_status": "handed_off" if person["outreach_status"] == "handed_off" else "positive",
             "meeting_at": submission.meeting_at, "hubspot_status": "pending",
         },
@@ -232,6 +240,17 @@ def deliver_pending_handoff(store: HandoffStore, provider: DeliveryProvider, *, 
         if store.blocked(handoff["account_id"], handoff["person_id"]):
             store.fail_before_delivery(handoff_id, "Outreach became restricted. Review the account before retrying.")
             return {"id": handoff_id, "status": "failed"}
+        if handoff["status"] == "delivering":
+            # The earlier worker may have sent the message before losing its lease.
+            key = handoff["idempotency_key"]
+            recorded = store.recorded_delivery(key)
+            if recorded is None:
+                reason = f"Delivery is uncertain. Check the recipient inboxes for nunify-handoff-{key} before retrying."
+                store.fail_before_delivery(handoff_id, reason)
+                return {"id": handoff_id, "status": "failed"}
+            receipt, accepted_at = recorded
+            restored = store.complete_delivery(handoff_id, handoff["lease_token"], "delivered", receipt, None, accepted_at)
+            return {"id": handoff_id, "status": "delivered" if restored else "lease_lost"}
         contact = store.contact(handoff["account_id"], handoff["person_id"])
         store.claim_handoff(handoff_id, lease_id, claim_at + timedelta(seconds=lease_seconds))
 

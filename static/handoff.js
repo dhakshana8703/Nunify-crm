@@ -33,5 +33,10 @@ if (positiveForm && typeof positiveDialog?.showModal === "function") {
     trigger.focus();
   });
   outcome.addEventListener("change", updateMeetingRequirement);
-  if (fallback.open) openPositive();
+  if (fallback.open) {
+    // Let the link's #handoff-heading navigation finish before focusing the dialog.
+    window.addEventListener("pageshow", () => requestAnimationFrame(() => {
+      if (fallback.open) openPositive();
+    }), { once: true });
+  }
 }

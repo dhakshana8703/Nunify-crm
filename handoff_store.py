@@ -1,6 +1,7 @@
 """SQL persistence for coverages and durable AE handoffs."""
 
 import json
+from datetime import datetime
 
 from workflow_store import audit, is_blocked, timestamp, transaction
 
@@ -131,13 +132,15 @@ class SqlHandoffStore:
 
     def mark_positive(self, account_id, person_id, stage):
         self.connection.execute("""
-            UPDATE people SET outreach_status = 'positive', status = 'positive'
-            WHERE id = ? AND outreach_status <> 'handed_off'
+            UPDATE people SET outreach_status = 'positive', status = 'positive',
+                              details_revision = details_revision + 1
+            WHERE id = ? AND outreach_status NOT IN ('positive', 'handed_off')
         """, (person_id,))
         if stage is not None:
             self.connection.execute("""
-                INSERT INTO account_work (account_id, stage) VALUES (?, ?)
-                ON CONFLICT (account_id) DO UPDATE SET stage = excluded.stage
+                INSERT INTO account_work (account_id, stage, revision) VALUES (?, ?, 1)
+                ON CONFLICT (account_id) DO UPDATE SET stage = excluded.stage,
+                                                       revision = account_work.revision + 1
             """, (account_id, stage))
 
     def handoff_status(self, handoff_id):
@@ -157,6 +160,14 @@ class SqlHandoffStore:
 
     def blocked(self, account_id, person_id=None):
         return is_blocked(self.connection, account_id, person_id)
+
+    def recorded_delivery(self, key):
+        row = self.connection.execute("""
+            SELECT receipt, accepted_at FROM offline_handoff_receipts WHERE idempotency_key = ?
+        """, (key,)).fetchone()
+        if row is not None:
+            return row["receipt"], datetime.fromisoformat(row["accepted_at"])
+        return None
 
     def fail_before_delivery(self, handoff_id, reason):
         self.connection.execute("""
@@ -207,7 +218,7 @@ class SqlHandoffStore:
         return self.connection.execute("""
             SELECT h.id, h.status, h.outcome, p.name AS person_name, ae.name AS ae_name
             FROM handoffs h JOIN people p ON p.id = h.person_id JOIN users ae ON ae.id = h.ae_id
-            WHERE h.account_id = ? ORDER BY h.id DESC
+            WHERE h.account_id = ? AND p.deleted_at IS NULL ORDER BY h.id DESC
         """, (account_id,)).fetchall()
 
     def account_contacts(self, account_id):

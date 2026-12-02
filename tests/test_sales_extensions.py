@@ -9,6 +9,7 @@ from uuid import uuid4
 from app import create_app
 from crm_store import connect, import_snapshot
 from sales_extensions import DeliveryFailure, OfflineAEProvider, deliver_one
+from test_workflow import RenderedForm
 from workflow_store import DEMO_PASSWORD, timestamp
 
 
@@ -213,15 +214,16 @@ class SalesExtensionsTest(unittest.TestCase):
             "context": "The contact requested a registration demo for their next event.", "next_step": "Prepare the demo",
         })
         self.assertEqual(queued.status_code, 303)
-        contact_url = account_url + f"/contacts/{self.person_id}/status"
+        contact_url = account_url + f"/contacts/{self.person_id}"
+        form = RenderedForm(contact_url + "/status")
+        form.feed(rep.get(contact_url).get_data(as_text=True))
+        self.assertTrue(form.found)
+        self.assertEqual(form.hidden["expected_status"], "positive")
         status_codes = []
 
         class StopDuringDelivery:
             def deliver(self, key, payload):
-                response = rep.post(contact_url, data={
-                    "csrf_token": token, "revision": 1, "details_revision": 0,
-                    "expected_status": "positive", "status": "do_not_contact",
-                })
+                response = rep.post(contact_url + "/status", data={**form.hidden, "status": "do_not_contact"})
                 status_codes.append(response.status_code)
                 return "test-receipt"
 

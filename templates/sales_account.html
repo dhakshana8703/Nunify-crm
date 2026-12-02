@@ -38,7 +38,7 @@
                   {% for ae in sales.ae_options %}<option value="{{ ae.id }}">{{ ae.name }}</option>{% endfor %}
                 </select>
               </label>
-              <label>Meeting time (required for a booked meeting)
+              <label>Meeting time ({{ g.crm_user.timezone }}, required for a booked meeting)
                 <input type="datetime-local" name="meeting_at"{% if booked_meeting %} required{% endif %}>
               </label>
             </div>

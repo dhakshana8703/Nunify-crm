@@ -13,6 +13,8 @@ Baseline is `0c3d951307e91f2f08c81200f9e47f03052900c6` in the detached acceptanc
 
 ## R2-10 Mark Positive (local)
 
+For the December 2, 2026 implementation, evidence for each criterion, and demo steps, see the [R2-10 verification record](r2-10-local-handoff.md#acceptance-evidence). The table below records the original baseline.
+
 | ID | Original acceptance criterion | Baseline | Implementation and test evidence | Gap and corrective action |
 | --- | --- | --- | --- | --- |
 | R2-10.1 | Modal fields (required): contact, positive type (meeting booked / demo requested / pricing requested), meeting date-time if booked, context note (min 30 characters), suggested AE (dropdown of AE users) | Partial | `templates/sales_account.html:14` opens an inline details form linked from Contact and from the booking prompt. `crm_core/handoffs.py:157` takes one-character context and validates the meeting date and qualifying outcome. `test_sales_extensions` and `test_r208_contact_handoff` cover the preselected person, qualifying meeting, provider-independent details and actor scope. | Render the existing form as an actual accessible dialog with the page form as fallback. Require at least 30 trimmed context characters, and retain qualifying persona and AE validation. |
