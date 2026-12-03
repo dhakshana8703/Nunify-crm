@@ -3,6 +3,8 @@ import unittest
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
+from threading import Barrier, Thread
+from unittest.mock import patch
 from uuid import uuid4
 
 from app import create_app
@@ -103,6 +105,19 @@ class BulkAssignmentTest(unittest.TestCase):
         self.assertIn(b'name="region"', response.data)
         self.assertIn(b'region=Europe', response.data)
 
+    def test_r211_first_load_is_the_qualified_unassigned_pool(self):
+        manager = self.sign_in("manager")
+        with closing(connect(self.database)) as db, db:
+            db.execute("INSERT INTO account_work(account_id, stage) VALUES (?, 'qualified')", (self.directory,))
+            db.execute("INSERT INTO account_work(account_id, owner_id, stage) VALUES (?, ?, 'qualified')",
+                       (self.cvent, self.users["riya@example.test"]))
+
+        response = manager.get("/assignment")
+        self.assertEqual(self.selections(response), [f"{self.directory}:0"])
+        self.assertIn(b'<option value="qualified_unassigned" selected>', response.data)
+        html = response.get_data(as_text=True)
+        self.assertLess(html.index('id="assignments-heading"'), html.index('id="workload-heading"'))
+
     def test_r211_assignment_history_closes_the_old_period_and_retries_once(self):
         manager = self.sign_in("manager")
         actor = self.users["manager@example.test"]
@@ -169,6 +184,37 @@ class BulkAssignmentTest(unittest.TestCase):
         self.assertEqual(dict(periods), {riya: 10, jordan: 10})
         self.assertTrue(all(self.owner(account) is None for account in accounts[20:]))
 
+    def test_r211_round_robin_rechecks_qualified_region_and_type_at_confirmation(self):
+        manager = self.sign_in("manager")
+        riya, jordan = self.users["riya@example.test"], self.users["jordan@example.test"]
+        with closing(connect(self.database)) as db, db:
+            db.execute("INSERT INTO account_work(account_id, stage) VALUES (?, 'qualified')", (self.directory,))
+            db.execute("UPDATE accounts SET region = 'Europe' WHERE id = ?", (self.directory,))
+            db.execute("INSERT INTO account_work(account_id, stage) VALUES (?, 'qualified')", (self.cvent,))
+            db.execute("UPDATE accounts SET region = 'US' WHERE id = ?", (self.cvent,))
+
+        route = "/assignment/round-robin?filter=qualified_unassigned&region=Europe&org_type=Association"
+        token = self.csrf(manager.get("/assignment?filter=qualified_unassigned&region=Europe&org_type=Association"))
+        for selection in (f"{self.both}:0", f"{self.cvent}:0"):
+            response = manager.post(route, data={
+                "csrf_token": token, "account": selection, "rep_id": [riya, jordan], "cap": 10,
+            })
+            self.assertEqual(response.status_code, 409)
+
+        preview = manager.post(route, data={
+            "csrf_token": token, "account": f"{self.directory}:0", "rep_id": [riya, jordan], "cap": 10,
+        })
+        self.assertEqual(preview.status_code, 200)
+        allocation = re.search(rb'name="allocation" value="([^"]+)"', preview.data)[1].decode()
+        with closing(connect(self.database)) as db, db:
+            db.execute("UPDATE accounts SET region = 'US' WHERE id = ?", (self.directory,))
+        confirmed = manager.post(route, data={"csrf_token": token, "allocation": allocation})
+        self.assertEqual(confirmed.status_code, 409)
+        self.assertIsNone(self.owner(self.directory))
+        with closing(connect(self.database, read_only=True)) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM assignments WHERE account_id = ?",
+                                        (self.directory,)).fetchone()[0], 0)
+
     def test_source_and_score_filters_with_page_scoped_select_all(self):
         manager = self.sign_in("manager")
         riya = self.users["riya@example.test"]
@@ -177,12 +223,12 @@ class BulkAssignmentTest(unittest.TestCase):
             ("both", [self.both]), ("multi", [self.both, self.other]),
             ("cvent", [self.both, self.cvent]), ("other", [self.other]),
         ):
-            self.assertEqual(self.selections(manager.get(f"/assignment?source={source}")), [
+            self.assertEqual(self.selections(manager.get(f"/assignment?filter=all&source={source}")), [
                 f"{account_id}:0" for account_id in expected
             ])
-        self.assertIn(b"Partner Directory", manager.get("/assignment?source=other").data)
+        self.assertIn(b"Partner Directory", manager.get("/assignment?filter=all&source=other").data)
 
-        route = "/assignment?source=directory&sort=fit_score"
+        route = "/assignment?filter=all&source=directory&sort=fit_score"
         page = manager.get(route)
         self.assertEqual(self.selections(page)[0], f"{self.directory}:0")
         self.assertIn(b"Fit score</dt><dd>72", page.data)
@@ -196,7 +242,7 @@ class BulkAssignmentTest(unittest.TestCase):
         remaining = self.selections(second_page)
         self.assertEqual((len(page_tokens), len(remaining)), (24, 2))
         self.assertNotIn(f"{self.directory}:1", page_tokens)
-        result = manager.post("/assignment/bulk?source=directory&sort=fit_score", data={
+        result = manager.post("/assignment/bulk?filter=all&source=directory&sort=fit_score", data={
             "csrf_token": self.csrf(first_page), "owner_id": jordan, "assign_page": "yes",
             "unassigned_on_page": page_tokens,
         })
@@ -214,7 +260,7 @@ class BulkAssignmentTest(unittest.TestCase):
                 "SELECT id FROM accounts WHERE name = ?", ("Extra Organization 24",)
             ).fetchone()["id"]
 
-        first_page = manager.get("/assignment?source=directory")
+        first_page = manager.get("/assignment?filter=all&source=directory")
         self.assertNotIn(f"{company_id}:0", self.selections(first_page))
         self.assertIn(b"Choose a company", first_page.data)
         self.assertNotIn(b'type="search" name="search"', first_page.data)
@@ -227,17 +273,17 @@ class BulkAssignmentTest(unittest.TestCase):
         self.assertIn('<option value="">All companies</option>', company_picker[1])
         self.assertIn(f'value="{company_id}"', company_picker[1])
 
-        legacy_search = manager.get("/assignment?source=directory&search=Boreal")
+        legacy_search = manager.get("/assignment?filter=all&source=directory&search=Boreal")
         self.assertEqual(self.selections(legacy_search), [f"{self.directory}:0"])
         self.assertRegex(
             legacy_search.get_data(as_text=True),
             r'<button\b[^>]*\bform="assignment-filters"[^>]*>Clear search</button>',
         )
-        empty_search = manager.get("/assignment?source=directory&search=missing-company")
+        empty_search = manager.get("/assignment?filter=all&source=directory&search=missing-company")
         self.assertEqual(self.selections(empty_search), [])
         self.assertIn(b"Clear search", empty_search.data)
 
-        route = f"/assignment?source=directory&company={company_id}"
+        route = f"/assignment?filter=all&source=directory&company={company_id}"
         selected = manager.get(route + "&search=Alpine")
         self.assertEqual(self.selections(selected), [f"{company_id}:0"])
         selection = f'<option value="{company_id}" selected>'
@@ -245,15 +291,16 @@ class BulkAssignmentTest(unittest.TestCase):
         self.assertNotIn(b"Clear search", selected.data)
         self.assertEqual(rep.get(route).status_code, 403)
 
-        reset = manager.get("/assignment?source=directory&company=")
+        reset = manager.get("/assignment?filter=all&source=directory&company=")
         self.assertEqual(self.selections(reset), self.selections(first_page))
         self.assertNotIn(selection, reset.get_data(as_text=True))
 
-        excluded = manager.get(f"/assignment?source=cvent&company={company_id}")
+        excluded = manager.get(f"/assignment?filter=all&source=cvent&company={company_id}")
         self.assertEqual(self.selections(excluded), [f"{self.both}:0", f"{self.cvent}:0"])
         self.assertNotIn(selection, excluded.get_data(as_text=True))
 
-        self.assertEqual(manager.post(f"/assignment/{company_id}?source=directory&company={company_id}", data={
+        self.assertEqual(manager.post(
+            f"/assignment/{company_id}?filter=all&source=directory&company={company_id}", data={
             "csrf_token": self.csrf(selected), "owner_id": self.users["riya@example.test"], "revision": 0,
         }).location, route)
         self.assertEqual(self.owner(company_id), self.users["riya@example.test"])
@@ -300,14 +347,67 @@ class BulkAssignmentTest(unittest.TestCase):
             self.assertIsNotNone(connection.execute("SELECT cancelled_at FROM coverages").fetchone()[0])
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM audit_events WHERE action = 'assignment'").fetchone()[0], 3)
 
+    def test_r211_transfer_moves_inherited_contact_access(self):
+        manager = self.sign_in("manager")
+        riya_client, jordan_client = self.sign_in("riya"), self.sign_in("jordan")
+        riya, jordan = self.users["riya@example.test"], self.users["jordan@example.test"]
+        token = self.csrf(manager.get("/assignment"))
+        self.assertEqual(manager.post(f"/assignment/{self.both}", data={
+            "csrf_token": token, "owner_id": riya, "revision": 0,
+        }).status_code, 303)
+        with closing(connect(self.database)) as db, db:
+            person_id = db.execute(
+                "INSERT INTO people(account_id, name) VALUES (?, 'R2-11 contact')", (self.both,),
+            ).lastrowid
+        contact_url = f"/accounts/{self.both}/contacts/{person_id}"
+        self.assertEqual(riya_client.get(contact_url).status_code, 200)
+        self.assertEqual(jordan_client.get(contact_url).status_code, 403)
+
+        self.assertEqual(manager.post(f"/assignment/{self.both}", data={
+            "csrf_token": token, "owner_id": jordan, "revision": 1,
+        }).status_code, 303)
+        self.assertEqual(riya_client.get(contact_url).status_code, 403)
+        self.assertEqual(jordan_client.get(contact_url).status_code, 200)
+
+    def test_r211_late_failure_rolls_back_owner_history_tasks_coverage_and_audit(self):
+        manager = self.sign_in("manager")
+        riya, jordan = self.users["riya@example.test"], self.users["jordan@example.test"]
+        token = self.csrf(manager.get("/assignment"))
+        self.assertEqual(manager.post(f"/assignment/{self.both}", data={
+            "csrf_token": token, "owner_id": riya, "revision": 0,
+        }).status_code, 303)
+        with closing(connect(self.database)) as db, db:
+            db.execute("""INSERT INTO tasks(account_id, owner_id, title, due_on, status)
+                          VALUES (?, ?, 'Open', '2026-11-21', 'open')""", (self.both, riya))
+            db.execute("""INSERT INTO coverages(account_id, owner_id, rep_id, starts_at, ends_at, created_by)
+                          VALUES (?, ?, ?, '2026-11-20T00:00:00Z', '2026-11-22T00:00:00Z', ?)""",
+                       (self.both, riya, jordan, self.users["manager@example.test"]))
+
+        with patch("assignment_store.audit", side_effect=RuntimeError("forced late write failure")):
+            with self.assertRaisesRegex(RuntimeError, "forced late write failure"):
+                manager.post(f"/assignment/{self.both}", data={
+                    "csrf_token": token, "owner_id": jordan, "revision": 1,
+                })
+
+        with closing(connect(self.database, read_only=True)) as db:
+            work = db.execute("SELECT owner_id, revision FROM account_work WHERE account_id = ?", (self.both,)).fetchone()
+            periods = db.execute("SELECT user_id, ended_at FROM assignments WHERE account_id = ?", (self.both,)).fetchall()
+            task_owner = db.execute("SELECT owner_id FROM tasks WHERE account_id = ?", (self.both,)).fetchone()[0]
+            cancelled = db.execute("SELECT cancelled_at FROM coverages WHERE account_id = ?", (self.both,)).fetchone()[0]
+            audits = db.execute("SELECT COUNT(*) FROM audit_events WHERE account_id = ? AND action = 'assignment'",
+                                (self.both,)).fetchone()[0]
+        self.assertEqual(tuple(work), (riya, 1))
+        self.assertEqual([tuple(row) for row in periods], [(riya, None)])
+        self.assertEqual((task_owner, cancelled, audits), (riya, None, 1))
+
     def test_round_robin_preview_and_confirm_respect_total_owned_cap(self):
         manager = self.sign_in("manager")
         rep = self.sign_in("riya")
         riya = self.users["riya@example.test"]
         jordan = self.users["jordan@example.test"]
-        listing = manager.get("/assignment?org_type=Corporate")
+        listing = manager.get("/assignment?filter=all&org_type=Corporate")
         self.assertEqual(self.selections(listing), [f"{self.cvent}:0"])
-        self.assertIn(b'formaction="/assignment/round-robin?org_type=Corporate"', listing.data)
+        self.assertIn(b'formaction="/assignment/round-robin?filter=all&amp;org_type=Corporate"', listing.data)
         token = self.csrf(listing)
         self.assertEqual(manager.post(f"/assignment/{self.other}", data={
             "csrf_token": token, "owner_id": riya, "revision": 0,
@@ -325,11 +425,15 @@ class BulkAssignmentTest(unittest.TestCase):
                 (self.other, riya, "outbound", "2026-11-12T12:00:00Z"),
             ))
         self.assertEqual(self.selections(manager.get("/assignment?filter=qualified_unassigned")), [f"{self.directory}:0"])
-        path = "/assignment?source=directory&org_type=Association"
+        path = "/assignment?filter=all&source=directory&org_type=Association"
         listing = manager.get(path)
         self.assertIn(b"Outbound touches - 7 days</dt><dd>1", listing.data)
         selection = self.selections(listing)[:4]
         accounts = [int(value.split(":")[0]) for value in selection]
+        with closing(connect(self.database)) as connection, connection:
+            connection.executemany("""INSERT INTO account_work(account_id, stage) VALUES (?, 'qualified')
+                                      ON CONFLICT(account_id) DO UPDATE SET stage = 'qualified'""",
+                                   [(account_id,) for account_id in accounts])
         self.assertEqual(manager.post("/assignment/round-robin", data={
             "csrf_token": token, "account": selection, "rep_id": riya, "cap": 0,
         }).status_code, 400)
@@ -344,7 +448,7 @@ class BulkAssignmentTest(unittest.TestCase):
         self.assertEqual(rep.post("/assignment/round-robin", data={
             "csrf_token": self.csrf(rep.get("/today")), "allocation": allocation,
         }).status_code, 403)
-        confirm = "/assignment/round-robin?source=directory&org_type=Association"
+        confirm = "/assignment/round-robin?filter=all&source=directory&org_type=Association"
         applied = manager.post(confirm, data={"csrf_token": token, "allocation": allocation})
         self.assertEqual((applied.status_code, applied.location), (303, path))
         self.assertEqual(tuple(self.owner(account) for account in accounts), (jordan, riya, jordan, None))
@@ -359,6 +463,9 @@ class BulkAssignmentTest(unittest.TestCase):
         admin = self.sign_in("admin")
         token = self.csrf(manager.get("/assignment"))
         admin_token = self.csrf(admin.get("/assignment"))
+        with closing(connect(self.database)) as connection, connection:
+            connection.executemany("INSERT INTO account_work(account_id, stage) VALUES (?, 'qualified')",
+                                   [(self.both,), (self.directory,)])
         response = manager.post("/assignment/round-robin", data={
             "csrf_token": token,
             "account": [f"{self.both}:0", f"{self.directory}:0"],
@@ -382,7 +489,41 @@ class BulkAssignmentTest(unittest.TestCase):
 
 @unittest.skipUnless(TEST_URL, "Set CRM_TEST_POSTGRES_URL to a disposable PostgreSQL database.")
 class PostgresBulkAssignmentTest(PostgresDatabase, BulkAssignmentTest):
-    pass
+    def test_r211_simultaneous_assignment_commits_one_current_owner(self):
+        first, second = self.sign_in("manager"), self.sign_in("manager")
+        first_token = self.csrf(first.get("/assignment"))
+        second_token = self.csrf(second.get("/assignment"))
+        start = Barrier(3)
+        results = []
+
+        def assign(client, token, owner_id):
+            start.wait(timeout=10)
+            response = client.post(f"/assignment/{self.directory}", data={
+                "csrf_token": token, "owner_id": owner_id, "revision": 0,
+            })
+            results.append(response.status_code)
+
+        threads = [
+            Thread(target=assign, args=(first, first_token, self.users["riya@example.test"])),
+            Thread(target=assign, args=(second, second_token, self.users["jordan@example.test"])),
+        ]
+        for thread in threads:
+            thread.start()
+        start.wait(timeout=10)
+        for thread in threads:
+            thread.join(timeout=30)
+            self.assertFalse(thread.is_alive())
+
+        self.assertEqual(sorted(results), [303, 409])
+        with closing(connect(self.database, read_only=True)) as db:
+            work = db.execute("SELECT owner_id, revision FROM account_work WHERE account_id = ?",
+                              (self.directory,)).fetchone()
+            periods = db.execute("SELECT user_id, ended_at FROM assignments WHERE account_id = ?",
+                                 (self.directory,)).fetchall()
+        self.assertIn(work["owner_id"], {self.users["riya@example.test"], self.users["jordan@example.test"]})
+        self.assertEqual(work["revision"], 1)
+        self.assertEqual(len(periods), 1)
+        self.assertIsNone(periods[0]["ended_at"])
 
 
 if __name__ == "__main__":

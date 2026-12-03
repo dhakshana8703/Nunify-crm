@@ -3,7 +3,7 @@
 from datetime import timedelta
 
 from assignment_history_store import add_assignment, end_assignment
-from crm_core.assignment import AssignmentChange
+from crm_core.assignment import AssignmentChange, StaleAssignment
 from workflow_store import audit, suppression_reason, timestamp
 
 
@@ -35,11 +35,24 @@ class SqlAssignmentStore:
 
     def save(self, change: AssignmentChange):
         at = timestamp(change.changed_at)
-        self.connection.execute("""
-            INSERT INTO account_work(account_id, owner_id, stage, revision, assigned_at) VALUES (?, ?, ?, ?, ?)
+        expected_revision = change.revision - 1
+        result = self.connection.execute("""
+            INSERT INTO account_work(account_id, owner_id, stage, revision, assigned_at)
+            SELECT ?, ?, ?, ?, ?
+            WHERE ? = 0 OR EXISTS (
+                SELECT 1 FROM account_work WHERE account_id = ? AND revision = ?
+            )
             ON CONFLICT(account_id) DO UPDATE SET owner_id = excluded.owner_id, stage = excluded.stage,
                 revision = excluded.revision, assigned_at = excluded.assigned_at
-        """, (change.account_id, change.owner_id, change.stage, change.revision, at))
+            WHERE account_work.revision = ?
+        """, (
+            change.account_id, change.owner_id, change.stage, change.revision, at,
+            expected_revision, change.account_id, expected_revision, expected_revision,
+        ))
+        if result.rowcount != 1:
+            raise StaleAssignment(
+                "The account changed while this form was open. Reload and review the current assignment."
+            )
         end_assignment(self.connection, change.account_id, at)
         add_assignment(self.connection, change.account_id, change.owner_id, change.actor_id, at)
         self.connection.execute(

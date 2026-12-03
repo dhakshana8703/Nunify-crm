@@ -67,9 +67,10 @@ class TeamFollowUpQueueTest(unittest.TestCase):
         return client
 
     def assign(self, manager, account_id, username):
-        action = f"/assignment/{account_id}"
+        action = f"/assignment/{account_id}?filter=all"
         response = manager.post(action, data={
-            **self.form_data(manager.get("/assignment"), action), "owner_id": self.users[username]["id"],
+            **self.form_data(manager.get("/assignment?filter=all"), action),
+            "owner_id": self.users[username]["id"],
         })
         self.assertEqual(response.status_code, 303)
 

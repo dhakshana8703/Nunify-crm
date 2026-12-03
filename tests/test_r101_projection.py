@@ -90,10 +90,10 @@ class SuppressionProjectionTest(unittest.TestCase):
                 "platform": (True, "competitor"), "division": (True, "competitor"), "organizer": (False, None),
             })
         manager = self.sign_in("manager")
-        original = manager.get("/assignment").data
+        original = manager.get("/assignment?filter=all").data
         self.assertIn(b"Eligible Organizer", original)
         self.assertNotIn(b"Cvent Platform", original)
-        inspected = manager.get("/assignment?show_suppressed=1").data
+        inspected = manager.get("/assignment?filter=all&show_suppressed=1").data
         self.assertIn(b"Cvent Platform", inspected)
         self.assertIn(b"Competitor", inspected)
 

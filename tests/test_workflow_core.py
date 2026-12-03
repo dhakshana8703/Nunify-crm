@@ -197,7 +197,7 @@ class WorkflowCoreTest(unittest.TestCase):
         from crm_core.assignment import AssignmentBlocked, round_robin_plan
 
         reps = [{"id": 8, "account_count": 2}, {"id": 7, "account_count": 1}]
-        accounts = [(dict(ACCOUNT, id=i, owner_id=None), 2) for i in (21, 22, 23, 24)]
+        accounts = [(dict(ACCOUNT, id=i, owner_id=None, stage="qualified"), 2) for i in (21, 22, 23, 24)]
         groups, unallocated, snapshot = round_robin_plan(reps, accounts, [7, 8], 3, lambda account_id: None)
         self.assertEqual([group["id"] for group in groups], [7, 8])
         self.assertEqual(snapshot, [[7, 1, [21, 23]], [8, 2, [22]]])

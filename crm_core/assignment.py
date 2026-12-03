@@ -115,7 +115,23 @@ def assign_selected(store: AssignmentStore, selection, explicit, allow_transfer,
     return sum(assign_account(store, account, actor_id, owner_id, changed_at) for account in accounts)
 
 
-def round_robin_plan(reps, selection, rep_ids, cap, restriction_for):
+def _allocation_fact(account, name):
+    """Read a signed allocation fact from a mapping or SQL row."""
+    try:
+        return account[name]
+    except (KeyError, IndexError):
+        return None
+
+
+def _matches_allocation_rule(actual, expected):
+    if not expected:
+        return True
+    return str(actual or "").strip().casefold() == expected.strip().casefold()
+
+
+def round_robin_plan(
+    reps, selection, rep_ids, cap, restriction_for, *, region="", organization_type="",
+):
     if cap is None or cap < 1:
         raise InvalidAssignment("Enter a positive maximum total account count per SDR.")
     groups = [dict(row, accounts=[]) for row in reps if row["id"] in rep_ids]
@@ -128,6 +144,16 @@ def round_robin_plan(reps, selection, rep_ids, cap, restriction_for):
         require_revision(account, revision)
         if account["owner_id"] is not None or restriction_for(account["id"]):
             raise AssignmentBlocked("Round-robin allocation requires unassigned accounts without outreach restrictions.")
+        stage = _allocation_fact(account, "stage")
+        if stage != "qualified":
+            raise AssignmentBlocked("Round-robin allocation requires qualified accounts.")
+        if (
+            not _matches_allocation_rule(_allocation_fact(account, "region"), region)
+            or not _matches_allocation_rule(_allocation_fact(account, "organization_type"), organization_type)
+        ):
+            raise AssignmentBlocked(
+                "A selected account no longer matches the round-robin allocation rules. Preview the allocation again."
+            )
         if not rotation:
             unallocated += 1
             continue

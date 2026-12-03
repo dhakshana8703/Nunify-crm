@@ -96,7 +96,7 @@ class PilotUsersTest(unittest.TestCase):
 
         manager, response = self.login("manager@nunify.com", self.passwords["CRM_MANAGER_PASSWORD"])
         self.assertEqual((response.status_code, response.location), (303, "/assignment"))
-        assignment_page = manager.get("/assignment", base_url="https://test.example")
+        assignment_page = manager.get("/assignment?filter=all", base_url="https://test.example")
         self.assertEqual(assignment_page.status_code, 200)
         assignment_html = assignment_page.get_data(as_text=True)
         for name, _ in reps:
@@ -104,7 +104,7 @@ class PilotUsersTest(unittest.TestCase):
                 email = f"{name}@nunify.com"
                 rep = users[email]
                 self.assertEqual(rep["role"], "sdr")
-                action = f"/assignment/{accounts[name]}"
+                action = f"/assignment/{accounts[name]}?filter=all"
                 form = RenderedForm(action)
                 form.feed(assignment_html)
                 self.assertTrue(form.found, action)

@@ -420,7 +420,9 @@ def people():
 @bp.get("/assignment")
 def assignment():
     staff_required()
-    selected = request.args.get("filter", "all").casefold()
+    selected = request.args.get("filter", "qualified_unassigned").casefold()
+    if selected not in {"all", "unassigned", "qualified_unassigned", "assigned"}:
+        selected = "qualified_unassigned"
     include_suppressed = show_suppressed()
     rows = readable_accounts(include_suppressed=include_suppressed)
     reps = SqlAssignmentStore(db()).rep_workloads(now())
@@ -574,7 +576,7 @@ def assign_bulk():
 @bp.post("/assignment/round-robin")
 def assign_round_robin():
     user = staff_required()
-    signer = URLSafeSerializer(current_app.secret_key, salt="round-robin-assignment-v1")
+    signer = URLSafeSerializer(current_app.secret_key, salt="round-robin-assignment-v2")
     confirmation = request.form.get("allocation")
     with _work_request():
         if confirmation:
@@ -584,6 +586,9 @@ def assign_round_robin():
                 abort(400, "Preview the round-robin allocation again before confirming.")
             require_preview_owner(previous, user["id"])
             selection, rep_ids, cap = previous["selection"], previous["rep_ids"], previous["cap"]
+            rules = previous.get("rules")
+            if not isinstance(rules, dict) or set(rules) != {"region", "organization_type"}:
+                abort(400, "Preview the round-robin allocation again before confirming.")
         else:
             selected, _ = _bulk_selection()
             selection = [[account_id, revision] for account_id, revision in selected.items()]
@@ -592,6 +597,12 @@ def assign_round_robin():
                 abort(400, "Choose the SDRs for the round-robin allocation.")
             rep_ids = sorted(set(rep_ids))
             cap = request.form.get("cap", type=int)
+            rules = {
+                "region": request.args.get("region", "").strip(),
+                "organization_type": request.args.get("org_type", "").strip(),
+            }
+            if any(len(value) > 128 for value in rules.values()):
+                abort(400, "Choose valid region and organization type rules.")
 
         connection = db()
         store = SqlAssignmentStore(connection)
@@ -599,7 +610,7 @@ def assign_round_robin():
             user = staff_required(connection=connection)
             accounts = ((account_required(account_id), rev) for account_id, rev in selection)
             groups, unallocated, snapshot = round_robin_plan(store.rep_workloads(now()), accounts, rep_ids, cap,
-                                                             store.restriction_for)
+                                                             store.restriction_for, **rules)
             count = len(selection) - unallocated
             if confirmation:
                 apply_round_robin(store, groups, snapshot, previous["snapshot"], user["id"], now())
@@ -609,7 +620,8 @@ def assign_round_robin():
         return redirect(url_for("workflow.assignment", **_assignment_filters()), code=303)
 
     allocation = signer.dumps({
-        "actor_id": user["id"], "selection": selection, "rep_ids": rep_ids, "cap": cap, "snapshot": snapshot,
+        "actor_id": user["id"], "selection": selection, "rep_ids": rep_ids, "cap": cap, "rules": rules,
+        "snapshot": snapshot,
     })
     return render_template(
         "assignment.html", allocation=allocation, allocation_groups=groups, allocation_count=count,

@@ -46,7 +46,7 @@ class RepWorkflowTest(unittest.TestCase):
         self.aarp = next(row["id"] for row in result["accounts"] if row["identity_key"] == "aarp")
         self.ctaa = next(row["id"] for row in result["accounts"] if row["identity_key"] == "ctaa")
         self.account_url = f"/accounts/{self.aarp}"
-        self.assignment_action = f"/assignment/{self.aarp}"
+        self.assignment_action = f"/assignment/{self.aarp}?filter=all"
         self.activity_action = f"{self.account_url}/activities"
         self.clock = datetime(2026, 11, 20, 20, 15, tzinfo=timezone.utc)
         self.app = create_app(self.database, demo=True)
@@ -84,7 +84,7 @@ class RepWorkflowTest(unittest.TestCase):
             return connection.execute("SELECT id FROM users WHERE email = ?", (f"{username}@example.test",)).fetchone()[0]
 
     def assign(self, manager, username):
-        form = self.form_data(manager.get("/assignment"), self.assignment_action)
+        form = self.form_data(manager.get("/assignment?filter=all"), self.assignment_action)
         return manager.post(self.assignment_action, data={**form, "owner_id": self.user_id(username)})
 
     def test_manager_assigns_and_rep_logs_one_call_with_tomorrow_followup(self):
@@ -204,8 +204,8 @@ class RepWorkflowTest(unittest.TestCase):
         rep = self.login("riya", "/today")
         peer = self.login("jordan", "/today")
         account_url = f"/accounts/{self.ctaa}"
-        assignment = f"/assignment/{self.ctaa}"
-        assignment_form = self.form_data(manager.get("/assignment"), assignment)
+        assignment = f"/assignment/{self.ctaa}?filter=all"
+        assignment_form = self.form_data(manager.get("/assignment?filter=all"), assignment)
         owner_id = self.user_id("riya")
         self.assertEqual(manager.post(assignment, data={**assignment_form, "owner_id": owner_id}).status_code, 303)
 
@@ -330,8 +330,8 @@ class RepWorkflowTest(unittest.TestCase):
     def test_concurrent_assignment_rejects_stale_revision_and_transfer_keeps_task(self):
         manager = self.login("manager", "/assignment")
         administrator = self.login("admin", "/sources")
-        data_manager = self.form_data(manager.get("/assignment"), self.assignment_action)
-        data_admin = self.form_data(administrator.get("/assignment"), self.assignment_action)
+        data_manager = self.form_data(manager.get("/assignment?filter=all"), self.assignment_action)
+        data_admin = self.form_data(administrator.get("/assignment?filter=all"), self.assignment_action)
         riya_id, jordan_id = self.user_id("riya"), self.user_id("jordan")
 
         with ThreadPoolExecutor(max_workers=2) as pool:

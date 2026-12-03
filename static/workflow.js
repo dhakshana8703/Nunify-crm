@@ -89,6 +89,7 @@ if (assignmentFilters) {
   const company = assignmentFilters.elements.namedItem("company");
   const results = document.querySelector("[data-assignment-results]");
   const count = document.querySelector("[data-assignment-count]");
+  const heading = document.getElementById("assignments-heading");
   let pending;
 
   assignmentFilters.addEventListener("change", refreshResults);
@@ -112,7 +113,8 @@ if (assignmentFilters) {
       const updatedFilters = page.querySelector("[data-assignment-filters]");
       const updatedResults = page.querySelector("[data-assignment-results]");
       const updatedCount = page.querySelector("[data-assignment-count]");
-      if (!updatedFilters || !updatedResults || !updatedCount) throw new Error("Missing assignment results");
+      const updatedHeading = page.getElementById("assignments-heading");
+      if (!updatedFilters || !updatedResults || !updatedCount || !updatedHeading) throw new Error("Missing assignment results");
       if (request.signal.aborted) return;
 
       for (const select of assignmentFilters.querySelectorAll("select")) {
@@ -128,6 +130,7 @@ if (assignmentFilters) {
       else url.searchParams.delete("company");
       results.replaceChildren(...updatedResults.childNodes);
       results.hidden = false;
+      heading.textContent = updatedHeading.textContent;
       count.textContent = updatedCount.textContent;
       window.history.replaceState(window.history.state, "", url);
     } catch {

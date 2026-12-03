@@ -49,27 +49,9 @@
     <a class="button" href="{{ url_for('workflow.account_requests') }}">Account requests ({{ account_request_count }})</a>
   </header>
   <div class="assignment-layout">
-  {% if reps %}
-    <section class="source-panel assignment-workload" aria-labelledby="workload-heading">
-      <header class="panel-header"><h2 id="workload-heading">Rep workload</h2></header>
-      <div class="workload-grid">
-        {% for rep in reps %}
-          <div>
-            <h3>{{ rep.name }}</h3>
-            <dl class="assignment-details">
-              <div><dt>Owned</dt><dd>{{ rep.account_count }}</dd></div>
-              <div><dt>Open tasks</dt><dd>{{ rep.open_tasks }}</dd></div>
-              <div><dt>Outbound touches - 7 days</dt><dd>{{ rep.touches }}</dd></div>
-              {% if rep.overdue_count is defined %}<div><dt>Overdue</dt><dd>{{ rep.overdue_count }}</dd></div>{% endif %}
-            </dl>
-          </div>
-        {% endfor %}
-      </div>
-    </section>
-  {% endif %}
   <section class="source-panel assignment-pool" aria-labelledby="assignments-heading">
     <header class="panel-header">
-      <h2 id="assignments-heading">Account owners</h2>
+      <h2 id="assignments-heading">{{ 'Qualified account pool' if selected == 'qualified_unassigned' else 'Account owner review' }}</h2>
       <span class="count-tag" data-assignment-count role="status">{{ pagination.total }} {{ 'account' if pagination.total == 1 else 'accounts' }}</span>
       <form method="post" action="{{ url_for('account_exports.export_accounts') }}">
         {{ csrf() }}
@@ -88,7 +70,7 @@
       <label>Owner status
         <select name="filter">
           {% for value, text in (('all', 'All accounts'), ('unassigned', 'Unassigned'), ('qualified_unassigned', 'Qualified and unassigned'), ('assigned', 'Assigned')) %}
-            <option value="{{ value }}"{% if request.args.get('filter', 'all') == value %} selected{% endif %}>{{ text }}</option>
+            <option value="{{ value }}"{% if selected == value %} selected{% endif %}>{{ text }}</option>
           {% endfor %}
         </select>
       </label>
@@ -244,6 +226,24 @@
     {{ page_links(pagination) }}
     </div>
   </section>
+  {% if reps %}
+    <section class="source-panel assignment-workload" aria-labelledby="workload-heading">
+      <header class="panel-header"><h2 id="workload-heading">Rep workload</h2></header>
+      <div class="workload-grid">
+        {% for rep in reps %}
+          <div>
+            <h3>{{ rep.name }}</h3>
+            <dl class="assignment-details">
+              <div><dt>Owned</dt><dd>{{ rep.account_count }}</dd></div>
+              <div><dt>Open tasks</dt><dd>{{ rep.open_tasks }}</dd></div>
+              <div><dt>Outbound touches - 7 days</dt><dd>{{ rep.touches }}</dd></div>
+              {% if rep.overdue_count is defined %}<div><dt>Overdue</dt><dd>{{ rep.overdue_count }}</dd></div>{% endif %}
+            </dl>
+          </div>
+        {% endfor %}
+      </div>
+    </section>
+  {% endif %}
   </div>
   <script defer src="{{ url_for('static', filename='workflow.js') }}"></script>
   {% endif %}

@@ -109,8 +109,8 @@ class AdminSDRFlowTest(unittest.TestCase):
 
         account_path = f"/accounts/{account_id}"
         self.assertEqual(rep.get(account_path).status_code, 403)
-        assign_page = f"/assignment?company={account_id}"
-        assign_action = f"/assignment/{account_id}?company={account_id}"
+        assign_page = f"/assignment?filter=all&company={account_id}"
+        assign_action = f"/assignment/{account_id}?filter=all&company={account_id}"
         assigned = manager.post(assign_action, data={**self.form(manager, assign_page, assign_action),
                                                       "owner_id": riya_id})
         self.assertEqual(assigned.status_code, 303)
