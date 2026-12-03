@@ -1,0 +1,149 @@
+"""Readable summaries of recorded audit evidence for the Admin screen."""
+
+
+FALLBACK = {
+    "assignment": "Recorded an account assignment.",
+    "task_reassigned": "Recorded a task assignment.",
+    "account_csv_export": "Exported an account list.",
+    "source_report_export": "Exported the source report.",
+    "account_deleted": "Archived the account.",
+    "contact_deleted": "Archived the contact.",
+    "account_merge": "Merged duplicate accounts.",
+    "user_role_changed": "Saved the user's role.",
+    "sdr_quota_updated": "Saved the daily unlock quota.",
+    "manager_team_membership_updated": "Saved the manager's team membership.",
+    "suppression_add": "Added a suppression rule.",
+    "suppression_remove": "Removed a suppression rule.",
+    "qualification_settings": "Saved the account qualification settings.",
+    "handoff_created": "Marked positive and created a handoff.",
+    "handoff_requeued": "Queued the handoff for another delivery attempt.",
+    "source_schedule_changed": "Saved the source import schedule.",
+    "source_policy_changed": "Saved the source import rules.",
+    "source_key_rotated": "Issued a source API key.",
+    "source_key_revoked": "Revoked the source API key.",
+    "scraper_promotion_changed": "Saved the source import mode.",
+}
+
+SETTING_NAMES = {
+    "qualification_settings": {"daily_auto_budget": "daily automatic credit budget", "auto_enabled": "automatic search setting",
+                               "conference_terms": "conference terms", "platform_domains": "platform domains"},
+    "source_policy_changed": {"min_members": "minimum membership", "types": "organization types",
+                              "include_categories": "included categories", "exclude_categories": "excluded categories"},
+    "source_schedule_changed": {"calendar": "schedule", "interval_days": "import interval", "next_run_at": "next import time"},
+}
+ROLES = {"sdr": "SDR", "ae": "AE", "manager": "Manager", "admin": "Admin"}
+RULE_KINDS = {"email": "an email", "account": "an account", "domain": "a domain"}
+REASONS = {"competitor": "competitor", "customer": "customer", "open_deal": "open deal",
+           "opt_out": "opt-out", "bounced": "bounced email"}
+
+
+def _name(labels, value):
+    if type(value) is int and value > 0:
+        return labels.get(value) or f"User #{value}"
+    return None
+
+
+def _count(value):
+    return type(value) is int and value >= 0
+
+
+def _ids(value):
+    return isinstance(value, list) and all(type(n) is int and n > 0 for n in value)
+
+
+def _join(words):
+    if len(words) < 3:
+        return " and ".join(words)
+    return ", ".join(words[:-1]) + ", and " + words[-1]
+
+
+def _owner(action, before, after, labels):
+    subject = "Account" if action == "assignment" else "Task"
+    previous = _name(labels, before.get("owner_id"))
+    current = _name(labels, after.get("owner_id"))
+    if current:
+        if previous and before["owner_id"] != after["owner_id"]:
+            return f"{subject} owner changed from {previous} to {current}."
+        if "owner_id" in before and before["owner_id"] is None:
+            return f"Previously unassigned {subject.lower()} assigned to {current}."
+        return f"{subject} owner recorded as {current}."
+    if "owner_id" in after and after["owner_id"] is None:
+        return f"{subject} unassigned from {previous}." if previous else f"{subject} recorded as unassigned."
+    return FALLBACK[action]
+
+
+def _label(labels, value):
+    return labels.get(value) if isinstance(value, str) else None
+
+
+def summarize_audit_entry(item, user_labels):
+    action = item["action"]
+    before = item["before"] if isinstance(item.get("before"), dict) else {}
+    after = item["after"] if isinstance(item.get("after"), dict) else {}
+    if action in ("assignment", "task_reassigned"):
+        return _owner(action, before, after, user_labels)
+    if action in ("account_csv_export", "source_report_export") and _count(after.get("rows")):
+        rows = after["rows"]
+        noun = "source report row" if action == "source_report_export" else "account"
+        if action == "account_csv_export" and after.get("scope") == "team":
+            noun = "team account"
+        return f"Exported {rows} {noun}{'' if rows == 1 else 's'}."
+    if action == "account_merge" and type(after.get("to_id")) is int and after["to_id"] > 0:
+        retired = before.get("from_ids")
+        subject = "duplicate accounts"
+        if retired and _ids(retired):
+            if len(retired) <= 3:
+                noun = "account" if len(retired) == 1 else "accounts"
+                subject = noun + " " + _join([f"#{n}" for n in retired])
+            else:
+                subject = f"{len(retired)} accounts"
+        return f"Merged {subject} into account #{after['to_id']}."
+    if action == "user_role_changed":
+        previous, current = (_label(ROLES, side.get("role")) for side in (before, after))
+        if previous and current and previous != current:
+            return f"Role changed from {previous} to {current}."
+        if current:
+            return f"Role recorded as {current}."
+    if action == "sdr_quota_updated":
+        previous, current = (side.get("daily_unlock_quota") for side in (before, after))
+        if _count(current):
+            if _count(previous) and previous != current:
+                return f"Daily unlock quota changed from {previous} to {current}."
+            return f"Daily unlock quota set to {current}."
+    if action == "manager_team_membership_updated":
+        previous, current = (side.get("sdr_ids") for side in (before, after))
+        if _ids(previous) and _ids(current):
+            added, removed = len(set(current) - set(previous)), len(set(previous) - set(current))
+            if added or removed:
+                return f"Team membership changed ({added} added, {removed} removed)."
+        if _ids(current):
+            count = len(set(current))
+            return f"Saved team membership with {count} SDR{'' if count == 1 else 's'}."
+    if action in ("suppression_add", "suppression_remove"):
+        rule = (after or before) if action == "suppression_add" else (before or after)
+        kind = _label(RULE_KINDS, rule.get("kind"))
+        if kind:
+            verb = "Added" if action == "suppression_add" else "Removed"
+            if action == "suppression_add" and before.get("removed_at"):
+                verb = "Restored"
+            reason = _label(REASONS, rule.get("reason"))
+            return f"{verb} {kind} suppression rule" + (f" for {reason}." if reason else ".")
+    if action == "handoff_created":
+        ae = _name(user_labels, after.get("ae_id"))
+        if ae:
+            return f"Marked positive and created a handoff for {ae}."
+    if action in SETTING_NAMES:
+        fields = [name for key, name in SETTING_NAMES[action].items()
+                  if key in before and key in after and before[key] != after[key]]
+        if fields:
+            return "Changed the " + _join(fields) + "."
+    if action == "scraper_promotion_changed":
+        mode = _label({"automatic": "automatic", "preview": "preview"}, after.get("promotion"))
+        if mode:
+            return f"Set the source import mode to {mode}."
+    if action == "source_key_rotated" and after.get("key_active") in (True, 1):
+        if before.get("key_active") in (False, 0):
+            return "Activated a source API key."
+        if before.get("key_active") in (True, 1):
+            return "Replaced the active source API key."
+    return FALLBACK.get(action, "Change details are unavailable.")

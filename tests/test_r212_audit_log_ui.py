@@ -84,6 +84,30 @@ class AuditLogUiTest(unittest.TestCase):
         self.assertIn(f'value="{admin_id}">Casey (#{admin_id})'.encode(), page.data)
         self.assertIn(f"Casey (#{manager_id}) - Account".encode(), page.data)
 
+    def test_manager_transfer_has_named_summary_above_unchanged_snapshots(self):
+        manager = self.login("manager", "/assignment")
+        self.fixture.assign(self, manager, self.company, "riya")
+        self.fixture.assign(self, manager, self.company, "jordan")
+        with closing(connect(self.database)) as db, transaction(db):
+            db.execute("UPDATE users SET name='Riya Rao', active=0 WHERE id=?", (self.users["riya"]["id"],))
+            db.execute("UPDATE users SET name='Arjun Mehta' WHERE id=?", (self.users["jordan"]["id"],))
+        response = self.admin.get(PAGE, query_string={"action": "assignment"})
+        self.assertEqual(response.status_code, 200)
+        heading, _, details = response.get_data(as_text=True).partition("<details")
+        self.assertIn("Account owner changed from Riya Rao to Arjun Mehta.", heading)
+        for role in ("riya", "jordan"):
+            self.assertIn(f'"owner_id": {self.users[role]["id"]}', details)
+
+    def test_owner_summary_distinguishes_duplicate_names_and_preserves_unknown_user_id(self):
+        rep = self.users["riya"]["id"]
+        with closing(connect(self.database)) as db, transaction(db):
+            db.execute("UPDATE users SET name='Casey <Test>' WHERE id IN (?, ?)", (rep, self.users["jordan"]["id"]))
+            self.add_row(db, 701, "first-change", "2026-12-02T09:00:00.000000+00:00", action="assignment",
+                         before={"owner_id": 99001}, after={"owner_id": rep})
+        page = self.admin.get(PAGE, query_string={"action": "assignment"}).get_data(as_text=True)
+        self.assertIn(f"Account owner changed from User #99001 to Casey &lt;Test&gt; (#{rep}).", page)
+        self.assertNotIn("Casey <Test>", page)
+
     def test_unknown_actor_and_action_show_invalid_filter_error(self):
         for filters, message in (({"user": 999995}, "Choose a user"), ({"action": "unlisted"}, "Choose an action")):
             with self.subTest(filters=filters):

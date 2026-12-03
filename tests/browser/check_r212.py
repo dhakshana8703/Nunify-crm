@@ -19,8 +19,10 @@ class AuditScreensTest(unittest.TestCase):
         self.addCleanup(fixture.doCleanups)
         fixture.setUp()
         self.users = fixture.users
+        self.company = fixture.company
         with closing(connect(fixture.database)) as db, transaction(db):
             db.execute("UPDATE users SET timezone = 'Asia/Kolkata' WHERE id = ?", (self.users["admin"]["id"],))
+            db.execute("UPDATE users SET name = 'Arjun Mehta' WHERE id = ?", (self.users["jordan"]["id"],))
             fixture.add_row(db, 801, "demo-deleted", "2026-12-02T08:00:00.000000+00:00",
                             before={"deleted_at": None}, after={"deleted_at": "2026-12-02T08:00:00Z"})
             fixture.add_row(db, 802, "manager-deleted", "2026-12-02T08:15:00.000000+00:00", actor="manager")
@@ -50,6 +52,34 @@ class AuditScreensTest(unittest.TestCase):
         form.locator('[type="submit"]').click()
         expect(form).to_have_count(0)
         return page
+
+    def test_manager_transfer_is_readable_before_opening_snapshot(self):
+        manager = self.sign_in("manager")
+        manager.goto("/assignment?filter=all")
+        form = manager.locator(f'form.assign-form[action^="/assignment/{self.company}?"]')
+        form.get_by_role("combobox").select_option(label="Riya Rao")
+        form.get_by_role("button", name="Assign", exact=True).click()
+        form.get_by_role("combobox").select_option(label="Arjun Mehta")
+        form.get_by_role("button", name="Transfer", exact=True).click()
+        expect(form.get_by_role("combobox").locator("option")).not_to_contain_text(["Arjun Mehta"])
+
+        text = "Account owner changed from Riya Rao to Arjun Mehta."
+        page = self.sign_in("admin")
+        page.goto("/audit-log?action=assignment")
+        for width in (1440, 320):
+            with self.subTest(width=width):
+                page.set_viewport_size({"width": width, "height": 800})
+                page.reload()
+                summary = page.get_by_text(text, exact=True)
+                expect(summary).to_be_visible()
+                row = page.locator(".workflow-row").filter(has=summary)
+                expect(row.locator("details[open]")).to_have_count(0)
+                row.locator("summary").focus()
+                row.locator("summary").press("Enter")
+                expect(row.locator("pre")).to_have_count(2)
+                self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1"))
+        self.assertEqual(manager.goto("/audit-log?action=assignment").status, 403)
+        expect(manager.get_by_text(text, exact=True)).to_have_count(0)
 
     def test_filters_snapshot_and_role_boundary(self):
         page = self.sign_in("admin")

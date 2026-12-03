@@ -6,6 +6,7 @@ from zoneinfo import ZoneInfo
 from flask import Blueprint, abort, g, render_template, request
 
 from audit_log_read_store import SqlAuditLogReadStore
+from audit_log_summary import summarize_audit_entry
 from workflow_store import timestamp
 from workflow_web import db
 
@@ -57,7 +58,9 @@ def index():
         user=actor, action=action, start_at=start_at, end_at=end_at, search=search,
         sort=sort, page=request.args.get("page", 1, type=int), size=size if size in (25, 50, 100) else 25,
     )
+    user_labels = store.summary_user_labels(items)
     for item in items:
+        item["summary"] = summarize_audit_entry(item, user_labels)
         item["local_at"] = None
         if item["at_verified"]:
             value = datetime.fromisoformat(item["at"])

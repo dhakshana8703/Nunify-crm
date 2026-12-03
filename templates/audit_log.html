@@ -49,8 +49,8 @@
       {% for item in items %}
         <li class="workflow-row">
           <div>
-            <h3>{{ label(item.action) }}</h3>
-            <p>{{ actor_label(item.actor, item.user_id) }} - {{ label(item.entity) }}{% if item.entity_id is not none %} {{ item.entity_id }}{% endif %}</p>
+            <h3>{{ item.summary }}</h3>
+            <p>{{ actor_label(item.actor, item.user_id) }} - {{ label(item.entity) }}{% if item.entity_id is not none %} {{ item.entity_id }}{% endif %} - {{ label(item.action) }}</p>
             <details class="workflow-inline-details">
               <summary>Before and after</summary>
               <dl class="audit-snapshots">

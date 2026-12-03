@@ -17,6 +17,32 @@ class SqlAuditLogReadStore:
     def actions(self):
         return [row["action"] for row in self.connection.execute("SELECT DISTINCT action FROM audit_log ORDER BY action")]
 
+    def summary_user_labels(self, items):
+        ids = set()
+        for item in items:
+            if item["action"] in ("assignment", "task_reassigned"):
+                key, snapshots = "owner_id", (item["before"], item["after"])
+            elif item["action"] == "handoff_created":
+                key, snapshots = "ae_id", (item["after"],)
+            else:
+                continue
+            for snapshot in snapshots:
+                value = snapshot.get(key) if isinstance(snapshot, dict) else None
+                if type(value) is int and 0 < value < 2**63:
+                    ids.add(value)
+        if not ids:
+            return {}
+        marks = ", ".join("?" for _ in ids)
+        rows = self.connection.execute(f"""
+            SELECT id, display_name, same_name FROM (
+                SELECT id, TRIM(name) AS display_name,
+                       COUNT(*) OVER (PARTITION BY LOWER(TRIM(name))) AS same_name
+                FROM users
+            ) directory WHERE id IN ({marks})
+        """, tuple(sorted(ids)))
+        return {row["id"]: (f"{row['display_name']} (#{row['id']})" if row["same_name"] > 1
+                            else row["display_name"]) for row in rows if row["display_name"]}
+
     def page(self, *, user, action, start_at, end_at, search, sort, page, size):
         clauses = []
         params = {"limit": size}

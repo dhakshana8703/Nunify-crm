@@ -1,5 +1,13 @@
 # R2-12.3 Admin audit log
 
+## Requested usability improvement - visible change summaries
+
+Each audit entry has a plain-language summary above its collapsed **Before and after** details. For example, a recorded transfer reads “Account owner changed from Riya Rao to Arjun Mehta.” Resolve saved owner IDs to current display names, including inactive users. Distinguish duplicate names, fall back to the recorded ID when a name is unavailable, and distinguish an explicitly unassigned owner from missing historical evidence.
+
+Use the recorded action and available facts for other entries, such as the number of rows exported, a role change or a quota change. Unknown actions and missing values must remain readable without inventing changes or exposing additional contact data or credentials. Preserve original audit rows, filters, Admin-only access and the expandable snapshots. Check the summary in a signed-in browser at desktop and mobile widths.
+
+Verified December 3 on disposable data. The two new signed-in route checks failed on the earlier screen, as did the browser transfer check. The final revision passed 33 formatter and SQLite regression tests, 10 PostgreSQL UI tests and two signed-in Edge workflows. After a Manager assigned Riya and transferred ownership to Arjun, the Admin could read the sentence at 1440 and 320 pixels before expanding the details, including after refresh.
+
 [R2-12](stories/03_R2b_sdr_completion.md#r2-12-audit-log-migration) requires an Admin view with filters by user, action and date. The Admin navigation opens `/audit-log`. The R2-12 write adapter supplies the migrated structured audit records.
 
 An active Admin can open **Audit log** and identify the actor, action, entity, timestamp, and observed before and after snapshots. Missing snapshots remain visibly unavailable. The view uses the Admin's calendar for date filters and timestamps. An inclusive end date excludes the next day's midnight. Invalid date ranges return a visible error.
