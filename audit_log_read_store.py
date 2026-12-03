@@ -17,6 +17,19 @@ class SqlAuditLogReadStore:
     def actions(self):
         return [row["action"] for row in self.connection.execute("SELECT DISTINCT action FROM audit_log ORDER BY action")]
 
+    def companies_for_entries(self, items):
+        ids = {item["entity_id"] for item in items if item["entity"] == "account" and item["entity_id"]}
+        if not ids:
+            return {}
+        # The recorded ID is text and historical entries may contain nonnumeric values.
+        marks = ", ".join("?" for _ in ids)
+        rows = self.connection.execute(f"""
+            SELECT a.id, a.name, a.domain, a.deleted_at, m.to_id AS merged_into
+            FROM accounts a LEFT JOIN account_merges m ON m.from_id = a.id
+            WHERE CAST(a.id AS TEXT) IN ({marks})
+        """, tuple(sorted(ids)))
+        return {str(row["id"]): dict(row) for row in rows}
+
     def summary_user_labels(self, items):
         ids = set()
         for item in items:
@@ -61,9 +74,13 @@ class SqlAuditLogReadStore:
                 params[key] = value
         if search:
             clauses.append("""
-                LOWER(COALESCE(u.name, 'User #' || CAST(l.user_id AS TEXT)) || ' ' || l.action || ' '
+                (LOWER(COALESCE(u.name, 'User #' || CAST(l.user_id AS TEXT)) || ' ' || l.action || ' '
                       || REPLACE(l.action, '_', ' ') || ' '
                       || l.entity || ' ' || COALESCE(l.entity_id, '')) LIKE :search ESCAPE '!'
+                 OR (l.entity = 'account' AND l.entity_id IN (
+                     SELECT CAST(id AS TEXT) FROM accounts
+                     WHERE LOWER(name) LIKE :search ESCAPE '!' OR LOWER(domain) LIKE :search ESCAPE '!'
+                 )))
             """)
             escaped = search.lower().replace("!", "!!").replace("%", "!%").replace("_", "!_")
             params["search"] = f"%{escaped}%"
@@ -87,4 +104,7 @@ class SqlAuditLogReadStore:
                 snapshot = item.pop(f"{side}_text")
                 item[side] = json.loads(snapshot) if snapshot is not None else None
             items.append(item)
+        companies = self.companies_for_entries(items)
+        for item in items:
+            item["company"] = companies.get(item["entity_id"]) if item["entity"] == "account" else None
         return items, {"page": page, "pages": pages, "size": size, "total": total}

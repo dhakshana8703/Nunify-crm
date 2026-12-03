@@ -1,5 +1,13 @@
 # R2-12.3 Admin audit log
 
+## Requested usability improvement - identify the company
+
+When the audit entry identifies a company account, show its current CRM name and domain beside the change summary. The recorded account ID and before/after details remain visible. An active account name opens that account. For a soft-deleted or merged-away account, show its own stored name and status as text. If the ID cannot be resolved, the existing historical entry must still be readable by ID. Names are looked up at read time and may have changed since the event.
+
+An Admin can type a full or partial company name or domain in the existing search box, combine it with actor, action and date, and page through the matches. The search treats punctuation literally. Only entries whose recorded entity is the matching account qualify through this lookup. A coincidentally matching user, task or contact ID must never identify a company. Search and refresh must leave the recorded audit rows intact. Verify a transfer in a signed-in browser at desktop and phone widths and retain the existing role denials.
+
+Verified locally on December 3, 2026. The new SQLite and signed-in browser checks reproduced missing company matches on the earlier build. After the change, 12 SQLite UI tests, six summary tests, 17 audit history, integrity and workflow tests, and all 12 disposable PostgreSQL 17.12 UI tests passed. The PostgreSQL run left zero temporary schemas. Both signed-in Edge scenarios passed, including a Manager transfer followed by an Admin search for the fixture company at 1440 pixels and its domain at 320 pixels. Refresh preserved the filtered transfer and the link opened that same account.
+
 ## Requested usability improvement - visible change summaries
 
 Each audit entry has a plain-language summary above its collapsed **Before and after** details. For example, a recorded transfer reads “Account owner changed from Riya Rao to Arjun Mehta.” Resolve saved owner IDs to current display names, including inactive users. Distinguish duplicate names, fall back to the recorded ID when a name is unavailable, and distinguish an explicitly unassigned owner from missing historical evidence.
@@ -12,7 +20,7 @@ Verified December 3 on disposable data. The two new signed-in route checks faile
 
 An active Admin can open **Audit log** and identify the actor, action, entity, timestamp, and observed before and after snapshots. Missing snapshots remain visibly unavailable. The view uses the Admin's calendar for date filters and timestamps. An inclusive end date excludes the next day's midnight. Invalid date ranges return a visible error.
 
-User, action and date filters combine with a text search over actor and event metadata. Search respects the entered text as a literal substring and skips snapshot content. Recent or oldest ordering uses event ID to resolve timestamp ties. The view paginates at 25, 50 or 100. This route denies Manager, SDR and AE requests on the server. Snapshots are escaped for display.
+User, action and date filters combine with a text search over actor, event metadata, and the current name or domain of the recorded company account. Search respects the entered text as a literal substring and skips snapshot content. Recent or oldest ordering uses event ID to resolve timestamp ties. The view paginates at 25, 50 or 100. This route denies Manager, SDR and AE requests on the server. Snapshots are escaped for display.
 
 Verify the new route first against the released behavior, then exercise role denials, local-date boundaries, combined controls, page boundaries, historical rows with unavailable snapshots, and escaped data in disposable SQLite and PostgreSQL.
 

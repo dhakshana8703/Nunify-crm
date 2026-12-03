@@ -15,7 +15,7 @@
     </div>
     <form class="workflow-filters" action="{{ url_for('audit_log.index') }}" method="get">
       <label class="grow">Search audit entries
-        <input name="search" type="search" value="{{ search }}" placeholder="User, action or entity">
+        <input name="search" type="search" value="{{ search }}" placeholder="Company, domain, user, action or entity">
       </label>
       <label>User
         <select name="user">
@@ -49,6 +49,17 @@
       {% for item in items %}
         <li class="workflow-row">
           <div>
+            {% if item.company %}
+              {% set company = item.company %}
+              <p class="workflow-item-meta">
+                {% if company.merged_into or company.deleted_at %}
+                  <strong>{{ company.name or ('Account #' ~ company.id) }}</strong> ({{ 'merged' if company.merged_into else 'archived' }})
+                {% else %}
+                  <a class="text-link" href="{{ url_for('account_detail', account_id=company.id) }}">{{ company.name or ('Account #' ~ company.id) }}</a>
+                {% endif %}
+                {% if company.domain %} - {{ company.domain }}{% endif %}
+              </p>
+            {% endif %}
             <h3>{{ item.summary }}</h3>
             <p>{{ actor_label(item.actor, item.user_id) }} - {{ label(item.entity) }}{% if item.entity_id is not none %} {{ item.entity_id }}{% endif %} - {{ label(item.action) }}</p>
             <details class="workflow-inline-details">

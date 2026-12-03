@@ -34,15 +34,81 @@ class AuditLogUiTest(unittest.TestCase):
             with self.subTest(role=role):
                 client = self.login(role, landing)
                 self.assertEqual(client.get(PAGE + "?action=account_deleted").status_code, 403)
+                self.assertEqual(client.get(PAGE, query_string={"search": "meeting-circle.example"}).status_code, 403)
                 self.assertNotIn(b'href="/audit-log"', client.get(landing).data)
 
-    def add_row(self, db, identifier, entity_id, at, *, actor="admin", action="account_deleted", before=None, after=None):
+    def add_row(self, db, identifier, entity_id, at, *, actor="admin", action="account_deleted",
+                entity="account", before=None, after=None):
         before = json.dumps(before) if before is not None else None
         after = json.dumps(after) if after is not None else None
         db.execute("""
             INSERT INTO audit_log(id, user_id, action, entity, entity_id, "before", "after", at)
-            VALUES (?, ?, ?, 'account', ?, ?, ?, ?)
-        """, (identifier, self.users[actor]["id"], action, entity_id, before, after, at))
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """, (identifier, self.users[actor]["id"], action, entity, entity_id, before, after, at))
+
+    def test_company_name_and_domain_search_filter_and_paginate_the_same_account_entries(self):
+        at = "2026-12-02T09:00:00.000000+00:00"
+        with closing(connect(self.database)) as db, transaction(db):
+            for number in range(26):
+                self.add_row(db, 800 + number, str(self.company), at, action="assignment",
+                             after={"owner_id": self.users["riya"]["id"]})
+            self.add_row(db, 830, str(self.peer_company), at, action="assignment")
+            self.add_row(db, 831, str(self.company), at, action="assignment", actor="manager")
+            self.add_row(db, 832, str(self.company), at, action="account_deleted")
+            self.add_row(db, 833, str(self.company), "2026-12-10T09:00:00.000000+00:00", action="assignment")
+            db.execute("UPDATE accounts SET name = ? WHERE id = ?", ("Circle 50%_<North>", self.company))
+            recorded = [tuple(row) for row in db.execute("SELECT * FROM audit_log ORDER BY id")]
+        filters = {"user": self.users["admin"]["id"], "action": "assignment",
+                   "from": "2026-12-02", "to": "2026-12-02", "page_size": 25}
+        for search in ("CIRCLE 50%_<NORTH>", "TING-CIRCLE.EXA", "%_"):
+            with self.subTest(search=search):
+                page = self.admin.get(PAGE, query_string={**filters, "search": search})
+                self.assertEqual(page.status_code, 200)
+                self.assertIn(b"26 entries", page.data)
+                self.assertIn(b"Page 1 of 2", page.data)
+                last = self.admin.get(PAGE, query_string={**filters, "search": search, "page": 2})
+                self.assertIn(b"Page 2 of 2", last.data)
+                rows = last.get_data(as_text=True).split('<li class="workflow-row">')[1:]
+                self.assertEqual(len(rows), 1)
+                self.assertIn("Circle 50%_&lt;North&gt;", rows[0])
+                self.assertIn("meeting-circle.example", rows[0])
+                self.assertIn(f'href="/accounts/{self.company}"', rows[0])
+                self.assertNotIn("<North>", rows[0])
+        with closing(connect(self.database)) as db:
+            self.assertEqual([tuple(row) for row in db.execute("SELECT * FROM audit_log ORDER BY id")], recorded)
+
+    def test_historical_company_context_and_unrelated_matching_ids(self):
+        at = "2026-12-02T09:00:00.000000+00:00"
+        with closing(connect(self.database)) as db, transaction(db):
+            retired = self.add_account(db, "retired-circle", "Retired Circle")
+            db.execute("INSERT INTO account_merges(from_id, to_id, merged_at) VALUES (?, ?, ?)",
+                       (retired, self.company, at))
+            db.execute("UPDATE accounts SET deleted_at = ? WHERE id = ?", (at, self.peer_company))
+            self.add_row(db, 850, str(retired), at)
+            self.add_row(db, 851, str(self.peer_company), at)
+            self.add_row(db, 852, str(self.company), at, action="user_role_changed", entity="user")
+            invalid_id = f"{self.company}-legacy"
+            self.add_row(db, 853, invalid_id, at)
+        for account_id, name, domain, status in (
+            (retired, "Retired Circle", "retired-circle.example", "merged"),
+            (self.peer_company, "Planner Group", "planner-group.example", "archived"),
+        ):
+            with self.subTest(account_id=account_id):
+                page = self.admin.get(PAGE, query_string={"search": domain})
+                self.assertEqual(page.status_code, 200)
+                self.assertIn(b"1 entry", page.data)
+                row = page.get_data(as_text=True).split('<li class="workflow-row">')[1].split("</li>")[0]
+                self.assertIn(name, row)
+                self.assertIn(f"({status})", row)
+                self.assertIn(f"Account {account_id}", row)
+                self.assertNotIn("Meeting Circle", row)
+                self.assertNotIn('href="/accounts/', row)
+        for search in ("Meeting Circle", "meeting-circle.example"):
+            with self.subTest(unrelated=search):
+                self.assertIn(b"No audit entries match.", self.admin.get(PAGE, query_string={"search": search}).data)
+        missing = self.admin.get(PAGE, query_string={"search": invalid_id})
+        self.assertEqual(missing.status_code, 200)
+        self.assertIn(f"Account {invalid_id}".encode(), missing.data)
 
     def test_r2123_filters_by_user_action_and_inclusive_local_date(self):
         with closing(connect(self.database)) as db, transaction(db):

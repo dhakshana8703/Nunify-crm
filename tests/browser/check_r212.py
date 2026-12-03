@@ -66,18 +66,30 @@ class AuditScreensTest(unittest.TestCase):
         text = "Account owner changed from Riya Rao to Arjun Mehta."
         page = self.sign_in("admin")
         page.goto("/audit-log?action=assignment")
-        for width in (1440, 320):
-            with self.subTest(width=width):
+        account_url = f"/accounts/{self.company}"
+        for width, query in ((1440, "Meeting Circle"), (320, "meeting-circle.example")):
+            with self.subTest(width=width, query=query):
                 page.set_viewport_size({"width": width, "height": 800})
+                page.get_by_role("searchbox", name="Search audit entries").fill(query)
+                page.get_by_role("button", name="Apply").click()
                 page.reload()
+                expect(page.get_by_role("searchbox")).to_have_value(query)
+                expect(page.get_by_role("combobox", name="Action", exact=True)).to_have_value("assignment")
                 summary = page.get_by_text(text, exact=True)
                 expect(summary).to_be_visible()
                 row = page.locator(".workflow-row").filter(has=summary)
+                company = row.locator(f'a[href="{account_url}"]')
+                expect(company).to_be_visible()
+                expect(company).to_contain_text("Meeting Circle")
+                expect(row).to_contain_text("meeting-circle.example")
                 expect(row.locator("details[open]")).to_have_count(0)
                 row.locator("summary").focus()
                 row.locator("summary").press("Enter")
                 expect(row.locator("pre")).to_have_count(2)
                 self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1"))
+                company.click()
+                expect(page.get_by_role("heading", name="Meeting Circle", exact=True)).to_be_visible()
+                page.go_back()
         self.assertEqual(manager.goto("/audit-log?action=assignment").status, 403)
         expect(manager.get_by_text(text, exact=True)).to_have_count(0)
 
