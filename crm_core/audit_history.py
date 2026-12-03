@@ -1,0 +1,166 @@
+"""Structured audit evidence shared by persistence adapters."""
+
+from datetime import datetime, timezone
+
+
+ENTITY_ACTIONS = {
+    "account_csv_export": ("export", None), "source_report_export": ("export", None),
+    "account_deleted": ("account", None), "contact_deleted": ("person", "person_id"),
+    "account_merge": ("account", "to_id"), "assignment": ("account", None),
+    "task_reassigned": ("task", "task_id"),
+    "user_role_changed": ("user", "user_id"), "sdr_quota_updated": ("user", "user_id"),
+    "manager_team_membership_updated": ("team", "manager_id"),
+    "suppression_add": ("suppression", "rule_id"), "suppression_remove": ("suppression", "rule_id"),
+    "qualification_settings": ("config", None), "handoff_created": ("handoff", "handoff_id"),
+    "handoff_requeued": ("handoff", "handoff_id"),
+    "source_schedule_changed": ("source", "source"), "source_policy_changed": ("source", "source"),
+    "source_key_rotated": ("source", "source"), "source_key_revoked": ("source", "source"),
+    "scraper_promotion_changed": ("source", "source"),
+}
+QUALIFICATION_FIELDS = ("conference_terms", "platform_domains", "daily_auto_budget", "auto_enabled")
+SUPPRESSION_FIELDS = ("kind", "value", "reason", "source", "removed_at")
+HANDOFF_FIELDS = ("account_id", "account_stage", "person_id", "outreach_status", "ae_id", "outcome",
+                  "meeting_at", "hubspot_status")
+SOURCE_FIELDS = {
+    "source_schedule_changed": ("calendar", "interval_days", "next_run_at"),
+    "source_policy_changed": ("min_members", "types", "include_categories", "exclude_categories"),
+    "source_key_rotated": ("key_active",), "source_key_revoked": ("key_active",),
+    "scraper_promotion_changed": ("promotion",),
+}
+
+MERGE_FIELDS = ("from_ids", "allocations_before", "qualifications_before", "to_id", "counts")
+MERGE_COUNTS = {
+    "source_records", "imported_source_evidence", "source_review_decisions", "people", "activities", "tasks",
+    "audit_events", "coverages", "handoffs", "credit_jobs", "credit_ledger", "account_work", "qualifications",
+    "qualification_job_accounts",
+}
+MERGE_ROWS = {
+    "allocations_before": ("account_id", "owner_id", "stage", "revision", "assigned_at"),
+    "qualifications_before": ("account_id", "score", "observed_at", "override"),
+}
+SNAPSHOT_FIELDS = {
+    "account_csv_export": ("scope", "rows"), "source_report_export": ("scope", "rows"),
+    "account_deleted": ("deleted_at", "deleted_by"), "contact_deleted": ("deleted_at", "deleted_by"),
+    "account_merge": MERGE_FIELDS, "assignment": ("owner_id", "method"), "task_reassigned": ("owner_id", "method"),
+    "user_role_changed": ("role",), "sdr_quota_updated": ("daily_unlock_quota",),
+    "manager_team_membership_updated": ("sdr_ids",), "suppression_add": SUPPRESSION_FIELDS,
+    "suppression_remove": SUPPRESSION_FIELDS, "qualification_settings": QUALIFICATION_FIELDS,
+    "handoff_created": HANDOFF_FIELDS, "handoff_requeued": ("delivery_status",),
+    **SOURCE_FIELDS,
+}
+
+
+def audit_time(raw):
+    """Return fixed-width UTC when the evidence actually identifies an instant."""
+    try:
+        parsed = datetime.fromisoformat(raw)
+        if parsed.tzinfo is not None:
+            return parsed.astimezone(timezone.utc).isoformat(timespec="microseconds"), 1
+    except (TypeError, ValueError, OverflowError):
+        pass
+    return raw, 0
+
+
+_INVALID = object()
+
+
+def _field_value(key, value):
+    if value is None:
+        return None
+    if key in MERGE_ROWS:
+        if isinstance(value, list):
+            return [row for item in value if (row := _fields(item, MERGE_ROWS[key]))]
+    elif key == "counts":
+        if isinstance(value, dict):
+            return {name: count for name, count in value.items()
+                    if name in MERGE_COUNTS and type(count) is int and count >= 0}
+    elif key in {"from_ids", "sdr_ids"}:
+        if isinstance(value, list) and all(type(item) is int for item in value):
+            return value
+    elif key in {"types", "conference_terms", "include_categories", "exclude_categories"}:
+        if isinstance(value, list) and all(isinstance(item, str) for item in value):
+            return value
+    elif key == "calendar":
+        if isinstance(value, dict):
+            return _fields(value, ("cadence", "timezone", "local_time", "schedule_day"))
+    elif key == "platform_domains":
+        if isinstance(value, dict):
+            return {domain: label for domain, label in value.items() if isinstance(label, str)}
+    elif key in {"auto_enabled", "key_active"}:
+        if isinstance(value, (bool, int)) and value in (0, 1):
+            return value
+    elif key.endswith("_id") or key in {"rows", "score", "revision", "min_members", "daily_auto_budget",
+                                        "interval_days", "daily_unlock_quota", "deleted_by"}:
+        if type(value) is int:
+            return value
+    elif isinstance(value, (str, int, bool)):
+        return value
+    return _INVALID
+
+
+def _fields(data, names):
+    if not isinstance(data, dict):
+        return None
+    fields = {}
+    for key in names:
+        if key in data:
+            value = _field_value(key, data[key])
+            if value is not _INVALID:
+                fields[key] = value
+    return fields or None
+
+
+def clean_snapshot(action, snapshot):
+    return _fields(snapshot, SNAPSHOT_FIELDS[action])
+
+
+def project_event(action, account_id, details, actor_id, at):
+    entity, key = ENTITY_ACTIONS[action]
+    entity_id = details.get(key) if key else account_id
+    before = after = None
+    if action.endswith("_export"):
+        entity_id = "accounts" if action == "account_csv_export" else "source_report"
+        after = _fields(details, ("scope", "rows"))
+    elif action in {"account_deleted", "contact_deleted"}:
+        before = {"deleted_at": None, "deleted_by": None}
+        after = {"deleted_at": at, "deleted_by": actor_id}
+    elif action == "account_merge":
+        before = _fields(details, ("from_ids", "allocations_before", "qualifications_before"))
+        after = _fields(details, ("to_id", "counts"))
+    elif action in {"assignment", "task_reassigned"}:
+        if "previous_owner_id" in details:
+            before = {"owner_id": details["previous_owner_id"]}
+        after = _fields(details, ("owner_id", "method"))
+    elif action == "user_role_changed":
+        before, after = (_fields(details.get(key), ("role",)) for key in ("before", "after"))
+    elif action == "sdr_quota_updated":
+        if "previous" in details:
+            before = {"daily_unlock_quota": details["previous"]}
+        if "quota" in details:
+            after = {"daily_unlock_quota": details["quota"]}
+    elif action == "manager_team_membership_updated":
+        before, after = ({"sdr_ids": details[key]} if isinstance(details.get(key), list) else None
+                         for key in ("before", "after"))
+    elif action == "suppression_add":
+        before, after = (_fields(details.get(key), SUPPRESSION_FIELDS) for key in ("before", "after"))
+    elif action == "suppression_remove":
+        before = _fields(details, SUPPRESSION_FIELDS)
+        after = dict(before or {}, removed_at=at)
+    elif action == "qualification_settings":
+        entity_id = "qualification"
+        before, after = (_fields(details.get(key), QUALIFICATION_FIELDS) for key in ("before", "after"))
+        if after is None:
+            fallback = {name: details[key] for key, name in (("budget", "daily_auto_budget"), ("enabled", "auto_enabled"))
+                        if key in details}
+            after = fallback or None
+    elif action == "handoff_created":
+        before = _fields(details.get("before"), HANDOFF_FIELDS)
+        after = _fields(details.get("after"), HANDOFF_FIELDS) or _fields(details, HANDOFF_FIELDS)
+    elif action == "handoff_requeued":
+        before, after = {"delivery_status": "failed"}, {"delivery_status": "pending"}
+    elif action in SOURCE_FIELDS:
+        names = SOURCE_FIELDS[action]
+        before = _fields(details.get("before"), names)
+        after = _fields(details.get("after"), names) or _fields(details, names)
+    recorded_id = str(entity_id) if type(entity_id) in (int, str) else None
+    return entity, recorded_id, clean_snapshot(action, before), clean_snapshot(action, after)

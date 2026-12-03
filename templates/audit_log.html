@@ -1,5 +1,8 @@
 {% extends 'base.html' %}
 {% from 'workflow_ui.html' import label, page_links, page_size with context %}
+{% macro actor_label(name, id) -%}
+  {{ name ~ ' (#' ~ id ~ ')' if name else 'User #' ~ id }}
+{%- endmacro %}
 
 {% block title %}Audit log | Nunify CRM{% endblock %}
 
@@ -19,7 +22,7 @@
           <option value="">All users</option>
           {% for actor in actors %}
             {% set actor_key = actor.id|string %}
-            <option value="{{ actor_key }}"{% if selected_actor == actor_key %} selected{% endif %}>{{ actor.name }}</option>
+            <option value="{{ actor_key }}"{% if selected_actor == actor_key %} selected{% endif %}>{{ actor_label(actor.name, actor.id) }}</option>
           {% endfor %}
         </select>
       </label>
@@ -47,7 +50,7 @@
         <li class="workflow-row">
           <div>
             <h3>{{ label(item.action) }}</h3>
-            <p>{{ item.actor }} - {{ label(item.entity) }}{% if item.entity_id is not none %} {{ item.entity_id }}{% endif %}</p>
+            <p>{{ actor_label(item.actor, item.user_id) }} - {{ label(item.entity) }}{% if item.entity_id is not none %} {{ item.entity_id }}{% endif %}</p>
             <details class="workflow-inline-details">
               <summary>Before and after</summary>
               <dl class="audit-snapshots">
@@ -60,7 +63,8 @@
               </dl>
             </details>
           </div>
-          <time datetime="{{ item.at }}">{{ item.local_at }}</time>
+          {% if item.local_at %}<time datetime="{{ item.at }}">{{ item.local_at }}</time>
+          {% else %}<span>Time unverified - {{ item.at }}</span>{% endif %}
         </li>
       {% else %}
         <li class="empty-state">No audit entries match.</li>

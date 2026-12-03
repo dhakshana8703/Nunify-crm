@@ -557,5 +557,5 @@ def remove_suppression_rule(store: GrowthStore, user, rule_id, observed):
 
 def audited_source_report(store: GrowthStore, user, observed):
     rows = store.source_funnel()
-    store.audit(user["id"], None, "source_report_export", {"rows": len(rows)}, observed)
+    store.audit(user["id"], None, "source_report_export", {"scope": "all", "rows": len(rows)}, observed)
     return rows

@@ -3,106 +3,81 @@
 import json
 
 
-ENTITY_ACTIONS = {
-    "account_csv_export": ("export", None), "source_report_export": ("export", None),
-    "account_deleted": ("account", None), "contact_deleted": ("person", "person_id"),
-    "account_merge": ("account", "to_id"), "assignment": ("account", None),
-    "task_reassigned": ("task", "task_id"),
-    "user_role_changed": ("user", "user_id"), "sdr_quota_updated": ("user", "user_id"),
-    "manager_team_membership_updated": ("team", "manager_id"),
-    "suppression_add": ("suppression", "rule_id"), "suppression_remove": ("suppression", "rule_id"),
-    "qualification_settings": ("config", None), "handoff_created": ("handoff", "handoff_id"),
-    "handoff_requeued": ("handoff", "handoff_id"),
-    "source_schedule_changed": ("source", "source"), "source_policy_changed": ("source", "source"),
-    "source_key_rotated": ("source", "source"), "source_key_revoked": ("source", "source"),
-    "scraper_promotion_changed": ("source", "source"),
-}
-QUALIFICATION_FIELDS = ("conference_terms", "platform_domains", "daily_auto_budget", "auto_enabled")
-SUPPRESSION_FIELDS = ("kind", "value", "reason", "source", "removed_at")
-HANDOFF_FIELDS = ("account_id", "account_stage", "person_id", "outreach_status", "ae_id", "outcome",
-                  "meeting_at", "hubspot_status")
-SOURCE_FIELDS = {
-    "source_schedule_changed": ("calendar", "interval_days", "next_run_at"),
-    "source_policy_changed": ("min_members", "types", "include_categories", "exclude_categories"),
-    "source_key_rotated": ("key_active",), "source_key_revoked": ("key_active",),
-    "scraper_promotion_changed": ("promotion",),
-}
+from crm_core.audit_history import ENTITY_ACTIONS, audit_time, clean_snapshot, project_event
 
 
-def _fields(data, names):
-    if not isinstance(data, dict):
-        return None
-    return {key: data[key] for key in names if key in data} or None
-
-
-def _source_snapshot(details, names):
-    snapshot = _fields(details, names)
-    if snapshot and "calendar" in snapshot:
-        snapshot["calendar"] = _fields(snapshot["calendar"], ("cadence", "timezone", "local_time", "schedule_day"))
-    return snapshot
-
-
-def _projection(action, account_id, details, actor_id, at):
-    entity, key = ENTITY_ACTIONS[action]
-    entity_id = details.get(key) if key else account_id
-    before = after = None
-    if action.endswith("_export"):
-        entity_id = "accounts" if action == "account_csv_export" else "source_report"
-        after = _fields(details, ("scope", "rows"))
-    elif action in {"account_deleted", "contact_deleted"}:
-        before = {"deleted_at": None, "deleted_by": None}
-        after = {"deleted_at": at, "deleted_by": actor_id}
-    elif action == "account_merge":
-        before = _fields(details, ("from_ids", "allocations_before", "qualifications_before"))
-        after = _fields(details, ("to_id", "counts"))
-    elif action in {"assignment", "task_reassigned"}:
-        if "previous_owner_id" in details:
-            before = {"owner_id": details["previous_owner_id"]}
-        after = _fields(details, ("owner_id", "method"))
-    elif action == "user_role_changed":
-        before, after = (_fields(details.get(key), ("role",)) for key in ("before", "after"))
-    elif action == "sdr_quota_updated":
-        if "previous" in details:
-            before = {"daily_unlock_quota": details["previous"]}
-        if "quota" in details:
-            after = {"daily_unlock_quota": details["quota"]}
-    elif action == "manager_team_membership_updated":
-        before, after = ({"sdr_ids": details[key]} if isinstance(details.get(key), list) else None
-                         for key in ("before", "after"))
-    elif action == "suppression_add":
-        before, after = (_fields(details.get(key), SUPPRESSION_FIELDS) for key in ("before", "after"))
-    elif action == "suppression_remove":
-        before = _fields(details, SUPPRESSION_FIELDS)
-        after = dict(before or {}, removed_at=at)
-    elif action == "qualification_settings":
-        entity_id = "qualification"
-        before, after = (_fields(details.get(key), QUALIFICATION_FIELDS) for key in ("before", "after"))
-        if after is None:
-            fallback = {name: details[key] for key, name in (("budget", "daily_auto_budget"), ("enabled", "auto_enabled"))
-                        if key in details}
-            after = fallback or None
-    elif action == "handoff_created":
-        before = _fields(details.get("before"), HANDOFF_FIELDS)
-        after = _fields(details.get("after"), HANDOFF_FIELDS) or _fields(details, HANDOFF_FIELDS)
-    elif action == "handoff_requeued":
-        before, after = {"delivery_status": "failed"}, {"delivery_status": "pending"}
-    elif action in SOURCE_FIELDS:
-        names = SOURCE_FIELDS[action]
-        before = _source_snapshot(details.get("before"), names)
-        after = _source_snapshot(details.get("after"), names) or _source_snapshot(details, names)
-    return entity, str(entity_id) if entity_id is not None else None, before, after
+BATCH_SIZE = 250
 
 
 def append_audit_log(connection, event_id, user_id, account_id, action, details, at):
     if action not in ENTITY_ACTIONS:
         return
-    entity, entity_id, before, after = _projection(action, account_id, details, user_id, at)
+    at, verified = audit_time(at)
+    entity, entity_id, before, after = project_event(action, account_id, details, user_id, at)
     connection.execute("""
-        INSERT INTO audit_log(id, user_id, action, entity, entity_id, "before", "after", at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING
+        INSERT INTO audit_log(id, user_id, action, entity, entity_id, "before", "after", at, at_verified)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     """, (event_id, user_id, action, entity, entity_id,
-          json.dumps(before, sort_keys=True) if before is not None else None,
-          json.dumps(after, sort_keys=True) if after is not None else None, at))
+          _encode(before), _encode(after), at, verified))
+
+
+def _encode(value):
+    return json.dumps(value, sort_keys=True) if value is not None else None
+
+
+def _decode(value):
+    try:
+        data = json.loads(value)
+    except (TypeError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _batches(connection, sql, params=()):
+    """Bound memory on both adapters, including the eager PostgreSQL adapter."""
+    last_id = None
+    while True:
+        cursor = " AND id > ?" if last_id is not None else ""
+        values = (*params, last_id) if cursor else params
+        rows = connection.execute(sql + cursor + " ORDER BY id LIMIT ?", (*values, BATCH_SIZE)).fetchall()
+        if not rows:
+            return
+        yield from rows
+        last_id = rows[-1]["id"]
+
+
+def _upgrade_existing_projection(connection):
+    columns = {row["name"] for row in connection.execute("PRAGMA table_info(audit_log)")}
+    if "at_verified" in columns:
+        return
+    connection.execute("""ALTER TABLE audit_log ADD COLUMN at_verified INTEGER NOT NULL DEFAULT 1
+                          CHECK (at_verified IN (0, 1))""")
+    conflict = connection.execute("""
+        SELECT a.id FROM audit_log a JOIN audit_events e ON a.id=e.id
+        WHERE a.action <> e.action OR a.user_id <> e.actor_id ORDER BY a.id LIMIT 1
+    """).fetchone()
+    if conflict:
+        raise ValueError(f"Audit entry {conflict['id']} conflicts with its recorded workflow event.")
+    # Use the original snapshot: a merge may already have repointed audit_events.account_id.
+    rows = _batches(connection, """SELECT id, action, at, CAST("before" AS TEXT) AS before_json,
+                                   CAST("after" AS TEXT) AS after_json FROM audit_log WHERE 1=1""")
+    for row in rows:
+        at, verified = audit_time(row["at"])
+        if row["action"] in ENTITY_ACTIONS:
+            before, before_changed = _upgraded_snapshot(row["action"], row["before_json"])
+            after, after_changed = _upgraded_snapshot(row["action"], row["after_json"])
+            if at != row["at"] or not verified or before_changed or after_changed:
+                connection.execute("""UPDATE audit_log SET at=?, at_verified=?, "before"=?, "after"=? WHERE id=?""",
+                                   (at, verified, _encode(before), _encode(after), row["id"]))
+        elif at != row["at"] or not verified:
+            connection.execute("UPDATE audit_log SET at=?, at_verified=? WHERE id=?", (at, verified, row["id"]))
+
+
+def _upgraded_snapshot(action, raw):
+    old = _decode(raw)
+    clean = clean_snapshot(action, old)
+    # JSON null, scalars and arrays are different from a SQL NULL.
+    return clean, old != clean or (raw is not None and clean is None)
 
 
 def initialize_audit_log(connection):
@@ -115,21 +90,18 @@ def initialize_audit_log(connection):
             entity_id TEXT,
             "before" JSON,
             "after" JSON,
-            at TEXT NOT NULL
+            at TEXT NOT NULL,
+            at_verified INTEGER NOT NULL DEFAULT 1 CHECK (at_verified IN (0, 1))
         )
     """)
+    _upgrade_existing_projection(connection)
     connection.execute("CREATE INDEX IF NOT EXISTS audit_log_actor_at ON audit_log(user_id, at, id)")
     connection.execute("CREATE INDEX IF NOT EXISTS audit_log_action_at ON audit_log(action, at, id)")
     actions = ", ".join("?" for _ in ENTITY_ACTIONS)
-    rows = connection.execute(f"""
+    rows = _batches(connection, f"""
         SELECT e.id, e.actor_id, e.account_id, e.action, e.details, e.created_at FROM audit_events e
         WHERE e.action IN ({actions}) AND NOT EXISTS (SELECT 1 FROM audit_log a WHERE a.id = e.id)
-        ORDER BY e.id
     """, tuple(ENTITY_ACTIONS))
     for row in rows:
-        try:
-            details = json.loads(row["details"])
-        except (TypeError, ValueError):
-            details = {}
         append_audit_log(connection, row["id"], row["actor_id"], row["account_id"], row["action"],
-                         details if isinstance(details, dict) else {}, row["created_at"])
+                         _decode(row["details"]) or {}, row["created_at"])

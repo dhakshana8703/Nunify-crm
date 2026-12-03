@@ -9,7 +9,7 @@ class SqlAuditLogReadStore:
 
     def actors(self):
         return self.connection.execute("""
-            SELECT DISTINCT l.user_id AS id, COALESCE(u.name, 'User #' || CAST(l.user_id AS TEXT)) AS name
+            SELECT DISTINCT l.user_id AS id, u.name AS name
             FROM audit_log l LEFT JOIN users u ON u.id = l.user_id
             ORDER BY name, id
         """).fetchall()
@@ -23,6 +23,8 @@ class SqlAuditLogReadStore:
         if user is not None:
             clauses.append("l.user_id = :user")
             params["user"] = user
+        if start_at or end_at:
+            clauses.append("l.at_verified = 1")
         for predicate, key, value in (
             ("l.action = :action", "action", action),
             ("l.at >= :start_at", "start_at", start_at),
@@ -47,10 +49,10 @@ class SqlAuditLogReadStore:
         params["offset"] = (page - 1) * size
         order = "ASC" if sort == "oldest" else "DESC"
         rows = self.connection.execute(f"""
-            SELECT l.id, l.user_id, l.action, l.entity, l.entity_id, l.at, u.name AS actor,
+            SELECT l.id, l.user_id, l.action, l.entity, l.entity_id, l.at, l.at_verified, u.name AS actor,
                    CAST(l."before" AS TEXT) AS before_text, CAST(l."after" AS TEXT) AS after_text
             {records}
-            ORDER BY l.at {order}, l.id {order} LIMIT :limit OFFSET :offset
+            ORDER BY l.at_verified DESC, l.at {order}, l.id {order} LIMIT :limit OFFSET :offset
         """, params)
         items = []
         for row in rows:

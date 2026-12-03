@@ -203,14 +203,14 @@ def export_source_funnel():
     with store.atomic():
         user = admin(connection=connection)
         rows = audited_source_report(store, user, now())
-    body = io.StringIO()
-    writer = csv.writer(body)
-    writer.writerow(("Source", "Discovered", "Scored", "Assigned", "Worked", "Positive", "Delivered", "Credits"))
-    for row in rows:
-        writer.writerow(row.values())
-    return Response(body.getvalue(), mimetype="text/csv", headers={
-        "Content-Disposition": "attachment; filename=nunify-source-funnel.csv",
-    })
+        body = io.StringIO()
+        writer = csv.writer(body)
+        writer.writerow(("Source", "Discovered", "Scored", "Assigned", "Worked", "Positive", "Delivered", "Credits"))
+        for row in rows:
+            writer.writerow(row.values())
+        return Response(body.getvalue(), mimetype="text/csv", headers={
+            "Content-Disposition": "attachment; filename=nunify-source-funnel.csv",
+        })
 
 
 @bp.post("/operations/users/<int:user_id>/quota")

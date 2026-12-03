@@ -1,6 +1,6 @@
 """Admin workspace for reading and filtering the persisted audit log."""
 
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from flask import Blueprint, abort, g, render_template, request
@@ -45,21 +45,27 @@ def index():
     sort = "oldest" if request.args.get("sort") == "oldest" else "newest"
     size = request.args.get("page_size", 25, type=int)
     store = SqlAuditLogReadStore(db())
+    actors = store.actors()
+    actions = store.actions()
     action = request.args.get("action", "").strip()
+    if actor is not None and all(row["id"] != actor for row in actors):
+        abort(400, "Choose a user from the audit log filter.")
+    if action and action not in actions:
+        abort(400, "Choose an action from the audit log filter.")
     search = request.args.get("search", "").strip()
     items, pagination = store.page(
         user=actor, action=action, start_at=start_at, end_at=end_at, search=search,
         sort=sort, page=request.args.get("page", 1, type=int), size=size if size in (25, 50, 100) else 25,
     )
     for item in items:
-        item["actor"] = item["actor"] or f"User #{item['user_id']}"
-        try:
+        item["local_at"] = None
+        if item["at_verified"]:
             value = datetime.fromisoformat(item["at"])
-            if value.tzinfo is None:
-                value = value.replace(tzinfo=timezone.utc)
-            item["local_at"] = value.astimezone(zone).strftime("%Y-%m-%d %H:%M:%S")
-        except (ValueError, OverflowError):
-            item["local_at"] = item["at"]
-    return render_template("audit_log.html", items=items, pagination=pagination, actors=store.actors(),
-                           actions=store.actions(), selected_actor=selected_actor, selected_action=action,
+            try:
+                item["local_at"] = value.astimezone(zone).isoformat(sep=" ", timespec="seconds")
+            except OverflowError:
+                # An extreme UTC timestamp may have no representable local date.
+                item["local_at"] = value.isoformat(sep=" ", timespec="seconds")
+    return render_template("audit_log.html", items=items, pagination=pagination, actors=actors,
+                           actions=actions, selected_actor=str(actor or ""), selected_action=action,
                            start=start, end=end, search=search, sort=sort, timezone_name=user["timezone"])

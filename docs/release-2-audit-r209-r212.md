@@ -43,6 +43,21 @@ For the December 2, 2026 implementation, evidence for each criterion, and demo s
 | R2-12.2 | Logged: exports, deletes, merges, reassignments, role changes, suppression changes, config changes, Mark Positive | Partial | `account_export_store.py`, `record_deletion_store.py`, `account_merge_store.py`, `assignment_store.py`, `team_store.py`, `growth_store.py`, and `handoff_store.py` use the shared ledger. `test_r201_team_roles`, `test_bulk_assignment`, `test_r102_merge`, and `test_sales_extensions` cover several actions. | Existing action-specific payloads are inconsistent. Record the entity and before/after at each mutation boundary and manually verify representative rows. |
 | R2-12.3 | Admin view with filters by user, action and date | Not Implemented | The released navigation and route registry expose Team, Operations and Suppression without a dedicated audit log view. | Add an Admin-only searchable, filtered, paginated read view and test direct access denial. |
 
+### R2-12.2 producer verification
+
+For each of the eight action families, verify the actor, affected entity and recorded change through an application entry point. A preview, refusal or rolled-back write must leave the existing success count intact. Replaying a completed merge or Mark Positive operation must leave its single recorded event intact. Each successful CSV download must identify its authorized scope and row count, and an exception during CSV construction must roll back the export event. Verify the structured merge and Mark Positive snapshots against the actual account and person changes. Use disposable companies, contacts and an offline handoff.
+
+| Sensitive action | Application path and audit evidence |
+| --- | --- |
+| Export | Account CSV uses `crm_core/account_exports.py` for Admin and team-scoped Manager exports. Admin source-report CSV uses `crm_core/growth.py`. Compare actor, export scope and row count to the downloaded CSV. |
+| Soft delete | Both account and individual contact deletion use `record_deletion_store.py`. Verify the matching entity ID and deletion state. A simulated audit-write failure must roll back the deletion and both logs. |
+| Merge | The preview and confirmation use `account_merge_store.py`. Only a committed merge logs retired IDs, the survivor and linked-record counts. |
+| Reassign | Manual and bulk transfers and imported allocations use the assignment store. Direct task transfers use `work_store.py`. The audit identifies the entity and both owners where recorded. |
+| Role change | Admin Team uses `team_store.py` to record the affected user and old and new roles. |
+| Suppression | Manual and CSV rules, contact opt-outs and campaign bounce or opt-out writes share `workflow_store.save_suppression_rule`. Manual removal uses `crm_core/growth.py`. Reinstatement preserves the prior removed state. |
+| Config | Team membership, quota and qualification changes use `crm_core/account_exports.py` and `crm_core/growth.py`. Source policy, schedule, key and promotion changes use `crm_core/source_runs.py` and `scraper_intake_store.py`. Rotation and revocation snapshots show key activation state only. |
+| Mark Positive | `crm_core/handoffs.py` logs the handoff, actor, account stage and outreach status in the transaction that changes the account and contact. A refused or repeated request leaves the success count unchanged. |
+
 ## Demo gate at baseline
 
 - Quota denial and local date are covered in code, with display and exact reset evidence open.

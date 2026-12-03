@@ -69,6 +69,71 @@ class AuditLogUiTest(unittest.TestCase):
         self.assertEqual(self.admin.get(PAGE + "?from=2026-02-30").status_code, 400)
         self.assertEqual(self.admin.get(PAGE + "?from=2026-12-03&to=2026-12-02").status_code, 400)
 
+    def test_actor_filter_distinguishes_duplicate_names_and_includes_inactive_actor(self):
+        admin_id, manager_id = (self.users[role]["id"] for role in ("admin", "manager"))
+        with closing(connect(self.database)) as db, transaction(db):
+            db.execute("UPDATE users SET name = 'Casey' WHERE id IN (?, ?)", (admin_id, manager_id))
+            db.execute("UPDATE users SET active = 0 WHERE id = ?", (manager_id,))
+            self.add_row(db, 701, "first-change", "2026-12-02T09:00:00.000000+00:00")
+            self.add_row(db, 702, "second-change", "2026-12-02T10:00:00.000000+00:00", actor="manager")
+        page = self.admin.get(PAGE, query_string={"user": f"0{manager_id}"})
+        self.assertEqual(page.status_code, 200)
+        self.assertNotIn(b"first-change", page.data)
+        self.assertIn(b"second-change", page.data)
+        self.assertIn(f'value="{manager_id}" selected>Casey (#{manager_id})'.encode(), page.data)
+        self.assertIn(f'value="{admin_id}">Casey (#{admin_id})'.encode(), page.data)
+        self.assertIn(f"Casey (#{manager_id}) - Account".encode(), page.data)
+
+    def test_unknown_actor_and_action_show_invalid_filter_error(self):
+        for filters, message in (({"user": 999995}, "Choose a user"), ({"action": "unlisted"}, "Choose an action")):
+            with self.subTest(filters=filters):
+                response = self.admin.get(PAGE, query_string=filters)
+                self.assertEqual(response.status_code, 400)
+                self.assertIn(message.encode(), response.data)
+
+    def test_previous_admin_session_cannot_reopen_a_filtered_page_after_access_changes(self):
+        actor = self.users["admin"]["id"]
+        with closing(connect(self.database)) as db, transaction(db):
+            self.add_row(db, 703, "admin-only-row", "2026-12-02T09:00:00.000000+00:00")
+        url = PAGE + "?action=account_deleted"
+        self.assertIn(b"admin-only-row", self.admin.get(url).data)
+        with closing(connect(self.database)) as db, transaction(db):
+            db.execute("UPDATE users SET role = 'manager' WHERE id = ?", (actor,))
+        denied = self.admin.get(url)
+        self.assertEqual(denied.status_code, 403)
+        self.assertNotIn(b"admin-only-row", denied.data)
+        with closing(connect(self.database)) as db, transaction(db):
+            db.execute("UPDATE users SET active = 0 WHERE id = ?", (actor,))
+        self.assertEqual(self.admin.get(url).location, "/login")
+
+    def test_fall_back_day_shows_each_repeated_hour_with_its_offset(self):
+        with closing(connect(self.database)) as db, transaction(db):
+            db.execute("UPDATE users SET timezone = 'America/New_York' WHERE id = ?", (self.users["admin"]["id"],))
+            self.add_row(db, 704, "first-hour", "2026-11-01T05:30:00.000000+00:00")
+            self.add_row(db, 705, "second-hour", "2026-11-01T06:30:00.000000+00:00")
+            self.add_row(db, 706, "next-midnight", "2026-11-02T05:00:00.000000+00:00")
+        page = self.admin.get(PAGE + "?from=2026-11-01&to=2026-11-01&sort=oldest")
+        self.assertLess(page.data.index(b"first-hour"), page.data.index(b"second-hour"))
+        self.assertNotIn(b"next-midnight", page.data)
+        self.assertIn(b"2026-11-01 01:30:00-04:00", page.data)
+        self.assertIn(b"2026-11-01 01:30:00-05:00", page.data)
+
+    def test_unverified_historical_time_has_a_label_and_is_outside_date_filters(self):
+        with closing(connect(self.database)) as db, transaction(db):
+            self.add_row(db, 707, "verified-entity", "2026-12-02T09:00:00.000000+00:00")
+            self.add_row(db, 708, "unknown-entity", "2026-12-02 09:00")
+            db.execute("UPDATE audit_log SET at_verified = 0 WHERE id = 708")
+        for order in ("oldest", "newest"):
+            with self.subTest(order=order):
+                page = self.admin.get(PAGE + "?search=-entity&sort=" + order)
+                self.assertLess(page.data.index(b"verified-entity"), page.data.index(b"unknown-entity"))
+                self.assertIn(b"Time unverified", page.data)
+                self.assertIn(b"2026-12-02 09:00", page.data)
+                self.assertNotIn(b'datetime="2026-12-02 09:00"', page.data)
+        filtered = self.admin.get(PAGE + "?from=2026-12-02&to=2026-12-02")
+        self.assertIn(b"verified-entity", filtered.data)
+        self.assertNotIn(b"unknown-entity", filtered.data)
+
     def test_r2123_search_pagination_sort_and_snapshot_escaping(self):
         with closing(connect(self.database)) as db, transaction(db):
             for number in range(27):
