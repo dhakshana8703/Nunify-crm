@@ -60,7 +60,8 @@ class CreditSettlementTest(unittest.TestCase):
     def test_r108_fractional_charge_survives_failed_publication_and_cannot_retry(self):
         with closing(connect(self.database)) as db:
             account = self.prepare_live(db, "confirmed-charge", unlock=True)
-            provider = self.provider({"credits": "0.75", "email": "sam@confirmed-charge.example"})
+            provider = self.provider({"credits": "0.75", "email": "sam@confirmed-charge.example",
+                                      "email_verified": True})
             with patch.object(SqlGrowthStore, "save_unlocked_email", side_effect=sqlite3.OperationalError):
                 job_id = enrich_one(db, provider, clock=lambda: OBSERVED)
             store = SqlGrowthStore(db)

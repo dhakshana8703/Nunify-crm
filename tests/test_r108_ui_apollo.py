@@ -6,13 +6,14 @@ from decimal import Decimal
 from unittest.mock import Mock
 
 from app import create_app
-from crm_core.growth import request_enrichment
+from crm_core.growth import enrich_next, request_enrichment
 from crm_store import connect
 from growth_store import SqlGrowthStore
+from legacy_contact_store import APOLLO_LEADS_SCHEMA
 from test_postgres_pilot import PostgresDatabase, TEST_URL
 import test_r106_stages
 import test_r108_credit_reporting
-from workflow_store import save_suppression_rule, transaction
+from workflow_store import audit, save_suppression_rule, transaction
 
 
 OBSERVED = test_r106_stages.OBSERVED
@@ -52,6 +53,182 @@ class ApolloUiTest(unittest.TestCase):
         client = test_r108_credit_reporting.CreditReportingTest.login(self, name)
         self.assertEqual(client.get("/today").status_code, 200)
         return client
+
+    def imported_candidate(self, db, account_id, provider_id, name, domain):
+        db.execute(APOLLO_LEADS_SCHEMA)
+        person_id = db.execute(
+            "INSERT INTO people(account_id, name, origin) VALUES (?, ?, 'apollo')", (account_id, name)
+        ).lastrowid
+        db.execute("""
+            INSERT INTO cvent_apollo_leads(apollo_id, person_id, legacy_company_id, company_domain, imported_at)
+            VALUES (?, ?, 88, ?, ?)
+        """, (provider_id, person_id, domain, OBSERVED.isoformat()))
+        return person_id
+
+    def test_saved_candidates_at_50_can_be_unlocked_individually_without_search(self):
+        self.app.config["APOLLO_ALLOW_PAID"] = True
+        with closing(connect(self.database)) as db, transaction(db):
+            target = self.qualified(db, "saved-members")
+            db.execute("UPDATE qualifications SET score = 50 WHERE account_id = ?", (target,))
+            people = [self.imported_candidate(db, target, f"saved-{i}", name, "team.saved-members.example")
+                      for i, name in enumerate(("Avery Ex***e", "Bailey", "Casey", "Devon"))]
+        seller = self.login("riya")
+        page = seller.get(f"/accounts/{target}").data.decode()
+        contacts = page.split('id="contacts-heading"', 1)[1].split("</section>", 1)[0]
+        self.assertEqual(contacts.count('name="person_id"'), 4)
+        self.assertNotIn("Find contacts with Apollo", page)
+        self.assertIn("Find contacts with Apollo", self.login("manager").get(f"/accounts/{target}").data.decode())
+        self.assertEqual(self.submit(seller, target).status_code, 403)
+        self.provider.assert_not_called()
+        self.provider.return_value = {"credits": 1, "name": "Avery Example", "email": "avery@saved-members.example",
+                                      "email_verified": True}
+        self.assertEqual(self.submit(seller, target, person_id=people[0]).status_code, 303)
+        self.assertEqual(self.submit(seller, target, person_id=people[0]).status_code, 303)
+        self.provider.assert_called_once()
+        self.assertEqual(self.provider.call_args.args[0]["apollo_person_id"], "saved-0")
+        page = seller.get(f"/accounts/{target}").data.decode()
+        self.assertIn("Avery Example", page)
+        self.assertNotIn("Avery Ex***e", page)
+        self.assertIn("Unlock Bailey", page)
+        with closing(connect(self.database)) as db:
+            rows = db.execute("SELECT id, unlocked FROM people WHERE account_id = ? ORDER BY id", (target,)).fetchall()
+            self.assertEqual([tuple(row) for row in rows], list(zip(people, (1, 0, 0, 0))))
+            self.assertEqual([tuple(row) for row in db.execute("SELECT person_id, credits FROM credit_ledger")],
+                             [(people[0], 1)])
+
+    def test_unverified_or_duplicate_identity_and_dnc_cannot_unlock(self):
+        self.app.config["APOLLO_ALLOW_PAID"] = True
+        with closing(connect(self.database)) as db, transaction(db):
+            target = self.qualified(db, "identity-check")
+            peer = self.qualified(db, "other-identity")
+            wrong = self.imported_candidate(db, target, "wrong", "Wrong employer", "elsewhere.example")
+            conflict = self.imported_candidate(db, target, "historical", "Conflicting identity", "identity-check.example")
+            db.execute("UPDATE people SET apollo_person_id = 'different' WHERE id = ?", (conflict,))
+            duplicate = self.imported_candidate(db, target, "duplicated", "Duplicate", "identity-check.example")
+            db.execute("UPDATE people SET apollo_person_id = '' WHERE id = ?", (duplicate,))
+            self.candidate(db, peer, "duplicated")
+            dnc = self.imported_candidate(db, target, "dnc", "Restricted candidate", "identity-check.example")
+            db.execute("UPDATE people SET do_not_contact = 1 WHERE id = ?", (dnc,))
+        seller = self.login("riya")
+        page = seller.get(f"/accounts/{target}?show_suppressed=1").data.decode()
+        self.assertIn("No verified Apollo match", page)
+        for person_id in (wrong, conflict, duplicate, dnc):
+            self.assertNotIn(f'name="person_id" value="{person_id}"', page)
+            self.assertEqual(self.submit(seller, target, person_id=person_id).status_code, 409)
+        self.provider.assert_not_called()
+
+    def test_search_keeps_distinct_people_and_reuses_exact_imported_match(self):
+        with closing(connect(self.database)) as db, transaction(db):
+            target = self.qualified(db, "search-page")
+            imported = self.imported_candidate(db, target, "saved", "Saved Name", "search-page.example")
+            stale = self.candidate(db, target, "deleted")
+            db.execute("UPDATE people SET deleted_at = ? WHERE id = ?", (OBSERVED.isoformat(), stale))
+            dnc = self.imported_candidate(db, target, "dnc", "Restricted", "search-page.example")
+            db.execute("UPDATE people SET do_not_contact = 1 WHERE id = ?", (dnc,))
+        def hit(identifier):
+            return {"apollo_person_id": identifier, "name": "Shared Name", "title": "Head of Events"}
+        self.provider.return_value = {"credits": 0, "candidates": [
+            hit(i) for i in ("saved", "new", "new", "last", "deleted", "dnc")]}
+        seller = self.login("riya")
+        for _ in range(2):
+            self.assertEqual(self.submit(seller, target).status_code, 303)
+        self.provider.assert_called_once()
+        page = seller.get(f"/accounts/{target}").data.decode()
+        self.assertIn("Contact search complete", page)
+        self.assertNotIn("Find contacts with Apollo", page)
+        with closing(connect(self.database)) as db:
+            rows = db.execute("""SELECT id, name, apollo_person_id, unlocked FROM people WHERE account_id = ?
+                                 AND deleted_at IS NULL ORDER BY id""", (target,)).fetchall()
+            self.assertEqual([r["apollo_person_id"] for r in rows], ["saved", None, "new", "last"])
+            self.assertEqual((rows[0]["id"], rows[0]["name"]), (imported, "Saved Name"))
+            self.assertFalse(any(r["unlocked"] for r in rows))
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM credit_ledger").fetchone()[0], 0)
+
+    def test_reveal_preserves_manual_name_complete_name_and_missing_full_name(self):
+        self.app.config["APOLLO_ALLOW_PAID"] = True
+        with closing(connect(self.database)) as db, transaction(db):
+            target = self.qualified(db, "name-policy")
+            people = [self.candidate(db, target, f"name-{i}") for i in range(3)]
+            names = ["Chosen", "Complete Name", "Partial Na***e"]
+            for person_id, name in zip(people, names):
+                db.execute("UPDATE people SET name = ? WHERE id = ?", (name, person_id))
+            admin = db.execute("SELECT id FROM users WHERE role = 'admin'").fetchone()[0]
+            audit(db, admin, target, "contact_edit", {"person_id": people[0], "fields": ["name"]}, OBSERVED)
+        seller = self.login("riya")
+        for i, person_id in enumerate(people):
+            self.provider.return_value = {"credits": 1, "email": f"fixture{i}@name-policy.example",
+                                          "email_verified": True}
+            if i < 2:
+                self.provider.return_value["name"] = "Provider Name"
+            self.assertEqual(self.submit(seller, target, person_id=person_id).status_code, 303)
+        with closing(connect(self.database)) as db:
+            self.assertEqual([tuple(r) for r in db.execute(
+                "SELECT name, unlocked FROM people WHERE account_id = ? ORDER BY id", (target,)
+            )], [(n, 1) for n in names])
+        self.assertIn("Full name unavailable in saved details", seller.get(f"/accounts/{target}").data.decode())
+
+    def test_change_of_employer_during_paid_request_rejects_publication_and_repeat(self):
+        self.app.config["APOLLO_ALLOW_PAID"] = True
+        with closing(connect(self.database)) as db, transaction(db):
+            target = self.qualified(db, "changed-employer")
+            person_id = self.imported_candidate(db, target, "employee", "Avery", "changed-employer.example")
+
+        def employer_changed(job, *, idempotency_key):
+            with closing(connect(self.database)) as db, transaction(db):
+                db.execute("UPDATE cvent_apollo_leads SET company_domain = 'another.example' WHERE person_id = ?",
+                           (person_id,))
+            return {"credits": 1, "email": "fixture@changed-employer.example", "email_verified": True,
+                    "name": "Avery Example"}
+
+        self.provider.side_effect = employer_changed
+        seller = self.login("riya")
+        self.assertEqual(self.submit(seller, target, person_id=person_id).status_code, 303)
+        self.assertEqual(self.submit(seller, target, person_id=person_id).status_code, 409)
+        self.provider.assert_called_once()
+        with closing(connect(self.database)) as db:
+            person = SqlGrowthStore(db).person(target, person_id)
+            self.assertFalse(person["unlocked"] or person["email"])
+            self.assertEqual(person["name"], "Avery")
+            self.assertEqual(db.execute("SELECT state FROM credit_jobs").fetchone()[0], "blocked")
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM credit_ledger").fetchone()[0], 1)
+
+    def test_worker_cannot_substitute_a_changed_imported_id_after_reservation(self):
+        with closing(connect(self.database)) as db:
+            store = SqlGrowthStore(db)
+            with transaction(db):
+                target = self.qualified(db, "pending-identity")
+                person_id = self.imported_candidate(db, target, "selected", "Avery", "pending-identity.example")
+                db.execute("UPDATE people SET apollo_person_id = '' WHERE id = ?", (person_id,))
+                actor = db.execute("SELECT * FROM users WHERE email = 'riya@example.test'").fetchone()
+                account = store.account(target, OBSERVED.date().isoformat())
+                self.assertTrue(request_enrichment(store, account, person_id, actor, observed=OBSERVED))
+            with transaction(db):
+                db.execute("UPDATE cvent_apollo_leads SET apollo_id = 'different' WHERE person_id = ?", (person_id,))
+            job = enrich_next(store, self.provider, clock=lambda: OBSERVED)
+            self.assertEqual(store.credit_job(job)["state"], "blocked")
+            self.assertFalse(store.person(target, person_id)["unlocked"])
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM credit_ledger").fetchone()[0], 0)
+        self.provider.assert_not_called()
+
+    def test_unverified_result_keeps_candidate_locked_explains_outcome_and_counts_confirmed_charge_once(self):
+        self.app.config["APOLLO_ALLOW_PAID"] = True
+        with closing(connect(self.database)) as db, transaction(db):
+            target = self.qualified(db, "no-verified-email")
+            person_id = self.candidate(db, target)
+        self.provider.return_value = {"credits": 1, "email": "unconfirmed@no-verified-email.example",
+                                      "email_verified": False, "name": "Unconfirmed Name"}
+        seller = self.login("riya")
+        for _ in range(2):
+            self.assertEqual(self.submit(seller, target, person_id=person_id).status_code, 303)
+        self.provider.assert_called_once()
+        page = seller.get(f"/accounts/{target}").data.decode()
+        contacts = page.split('id="contacts-heading"', 1)[1].split("</section>", 1)[0]
+        self.assertIn("Apollo returned no verified company email.", contacts)
+        self.assertNotIn("Unlock Sam Example", contacts)
+        self.assertNotIn("unconfirmed@no-verified-email.example", page)
+        with closing(connect(self.database)) as db:
+            self.assertFalse(SqlGrowthStore(db).person(target, person_id)["unlocked"])
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM credit_ledger").fetchone()[0], 1)
 
     def submit(self, client, account_id, **fields):
         return self.post(client, f"/accounts/{account_id}/enrich", **fields)

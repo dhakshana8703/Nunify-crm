@@ -13,7 +13,7 @@ from crm_core.growth import (
     account_credit_access, add_suppression_rules, audited_source_report, change_daily_quota, change_qualification_rules,
     enrich_next, fit_satisfies, local_day, manual_qualification, queue_enrichment, queue_qualification_job,
     remove_suppression_rule, request_enrichment, require_admin, retry_enrichment, retry_qualification_job, run_qualification_batch,
-    score_qualification, select_credit_job,
+    repeatable_search_id, score_qualification, select_credit_job, unlock_unavailable,
 )
 from crm_core.suppression_metadata import REASON_LABELS
 from growth_store import OfflineApollo, SqlGrowthStore, initialize
@@ -131,17 +131,30 @@ def web_enrichment_provider(person_id):
     return current_app.config["APOLLO_PROVIDER"]
 
 
-def account_context(connection, account_id, user):
+def account_context(connection, account_id, user, contacts=()):
     store = SqlGrowthStore(connection)
     qualification = store.qualification(account_id)
     config = store.rules()
     apollo = apollo_web_status()
+    latest_search = store.latest_search(account_id) if apollo and apollo["ready"] else None
+    access = account_credit_access(store, user, qualification, config, observed=now() if user["role"] == "sdr" else None)
+    unlocks = {}
+    if contacts:
+        identities = store.candidate_ids(account_id)
+        jobs = store.unlock_jobs(account_id)
+        for contact in contacts:
+            person_id = contact["id"]
+            provider_id = identities.get(person_id)
+            if not contact["unlocked"] and (provider_id or contact["origin"] in {"apollo", "apollo_cvent", "apollo_offline"}):
+                unlocks[person_id] = unlock_unavailable(contact, provider_id, jobs.get(person_id), access, apollo, user["id"])
     return {
         "qualification": dict(qualification, signals=json.loads(qualification["signals"])) if qualification else None,
         "jobs": store.account_jobs(account_id),
         "apollo": apollo,
-        "previous_search_id": store.empty_search_job_id(account_id) if apollo and apollo["ready"] else None,
-        **account_credit_access(store, user, qualification, config, observed=now() if user["role"] == "sdr" else None),
+        "unlocks": unlocks,
+        "previous_search_id": repeatable_search_id(latest_search),
+        "search_completed": latest_search is not None and latest_search["state"] == "done",
+        **access,
     }
 
 

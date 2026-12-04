@@ -4,7 +4,7 @@
     {% if growth.qualification %}<span class="count-tag">{{ growth.qualification.score }} points</span>{% endif %}
   </header>
   <div class="workflow-panel-body">
-    {% if growth.remaining is not none %}<p>{{ growth.remaining }} credits available in your daily quota.</p>{% endif %}
+    {% if growth.remaining is not none %}<p>{{ growth.remaining|credit_amount }} credits available in your daily quota.</p>{% endif %}
     {% if growth.qualification %}
       <p>Reviewed <time datetime="{{ growth.qualification.observed_at }}">{{ growth.qualification.observed_at[:10] }}</time></p>
       <ul class="workflow-list">
@@ -31,6 +31,8 @@
     {% if growth.can_enrich and work.can_work and not work.blocked %}
       {% if growth.apollo and not growth.apollo.ready %}
         <p>Apollo needs to be configured for this CRM.</p>
+      {% elif growth.search_completed and not growth.previous_search_id %}
+        <p>Contact search complete. <a class="text-link" href="#contacts-heading">View saved contacts</a></p>
       {% elif growth.can_approve or growth.qualification.score >= growth.auto_at %}
         <form class="workflow-form" method="post" action="{{ url_for('growth_ops.enrich', account_id=account.id) }}">
           <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -40,17 +42,10 @@
           <button type="submit">{{ 'Search again with Apollo' if growth.previous_search_id else 'Find contacts with Apollo' if growth.apollo else 'Queue contact search' }}</button>
         </form>
       {% else %}<p>Contact search requires manager approval.</p>{% endif %}
-      {% if not growth.apollo or (growth.apollo.ready and growth.apollo.paid) %}
-        {% for contact in contacts if (contact.apollo_person_id or (not growth.apollo and contact.origin == 'apollo_offline')) and not contact.unlocked and not contact.blocked %}
-          <form class="workflow-form" method="post" action="{{ url_for('growth_ops.enrich', account_id=account.id) }}">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-            <input type="hidden" name="person_id" value="{{ contact.id }}">
-            <button type="submit">Unlock {{ contact.name }}</button>
-          </form>
-        {% endfor %}
-      {% elif growth.apollo.ready %}
+      {% if growth.apollo and growth.apollo.ready and not growth.apollo.paid %}
         <p>Paid Apollo email unlock is disabled.</p>
       {% endif %}
+      {% if growth.unlocks and not growth.search_completed %}<a class="text-link" href="#contacts-heading">View saved contacts and unlock options</a>{% endif %}
     {% endif %}
     {% if growth.jobs %}
       <ul class="workflow-list">

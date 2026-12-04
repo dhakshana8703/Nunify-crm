@@ -156,7 +156,7 @@ def create_app(database_path=None, *, demo=False):
             context["cvent_contact_evidence"] = contact_evidence
             account["owner"] = account["owner_name"] or account["owner"]
             context["sales"] = sales_extensions.account_context(db(), account_id, g.crm_user)
-            context["growth"] = growth_ops.account_context(db(), account_id, g.crm_user)
+            context["growth"] = growth_ops.account_context(db(), account_id, g.crm_user, context["contacts"])
             context["additional_evidence"] = source_ops.evidence_for_account(db(), account_id)
             context["account_sources"] = source_ops.account_sources(db(), (account_id,)).get(account_id, ())
         return render_template(

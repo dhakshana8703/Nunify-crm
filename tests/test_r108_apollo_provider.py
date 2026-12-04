@@ -30,8 +30,8 @@ class ApolloProviderTest(unittest.TestCase):
              "organization": {"primary_domain": "elsewhere.example"}},
             {"id": "person-123", "first_name": "Avery", "last_name_obfuscated": "Ex***e",
              "title": "Head of Events", "email": "unexpected@example.org"}]}''')
-        self.assertEqual(self.call(self.search), {"credits": 0, "apollo_person_id": "person-123",
-                                                 "name": "Avery Ex***e", "title": "Head of Events"})
+        self.assertEqual(self.call(self.search), {"credits": 0, "candidates": [
+            {"apollo_person_id": "person-123", "name": "Avery Ex***e", "title": "Head of Events"}]})
         request = self.transport.call_args.args[0]
         url = urlsplit(request.full_url)
         self.assertEqual((request.get_method(), url.scheme, url.netloc, url.path),
@@ -50,7 +50,7 @@ class ApolloProviderTest(unittest.TestCase):
              "organization": {"primary_domain": "members.example.org"}}]}''')
         titles = ["Director of Meetings and Events", "Executive Director"]
         self.assertEqual(self.call(dict(self.search, titles=titles)), {
-            "credits": 0, "apollo_person_id": "current", "name": "Avery", "title": "Executive Director",
+            "credits": 0, "candidates": [{"apollo_person_id": "current", "name": "Avery", "title": "Executive Director"}],
         })
         query = parse_qs(urlsplit(self.transport.call_args.args[0].full_url).query)
         self.assertEqual(query["person_titles[]"], titles)
@@ -64,6 +64,28 @@ class ApolloProviderTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.call(dict(self.search, titles=titles))
         self.transport.assert_not_called()
+
+    def test_one_search_page_returns_every_distinct_same_company_candidate(self):
+        self.use_response(b'''{"people":[
+            {"id":"one","name":"Alex","title":"Director"},
+            {"id":"other","name":"Elsewhere","organization":{"primary_domain":"other.org"}},
+            {"id":"two","first_name":"Morgan","title":"VP","email":"private@example.org"},
+            {"id":"one","name":"Duplicate"}, {"id":"incomplete"}]}''')
+        result = self.call(self.search)
+        self.assertEqual(result, {"credits": 0, "candidates": [
+            {"apollo_person_id": "one", "name": "Alex", "title": "Director"},
+            {"apollo_person_id": "two", "name": "Morgan", "title": "VP"}]})
+        self.transport.assert_called_once()
+
+    def test_unlock_returns_only_the_verified_persons_actual_full_name(self):
+        for fields, expected in (
+                ('"name":"Avery Example"', "Avery Example"),
+                ('"name":"Avery Ex***e","first_name":"Avery","last_name":"Example"', "Avery Example"),
+                ('"first_name":"Avery","last_name_obfuscated":"Ex***e"', None)):
+            with self.subTest(fields=fields):
+                self.use_response(('{"credits_consumed":1,"matches":[{"id":"person-123",'
+                                   '"email":"avery@example.org","email_status":"verified",' + fields + '}]}').encode())
+                self.assertEqual(self.call(self.unlock).get("name"), expected)
 
     def test_r1082_exact_person_unlock_preserves_fraction_and_disables_other_reveals(self):
         self.use_response(b'''{"credits_consumed": 0.125, "matches": [{"id":"person-123",
@@ -85,7 +107,7 @@ class ApolloProviderTest(unittest.TestCase):
         self.use_response(b'{"credits_consumed": 0, "matches": [null]}')
         self.assertEqual(self.call(self.unlock), {"credits": 0})
         self.use_response(b'{"people": []}')
-        self.assertEqual(self.call(self.search), {"credits": 0})
+        self.assertEqual(self.call(self.search), {"credits": 0, "candidates": []})
 
     def test_r1082_confirmed_charge_survives_email_identity_rejections(self):
         rejected = {

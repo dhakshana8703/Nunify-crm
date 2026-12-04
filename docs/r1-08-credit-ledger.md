@@ -39,3 +39,17 @@ Verify these checks on disposable databases with mocked Apollo responses. Enable
 
 - **R1-08.2d.** Live People Search sends the account's verified root domain and multiple P1 titles from Goutham's organization personas. For associations, use leadership, meetings, events, education and conference roles. Use event leadership titles when the organization type is unknown. Retain explicitly configured title selections and the offline simulation's existing title. A verified match remains scoped to the same company, and a free search records zero credits.
 - **R1-08.2e.** The account page offers **Search again with Apollo** after its latest free search completed without a usable contact. The action references that empty result, creates one new search per submitted result, and preserves the previous job. A stale click, an active search, a charged job or an email unlock cannot become a new search through this form. Apply the existing eligibility, account scope and suppression rules. Verify with a stale duplicate form, a matching response following an empty response, and the existing unlock safeguards.
+
+## Saved candidates on the account page
+
+The CDMMEDIA walkthrough clarified the account workflow for R1-08.2, R2-01 and R2-09. A new company search and an individual email unlock are separate actions.
+
+| Check | Observable pass condition |
+| --- | --- |
+| R1-08.2f | On an assigned, eligible 50-point company, the SDR sees each eligible saved candidate's unlock action beside that contact. A Manager can run a new search. The SDR can unlock an existing candidate within quota. Both the UI and the worker accept an existing Apollo ID or a verified imported ID for the same person and organization. A missing, conflicting or wrong-company identity cannot trigger a charge. Show the reason when an action is unavailable. |
+| R1-08.2g | One free search retains all distinct usable candidates returned on the requested page. Match an existing person by stable provider identity, keep their saved details, skip conflicting or retired identities and create a locked contact for each new match. Searching never unlocks a contact. |
+| R1-08.2h | Unlock affects only the selected person. When Apollo confirms their identity and verified work email, replace an incomplete provider name with the supplied full name. Keep an existing full or manually edited name. When Apollo omits a full name, retain the saved one. Reopening an account or repeating a completed unlock adds no charge. The app never infers names from an email address. |
+
+Verify with signed-in users, a four-candidate imported fixture, fabricated provider responses and disposable databases. Include account permissions, suppression, Do Not Contact, quota, replay, and previously unlocked records.
+
+After a successful hosted search, show that the search finished and link to the saved contacts. A completed paid unlock with no verified email shows its outcome beside the person. Opening either result is free. A masked name on an older unlock remains identifiable as incomplete.

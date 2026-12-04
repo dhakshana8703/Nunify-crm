@@ -86,6 +86,7 @@ class ApolloProvider:
         people = result.get("people")
         if not isinstance(people, list):
             raise ApolloResponseError("Apollo did not return a candidate list.")
+        candidates = {}
         for person in people:
             if not isinstance(person, dict) or not _organization_matches(person, domain):
                 continue
@@ -93,11 +94,11 @@ class ApolloProvider:
             name = text_value(person.get("name")) or " ".join(filter(None, (
                 text_value(person.get("first_name")), text_value(person.get("last_name_obfuscated")),
             )))
-            if person_id and name:
+            if person_id and name and person_id not in candidates:
                 fallback_title = titles[0] if len(titles) == 1 else ""
-                return {"credits": 0, "apollo_person_id": person_id, "name": name,
-                        "title": text_value(person.get("title")) or fallback_title}
-        return {"credits": 0}
+                candidates[person_id] = {"apollo_person_id": person_id, "name": name,
+                                         "title": text_value(person.get("title")) or fallback_title}
+        return {"credits": 0, "candidates": list(candidates.values())}
 
     def _unlock(self, domain, person_id):
         if not person_id:
@@ -119,4 +120,9 @@ class ApolloProvider:
                     and EMAIL_WITH_DOMAIN.fullmatch(email) and "\x00" not in email
                     and root_domain(email) == domain and _organization_matches(person, domain)):
                 confirmed.update(email=email, email_verified=True)
+                first, last = text_value(person.get("first_name")), text_value(person.get("last_name"))
+                for name in (text_value(person.get("name")), f"{first} {last}" if first and last else ""):
+                    if 1 < len(name.split()) and len(name) <= 180 and "*" not in name and name.isprintable():
+                        confirmed["name"] = name
+                        break
         return confirmed

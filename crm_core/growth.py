@@ -93,6 +93,9 @@ class GrowthStore(Protocol):
     def account_relation(self, account, actor, observed): ...
     def restriction_for(self, account_id, person_id=None, *, candidate_email=None): ...
     def person(self, account_id, person_id): ...
+    def candidate_ids(self, account_id, person_id=None): ...
+    def bind_candidate_id(self, account_id, person_id, provider_id): ...
+    def name_was_edited(self, person_id): ...
     def has_credit_job(self, account_id, action, person_id): ...
     def empty_search_job_id(self, account_id): ...
     def daily_quota(self, user_id): ...
@@ -105,7 +108,7 @@ class GrowthStore(Protocol):
     def claim_credit_job(self, job, token, expires_at, *, may_spend=False): ...
     def owns_credit_job(self, job_id, token): ...
     def charge_credit(self, job, observed, credits=1, *, confirmed=False): ...
-    def save_unlocked_email(self, person_id, email, *, verified=True): ...
+    def save_unlocked_email(self, person_id, email, *, verified=True, name=None): ...
     def save_enriched_contact(self, account_id, name, title, *, apollo_person_id=None): ...
     def complete_credit_job(self, job_id, note=None): ...
     def fail_credit_job(self, job_id, token, reason): ...
@@ -150,12 +153,13 @@ def require_admin(user):
 
 
 def account_credit_access(store: GrowthStore, user, qualification, config, *, observed):
-    remaining = daily_quota_status(store, user, observed)["remaining"] if user["role"] == "sdr" else None
+    quota = daily_quota_status(store, user, observed) if user["role"] == "sdr" else None
     return {
         "can_approve": user["role"] in STAFF,
         "can_enrich": fit_satisfies(qualification, config),
         "auto_at": config["auto_at"],
-        "remaining": remaining,
+        "remaining": quota["remaining"] if quota else None,
+        "reset": quota["reset"] if quota else None,
     }
 
 
@@ -303,6 +307,50 @@ def _check_enrichment_restriction(store: GrowthStore, account_id, person_id):
         raise GrowthConflict(f"{action} is blocked by suppression ({reason}).")
 
 
+def repeatable_search_id(job):
+    if job and job["state"] == "done" and job["error"] == APOLLO_EMPTY_SEARCH and not job["charged"]:
+        return job["id"]
+    return None
+
+
+def candidate_apollo_id(row):
+    native, imported = row["apollo_person_id"], row["imported_id"]
+    if row["deleted_at"] or row["shared_id"] or not (native or imported):
+        return None
+    domain = root_domain(row["account_domain"])
+    if not domain or is_platform_domain(domain):
+        return None
+    if imported and ((native and native != imported) or root_domain(row["imported_domain"]) != domain):
+        return None
+    return native or imported
+
+
+def unlock_unavailable(person, provider_id, job, access, apollo, actor_id):
+    """Explain the next individual action using the same eligibility and identity as dispatch."""
+    if person["blocked"]:
+        return person["blocked"]
+    if not access["can_enrich"]:
+        return "Email unlock requires a qualified account."
+    if not provider_id and (apollo is not None or person["origin"] != "apollo_offline"):
+        return "No verified Apollo match for this contact and company."
+    resume = job and job["state"] == "queued" and job["actor_id"] == actor_id and not job["reconciliation_required"]
+    if job and not resume:
+        if job["reconciliation_required"]:
+            return "This unlock needs credit reconciliation."
+        if job["state"] == "done":
+            return job["error"] or "This unlock was already processed."
+        if job["state"] == "blocked":
+            return job["error"] or "This unlock is blocked."
+        return f"Email unlock - {job['state']}."
+    if apollo is not None and not apollo["ready"]:
+        return "Apollo needs to be configured for this CRM."
+    if apollo is not None and not apollo["paid"]:
+        return "Paid Apollo email unlock is disabled."
+    if not resume and access["remaining"] is not None and access["remaining"] < 1:
+        return f"{credit_amount_text(access['remaining'])} credits remaining. Resets at {access['reset']}."
+    return None
+
+
 def queue_enrichment(store: GrowthStore, account, person_id, user, *, observed, auto=False, manual_request=False,
                      previous_search_id=None):
     account_id = account["id"]
@@ -314,12 +362,16 @@ def queue_enrichment(store: GrowthStore, account, person_id, user, *, observed, 
         raise GrowthRestricted("A manager must approve enrichment for this score.")
     if not fit_satisfies(qualification, config):
         raise GrowthConflict("Qualify the account before using enrichment credits.")
+    provider_id = None
     if person_id:
         person = store.person(account_id, person_id)
-        if not person or not (person["origin"] == "apollo_offline" or person["apollo_person_id"]):
+        if not person:
             raise GrowthConflict("Choose a contact returned by the enrichment provider.")
         if person["unlocked"]:
             return False
+        provider_id = store.candidate_ids(account_id, person_id).get(person_id)
+        if person["origin"] != "apollo_offline" and not provider_id:
+            raise GrowthConflict("No verified Apollo match for this contact and company.")
     action = "email_unlock" if person_id else "people_search"
     if previous_search_id is not None:
         if person_id or store.empty_search_job_id(account_id) != previous_search_id:
@@ -336,6 +388,8 @@ def queue_enrichment(store: GrowthStore, account, person_id, user, *, observed, 
                                  f"Your quota resets at local midnight on {quota['reset']}.")
     if auto and store.auto_usage(budget_day) >= config["daily_auto_budget"]:
         raise GrowthConflict("Daily automatic enrichment budget reached.")
+    if provider_id and not person["apollo_person_id"]:
+        store.bind_candidate_id(account_id, person_id, provider_id)
     store.reserve_credit_job(dict(account_id=account_id, person_id=person_id, actor_id=user["id"], action=action,
                                   on_day=day, budget_day=budget_day, request_key=uuid4().hex, auto=auto,
                                   observed=observed))
@@ -375,7 +429,7 @@ def select_credit_job(store: GrowthStore, observed, *, live=False, job_id=None):
     config = store.rules()
     for row in store.claimable_credit_jobs(observed, job_id=job_id):
         job = dict(row)
-        if not live and job["apollo_person_id"]:
+        if not live and job["person_id"] and (job["apollo_person_id"] or job["person_origin"] != "apollo_offline"):
             continue
         actor_day = local_day(job, observed).isoformat()
         if job["role"] == "sdr":
@@ -425,9 +479,16 @@ def enrich_next(store: GrowthStore, provider: EnrichmentProvider, *, clock, job_
         if live and (not root_domain(job["domain"]) or is_platform_domain(job["domain"])):
             store.hold_credit_job(job_id, "Apollo requires a verified organization domain.")
             return job_id
-        if live and person_id and not job["apollo_person_id"]:
-            store.hold_credit_job(job_id, "Email unlock requires a saved Apollo person ID.")
-            return job_id
+        if person_id:
+            person = store.person(account_id, person_id)
+            if person is None or person["unlocked"]:
+                store.hold_credit_job(job_id, "The contact is no longer available for an email unlock.")
+                return job_id
+            if live:
+                job["apollo_person_id"] = store.candidate_ids(account_id, person_id).get(person_id)
+                if not job["apollo_person_id"]:
+                    store.hold_credit_job(job_id, "Email unlock requires a saved Apollo person ID for this company.")
+                    return job_id
         token = uuid4().hex
         store.claim_credit_job(job, token, observed + timedelta(minutes=2), may_spend=live and bool(person_id))
 
@@ -452,26 +513,13 @@ def enrich_next(store: GrowthStore, provider: EnrichmentProvider, *, clock, job_
                 store.hold_credit_job(job_id, f"Suppression blocked publishing the enrichment result ({restriction}).",
                                       release=True)
                 return job_id
-            note = None
             if person_id:
-                if not live or result.get("email"):
-                    store.save_unlocked_email(person_id, result["email"], verified=(
-                        not live or result.get("email_verified") is True
-                    ))
-                else:
-                    note = "Apollo returned no verified company email."
-            elif not live or result.get("apollo_person_id"):
-                name, title = result["name"], result["title"]
-                if not isinstance(name, str) or not name.strip() or not isinstance(title, str):
-                    raise GrowthInvalid("The enrichment provider returned an invalid contact.")
-                store.save_enriched_contact(account_id, name, title, apollo_person_id=(
-                    result.get("apollo_person_id") if live else None
-                ))
-                work = store.work_state(account_id)
-                if work is None or work["stage"] in {"discovered", "qualified"}:
-                    store.apply_stage(account_id, "enriched", work["revision"] if work is not None else None)
+                if live and store.candidate_ids(account_id, person_id).get(person_id) != job["apollo_person_id"]:
+                    store.hold_credit_job(job_id, "The contact's Apollo identity changed during unlock.", release=True)
+                    return job_id
+                note = _save_unlock(store, account_id, person_id, result, live=live)
             else:
-                note = APOLLO_EMPTY_SEARCH
+                note = _save_search(store, account_id, result, live=live)
             store.complete_credit_job(job_id, note)
     except Exception as error:
         with store.atomic():
@@ -481,6 +529,44 @@ def enrich_next(store: GrowthStore, provider: EnrichmentProvider, *, clock, job_
                 message = "Apollo credit usage or result needs reconciliation" if person_id else "Apollo search failed"
             store.fail_credit_job(job_id, token, f"{message} ({type(error).__name__}).")
     return job_id
+
+
+def _save_unlock(store, account_id, person_id, result, *, live):
+    verified = not live or result.get("email_verified") is True
+    if live and (not verified or not result.get("email")):
+        return "Apollo returned no verified company email."
+    name = None
+    supplied = result.get("name")
+    if live and isinstance(supplied, str) and len(supplied.split()) > 1 and "*" not in supplied:
+        person = store.person(account_id, person_id)
+        incomplete = "*" in person["name"] or len(person["name"].split()) < 2
+        if incomplete and person["origin"] in {"apollo", "apollo_cvent"} and not store.name_was_edited(person_id):
+            name = supplied
+    store.save_unlocked_email(person_id, result["email"], verified=verified, name=name)
+
+
+def _save_search(store, account_id, result, *, live):
+    # A page from Apollo, or a single candidate from an existing provider adapter.
+    candidates = result.get("candidates")
+    if candidates is None:
+        candidates = [result] if not live or result.get("apollo_person_id") else []
+    if not candidates:
+        return APOLLO_EMPTY_SEARCH
+    matched = False
+    for candidate in candidates:
+        provider_id = candidate.get("apollo_person_id") if live else None
+        if live and not provider_id:
+            continue
+        name, title = candidate["name"], candidate["title"]
+        if not isinstance(name, str) or not name.strip() or not isinstance(title, str):
+            raise GrowthInvalid("The enrichment provider returned an invalid contact.")
+        if store.save_enriched_contact(account_id, name, title, apollo_person_id=provider_id):
+            matched = True
+    if not matched:
+        return "Apollo returned candidates, but none could be safely linked to this account."
+    work = store.work_state(account_id)
+    if work is None or work["stage"] in {"discovered", "qualified"}:
+        store.apply_stage(account_id, "enriched", work["revision"] if work is not None else None)
 
 
 def change_daily_quota(store: GrowthStore, admin, user_id, quota, observed):

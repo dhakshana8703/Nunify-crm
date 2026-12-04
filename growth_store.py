@@ -8,7 +8,7 @@ from credit_ledger_store import initialize_credit_ledger
 from account_export_store import ACTIVE_SDR_TEAM
 from credit_reporting_store import credit_sum_function
 from crm_core.credit_ledger import parse_credits
-from crm_core.growth import APOLLO_EMPTY_SEARCH, DEFAULT_RULES, local_day
+from crm_core.growth import DEFAULT_RULES, candidate_apollo_id, local_day, repeatable_search_id
 from crm_store import table_exists
 from suppression_projection import refresh_account_suppression
 from workflow_store import (
@@ -206,6 +206,43 @@ class SqlGrowthStore:
         return self.connection.execute("SELECT * FROM people WHERE id = ? AND account_id = ? AND deleted_at IS NULL",
                                        (person_id, account_id)).fetchone()
 
+    def _apollo_identities(self, predicate, params):
+        imported = table_exists(self.connection, "cvent_apollo_leads")
+        columns = "l.apollo_id, l.company_domain" if imported else "CAST(NULL AS TEXT), CAST(NULL AS TEXT)"
+        join = "LEFT JOIN cvent_apollo_leads l ON l.person_id = p.id" if imported else ""
+        return self.connection.execute(f"""
+            WITH identities(id, account_id, deleted_at, apollo_person_id, imported_id, imported_domain) AS (
+                SELECT p.id, p.account_id, p.deleted_at, NULLIF(p.apollo_person_id, ''), {columns}
+                FROM people p {join}
+            )
+            SELECT i.*, COALESCE(NULLIF(a.root_domain, ''), a.domain) AS account_domain,
+                   EXISTS (SELECT 1 FROM identities other WHERE other.id <> i.id
+                           AND COALESCE(i.apollo_person_id, i.imported_id)
+                               IN (other.apollo_person_id, other.imported_id)) AS shared_id
+            FROM identities i JOIN accounts a ON a.id = i.account_id WHERE {predicate}
+        """, params).fetchall()
+
+    def candidate_ids(self, account_id, person_id=None):
+        predicate = "i.account_id = ? AND i.deleted_at IS NULL"
+        params = (account_id,)
+        if person_id is not None:
+            predicate += " AND i.id = ?"
+            params += (person_id,)
+        return {row["id"]: candidate_apollo_id(row) for row in self._apollo_identities(predicate, params)}
+
+    def name_was_edited(self, person_id):
+        rows = self.connection.execute("""
+            SELECT details FROM audit_events WHERE action = 'contact_edit'
+            AND CAST(json_extract(details, '$.person_id') AS TEXT) = ?
+        """, (str(person_id),))
+        return any("name" in json.loads(row["details"]).get("fields", []) for row in rows)
+
+    def bind_candidate_id(self, account_id, person_id, provider_id):
+        self.connection.execute("""
+            UPDATE people SET apollo_person_id = ? WHERE account_id = ? AND id = ?
+            AND NULLIF(apollo_person_id, '') IS NULL AND deleted_at IS NULL
+        """, (provider_id, account_id, person_id))
+
     def has_credit_job(self, account_id, action, person_id):
         return self.connection.execute("""
             SELECT 1 FROM credit_jobs j WHERE account_id = ? AND action = ?
@@ -214,16 +251,16 @@ class SqlGrowthStore:
                    OR EXISTS (SELECT 1 FROM credit_ledger l WHERE l.job_id = j.id))
         """, (account_id, action, person_id, person_id)).fetchone() is not None
 
-    def empty_search_job_id(self, account_id):
-        job = self.connection.execute("""
+    def latest_search(self, account_id):
+        return self.connection.execute("""
             SELECT j.id, j.state, j.error, EXISTS (SELECT 1 FROM credit_ledger l WHERE l.job_id = j.id) AS charged
             FROM credit_jobs j
             WHERE j.account_id = ? AND j.action = 'people_search' AND j.person_id IS NULL
             ORDER BY j.id DESC LIMIT 1
         """, (account_id,)).fetchone()
-        if job and job["state"] == "done" and job["error"] == APOLLO_EMPTY_SEARCH and not job["charged"]:
-            return job["id"]
-        return None
+
+    def empty_search_job_id(self, account_id):
+        return repeatable_search_id(self.latest_search(account_id))
 
     def daily_quota(self, user_id):
         return self.connection.execute("SELECT daily_unlock_quota FROM users WHERE id = ?", (user_id,)).fetchone()[0]
@@ -284,7 +321,7 @@ class SqlGrowthStore:
     def claimable_credit_jobs(self, observed, *, job_id=None):
         return self.connection.execute("""
             SELECT j.*, a.organization_type, u.role, u.timezone, u.active, u.daily_unlock_quota,
-                   p.apollo_person_id
+                   p.apollo_person_id, p.origin AS person_origin
             FROM credit_jobs j JOIN accounts a ON a.id = j.account_id JOIN users u ON u.id = j.actor_id
             LEFT JOIN people p ON p.id = j.person_id AND p.account_id = j.account_id
             WHERE (CAST(? AS INTEGER) IS NULL OR j.id = ?) AND j.reconciliation_required = 0 AND
@@ -331,31 +368,37 @@ class SqlGrowthStore:
                     or parse_credits(saved["credits"]) != parse_credits(credits)):
                 raise ValueError("This job already has a different credit posting.")
 
-    def save_unlocked_email(self, person_id, email, *, verified=True):
-        self.connection.execute("UPDATE people SET email = ?, unlocked = 1, email_verified = ? WHERE id = ?",
-                                (email, int(verified), person_id))
+    def save_unlocked_email(self, person_id, email, *, verified=True, name=None):
+        self.connection.execute("""
+            UPDATE people SET email = ?, unlocked = 1, email_verified = ?, name = COALESCE(?, name),
+                              details_revision = details_revision + 1 WHERE id = ? AND deleted_at IS NULL
+        """, (email, int(verified), name, person_id))
 
     def save_enriched_contact(self, account_id, name, title, *, apollo_person_id=None):
-        if apollo_person_id and self.connection.execute("""
-            SELECT 1 FROM people WHERE account_id = ? AND apollo_person_id = ?
-        """, (account_id, apollo_person_id)).fetchone():
-            return
-        if apollo_person_id and table_exists(self.connection, "cvent_apollo_leads"):
-            saved = self.connection.execute("""
-                SELECT p.id, p.apollo_person_id FROM cvent_apollo_leads l
-                JOIN people p ON p.id = l.person_id
-                WHERE p.account_id = ? AND l.apollo_id = ?
-            """, (account_id, apollo_person_id)).fetchone()
-            if saved is not None:
-                if saved["apollo_person_id"] is not None:
-                    raise ValueError("The saved contact has a conflicting Apollo person ID.")
-                self.connection.execute("UPDATE people SET apollo_person_id = ? WHERE id = ?",
-                                        (apollo_person_id, saved["id"]))
-                return
+        if apollo_person_id:
+            matches = self._apollo_identities("? IN (i.apollo_person_id, i.imported_id)", (apollo_person_id,))
+            if matches:
+                saved = matches[0]
+                if (len(matches) != 1 or saved["account_id"] != account_id
+                        or candidate_apollo_id(saved) != apollo_person_id or self.restriction_for(account_id, saved["id"])):
+                    return False
+                if not saved["apollo_person_id"]:
+                    self.bind_candidate_id(account_id, saved["id"], apollo_person_id)
+                return True
         self.connection.execute("""
             INSERT INTO people(account_id, name, title, persona, origin, apollo_person_id)
             VALUES (?, ?, ?, 'P1', ?, ?)
         """, (account_id, name, title, "apollo" if apollo_person_id else "apollo_offline", apollo_person_id))
+        return True
+
+    def unlock_jobs(self, account_id):
+        rows = self.connection.execute("""
+            SELECT j.person_id, j.actor_id, j.state, j.error, j.reconciliation_required FROM credit_jobs j
+            WHERE j.account_id = ? AND j.action = 'email_unlock'
+              AND (j.state <> 'blocked' OR EXISTS (SELECT 1 FROM credit_ledger l WHERE l.job_id = j.id))
+            ORDER BY j.id
+        """, (account_id,))
+        return {row["person_id"]: row for row in rows}
 
     def complete_credit_job(self, job_id, note=None):
         self.connection.execute("""

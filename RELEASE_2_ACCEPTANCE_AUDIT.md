@@ -2,6 +2,8 @@
 
 Audit opened on 2 December 2026. Goutham's original [Release 2a stories](docs/stories/02_R2a_sdr_core.md), [Release 2b stories](docs/stories/03_R2b_sdr_completion.md) and the [architecture](docs/architecture.md) define the requirements. Each initial matrix records the implementation, existing evidence, gaps and corrective work. Local verification and hosted readiness are recorded separately.
 
+**4 December clarification for R2-07.6.** The earlier local unlock test populated the CRM contact's Apollo ID directly. On a copy of the saved CDMMEDIA data, all four contacts had IDs in the Cvent import records only, and the old screen offered zero unlock buttons. The corrected local tests now cover those saved IDs, an SDR selecting one person, the Manager search, quota and refresh. A signed-in check of the corrected hosted build is pending. [Browser regression](tests/browser/check_r108_saved_contacts.py#L21).
+
 ## Verified starting point
 
 - GitHub `crm-pilot` was verified at `0c3d951307e91f2f08c81200f9e47f03052900c6`. The audit uses a detached worktree from that exact commit.

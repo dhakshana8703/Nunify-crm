@@ -118,17 +118,20 @@ class QuotaScreenTest(unittest.TestCase):
                 with self.subTest(role="sdr", page=href, viewport=name):
                     print(name, href, "quota badge width", self.fits(riya, badge, "header, .workspace-credit-header"))
                     riya.screenshot(path=PROOF / f"{href[1:]}-{name}.png")
-        for action in ("Queue contact search", "Unlock Fixture lead 0"):
-            riya.goto(self.account_url)
-            with riya.expect_response(lambda r: r.url == self.url + self.enrich_url and r.request.method == "POST") as response:
-                riya.get_by_role("button", name=action, exact=True).click()
-            self.assertEqual(response.value.status, 409)
-            details = riya.locator('section[aria-label="Details"] p').first
-            expect(details).to_contain_text("0 credits remaining")
-            expect(details).to_contain_text(reset)
-            riya.set_viewport_size({"width": 320, "height": 900})
-            self.fits(riya, details, "section")
-            riya.screenshot(path=PROOF / f"denial-{action.split()[0]}.png")
+        riya.goto(self.account_url)
+        contact = riya.get_by_role("region", name="Contacts", exact=True).get_by_role("listitem").filter(
+            has=riya.get_by_role("link", name="Fixture lead 0", exact=True))
+        expect(contact).to_contain_text(f"0 credits remaining. Resets at {reset}.")
+        expect(contact.get_by_role("button")).to_have_count(0)
+        with riya.expect_response(lambda r: r.url == self.url + self.enrich_url and r.request.method == "POST") as response:
+            riya.get_by_role("button", name="Queue contact search", exact=True).click()
+        self.assertEqual(response.value.status, 409)
+        details = riya.locator('section[aria-label="Details"] p').first
+        expect(details).to_contain_text("0 credits remaining")
+        expect(details).to_contain_text(reset)
+        riya.set_viewport_size({"width": 320, "height": 900})
+        self.fits(riya, details, "section")
+        riya.screenshot(path=PROOF / "denial-Queue.png")
 
 
 if __name__ == "__main__":
