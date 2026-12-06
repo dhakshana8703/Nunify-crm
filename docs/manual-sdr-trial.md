@@ -95,7 +95,7 @@ The title stays saved after refresh. A follow-up created on the contact opens un
 1. As Riya, log **Email → Demo requested** on Wested using the saved contact.
 2. In **Activity timeline**, click **Prepare AE handoff**, then expand **Send a positive outcome to an AE**.
 3. Select the same contact, **Demo requested**, and the receiving AE. Fill in **Conversation context** and **Promised next step**. Click **Queue AE handoff**.
-4. Check **Handoffs**. Once it shows **Delivered**, sign in as the AE in another profile, open **Handoffs**, and read the record.
+4. Sign in as the selected AE in another browser profile. Open **Handoffs**, select the saved record and read **Promised next step**. The AE can do this while **Local delivery** shows **Pending delivery**.
 
 **Expected result**
 

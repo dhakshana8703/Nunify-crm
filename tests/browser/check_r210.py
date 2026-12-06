@@ -105,6 +105,42 @@ class PositiveScreensTest(unittest.TestCase):
                 dialog.evaluate("el => el.scrollTo(0, 0)")
                 dialog.screenshot(path=PROOF / f"modal-{name}.png")
 
+    def test_promoted_ae_can_read_own_handoff_while_mail_is_pending(self):
+        admin = self.sign_in("admin")
+        admin.goto("/team")
+        jordan = admin.get_by_role("listitem").filter(has_text="jordan@example.test")
+        role = jordan.get_by_role("combobox", name="Role for Jordan Lee")
+        expect(role).to_have_value("sdr")
+        role.select_option("ae")
+        jordan.get_by_role("button", name="Save role").click()
+        expect(admin.get_by_text("Role updated.", exact=True)).to_be_visible()
+
+        rep = self.sign_in("riya")
+        rep.goto(self.contact)
+        rep.get_by_role("link", name="Mark Positive").click()
+        dialog = rep.get_by_role("dialog", name="Mark Positive")
+        dialog.get_by_role("combobox", name="Outcome", exact=True).select_option("demo_requested")
+        dialog.get_by_role("combobox", name="Receiving AE", exact=True).select_option(label="Jordan Lee")
+        dialog.get_by_label("Conversation context").fill("The buyer requested a demo for the registration team.")
+        next_step = "Prepare a registration demo for the buyer."
+        dialog.get_by_label("Promised next step").fill(next_step)
+        with patch("smtplib.SMTP") as smtp:
+            dialog.get_by_role("button", name="Queue AE handoff").click()
+            expect(rep.get_by_role("heading", name="Handoff details")).to_be_visible()
+            detail = rep.url
+            recipient = self.sign_in("jordan")
+            expect(recipient).to_have_url(self.url + "/handoffs")
+            row = recipient.get_by_role("row", name="R2-08 Handoff Test - Manual Contact", exact=False)
+            expect(row.get_by_role("cell")).to_have_text(["Demo requested", "Jordan Lee", "Pending delivery", "Pending"])
+            row.get_by_role("link").click()
+            expect(recipient).to_have_url(detail)
+            recipient.reload()
+            expect(recipient.get_by_text(next_step, exact=True)).to_be_visible()
+            other_ae = self.sign_in("ae")
+            expect(other_ae.get_by_role("link", name="R2-08 Handoff Test - Manual Contact")).to_have_count(0)
+            self.assertEqual(other_ae.goto(detail).status, 403)
+            smtp.assert_not_called()
+
     def test_contact_handoff_persists_and_reaches_the_correct_people(self):
         rep = self.sign_in("riya")
         admin = self.sign_in("admin")

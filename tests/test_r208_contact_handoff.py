@@ -135,7 +135,11 @@ class ContactHandoffTest(unittest.TestCase):
 
     def test_legacy_locked_snapshot_is_hidden_in_the_handoff_view(self):
         handoff, location = self.legacy_handoff()
-        self.assertNotIn(LOCKED_EMAIL.encode(), self.rep.get(location).data)
+        for viewer in (self.rep, self.login("ae")):
+            response = viewer.get(location)
+            self.assertEqual(response.status_code, 200)
+            self.assertIn(b"Pending delivery", response.data)
+            self.assertNotIn(LOCKED_EMAIL.encode(), response.data)
         self.assertEqual(self.stored_handoffs()[0]["payload"], handoff["payload"])
 
     def test_legacy_locked_snapshot_is_masked_for_provider_without_changing_saved_history(self):

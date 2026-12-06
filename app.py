@@ -2,6 +2,7 @@
 
 import argparse
 import os
+import re
 import secrets
 import sqlite3
 from contextlib import closing
@@ -94,7 +95,11 @@ def create_app(database_path=None, *, demo=False):
             has_accounts(db())
         except sqlite3.Error:
             return jsonify(status="unavailable"), 503
-        return jsonify(status="ready")
+        response = jsonify(status="ready")
+        revision = os.environ.get("RENDER_GIT_COMMIT", "")
+        if re.fullmatch(r"[0-9a-f]{40}", revision):
+            response.headers["X-CRM-Revision"] = revision
+        return response
 
     @app.after_request
     def cache_policy(response):

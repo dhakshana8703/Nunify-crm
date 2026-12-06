@@ -231,7 +231,7 @@ class SqlHandoffStore:
         clauses = ["a.deleted_at IS NULL", "p.deleted_at IS NULL"]
         params = []
         if role == "ae":
-            clauses.append("h.ae_id = ? AND h.status = 'delivered'")
+            clauses.append("h.ae_id = ?")
             params.append(user_id)
         elif role == "sdr":
             clauses.append("""(work.owner_id = ? OR EXISTS (

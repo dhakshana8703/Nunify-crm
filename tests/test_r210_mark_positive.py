@@ -75,6 +75,50 @@ class MarkPositiveTest(unittest.TestCase):
         self.assertEqual(self.submit(outcome="meeting_booked").status_code, 400)
         self.assertEqual(self.submit(context="X" * 30).status_code, 303)
 
+    def test_former_sdr_sees_only_handoffs_addressed_to_their_user_id_before_email(self):
+        recipient = self.login("jordan")
+        other_ae = self.login("ae")
+        admin = self.login("admin")
+        with closing(connect(self.database)) as db, transaction(db):
+            user = db.execute("SELECT id, name, role FROM users WHERE email = ?", ("jordan@example.test",)).fetchone()
+            self.assertEqual(user["role"], "sdr")
+            db.execute("UPDATE users SET name = ? WHERE id = ?", (user["name"], self.ae))
+
+        role_form = f"/team/users/{user['id']}/role"
+        fields = self.fields(admin.get("/team"), role_form)
+        self.assertEqual(admin.post(role_form, data={**fields, "role": "ae"}).status_code, 303)
+        with patch("smtplib.SMTP") as smtp:
+            submission = self.submit(ae_id=user["id"])
+            self.assertEqual(submission.status_code, 303)
+            detail = submission.location
+            link = f'href="{detail}"'.encode()
+            self.assertEqual(self.submit(ae_id=user["id"]).location, detail)
+            self.assertIn(link, self.rep.get("/handoffs").data)
+            for status in ("pending", "delivering", "failed", "delivered"):
+                with self.subTest(status=status):
+                    with closing(connect(self.database)) as db, transaction(db):
+                        error = "Fixture SMTP diagnostic" if status == "failed" else None
+                        db.execute("UPDATE handoffs SET status = ?, last_error = ? WHERE person_id = ?",
+                                   (status, error, self.manual))
+                    self.assertNotIn(link, other_ae.get("/handoffs").data)
+                    self.assertEqual(other_ae.get(detail).status_code, 403)
+                    page = recipient.get("/handoffs")
+                    self.assertEqual(page.status_code, 200)
+                    self.assertTrue(link in page.data, f"Recipient's handoff is missing while {status}")
+                    view = recipient.get(detail)
+                    self.assertEqual(view.status_code, 200)
+                    self.assertIn(b"Discuss the demo with the AE.", view.data)
+                    self.assertNotIn(b"Fixture SMTP diagnostic", view.data)
+                    self.assertNotIn(b"Retry delivery", view.data)
+            with recipient.session_transaction() as session:
+                token = session["csrf"]
+            self.assertEqual(recipient.post(detail + "/retry", data={"csrf_token": token}).status_code, 403)
+            self.assertEqual(recipient.get(self.account_url).status_code, 403)
+            smtp.assert_not_called()
+        with closing(connect(self.database)) as db:
+            rows = db.execute("SELECT ae_id, requested_by, hubspot_status, attempts, receipt FROM handoffs").fetchall()
+            self.assertEqual([tuple(row) for row in rows], [(user["id"], self.owner, "pending", 0, None)])
+
     def test_live_worker_without_mail_keeps_handoff_pending_for_real_delivery(self):
         self.assertEqual(self.submit().status_code, 303)
 

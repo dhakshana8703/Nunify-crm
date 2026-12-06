@@ -37,6 +37,18 @@ Run `python -B tests/verify_r210_smtp.py` with OpenSSL installed to exercise act
 
 ## Screen checks
 
+### Receiving AE access before email delivery
+
+R2-10.2 records the selected AE's user ID when the SDR saves the handoff. The engineering brief requires the AE to see the promised next step. Architecture section 5.2 limits this access to their own handoffs and makes it read-only. R2-10.4 separately requires the notification email.
+
+- An active SDR changed to AE on Team keeps the same user ID. After saving a handoff addressed to that ID, the recipient can open it from Handoffs and by its detail URL, including after refresh while email is pending, in progress or failed.
+- A second AE with the same display name cannot see the row or open its details. Access to the handoff grants no write, retry or export permission. Archived contacts and companies stay outside the list. Locked email stays masked and an active outreach restriction remains visible.
+- Reading a saved handoff leaves its ID, recipient, delivery attempts and HubSpot status intact. Failed delivery remains visible as a status. Transport diagnostics and delivery receipts are outside the AE view.
+
+For hosted verification, compare the GitHub commit with the `X-CRM-Revision` header on a successful `GET /healthz`. The header accepts a full Render Git SHA. A signed-in recipient opening the existing row is a separate check.
+
+On December 7, 2026, the regression on `335d852` reproduced the missing row for pending, delivering and failed notifications. A signed-in Edge test also reproduced the empty recipient list. The corrected build passed 35 SQLite/core handoff, role and dependency checks, 22 disposable PostgreSQL checks and the signed-in Edge case with email disabled. A different AE using the same display name was denied by user ID. Refreshing preserved the original handoff and its pending mail status. The PostgreSQL run left zero temporary schemas. Five worker and readiness checks also passed.
+
 - R2-10.1. Open Mark Positive from an owned account with the keyboard, dismiss with Escape, and confirm focus returns to the trigger. Open it from the individual contact to confirm the intended contact is selected. Check the three allowed positive types, AE choices, 30-character context minimum and conditional meeting date-time. Show the submitting user's timezone at the meeting field because the browser's local date-time input carries no timezone. At 320, 640, 768 and 1440 CSS pixels the dialog fields and save button must remain readable and reachable.
 - R2-10.3. Save one booked meeting from the SDR browser with a test email transport. Refresh the contact and account to verify both display Positive.
 - The signed-in screen check at the baseline found that the form touched the modal edge on phone and desktop, clipping the keyboard focus outline. Require enough room at each edge for the full focus indicator.
@@ -70,4 +82,4 @@ The two signed-in Edge scenarios passed, covering SDR, Manager, Admin and AE at 
 2. Choose **Meeting booked** and a receiving AE. Enter the meeting in the timezone shown, add at least 30 characters describing the conversation, fill in **Promised next step**, and click **Queue AE handoff** once.
 3. Refresh the contact and company pages. Both should show **Positive**. Open the test inbox and check the recipients, meeting time, context, and recent activity.
 4. Sign in separately as Manager and Admin. Open **Positive handoffs awaiting HubSpot**. Find the fixture account in **AE handoffs**. Successful test email delivery shows **Delivered** under **Local delivery** and **Pending** under **HubSpot status**.
-5. Sign in as the selected AE and open **Handoffs**. Open the delivered item and read the SDR's promised next step. If the deployment has email disabled, the saved handoff waits for delivery.
+5. Sign in as the selected AE and open **Handoffs**. Open the existing item and read the SDR's promised next step. With email disabled, **Local delivery** shows **Pending delivery**. Refresh the page to confirm the handoff is still visible.

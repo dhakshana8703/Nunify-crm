@@ -1,4 +1,5 @@
 import io
+import os
 import sqlite3
 import unittest
 from contextlib import closing, redirect_stdout
@@ -62,6 +63,15 @@ class WorkerResilienceTest(unittest.TestCase):
             unavailable = client.get("/healthz")
         self.assertEqual(unavailable.status_code, 503)
         self.assertEqual(unavailable.json, {"status": "unavailable"})
+
+    def test_ready_service_identifies_its_render_revision(self):
+        client = create_app(self.database).test_client()
+        commit = "a1" * 20
+        for value, expected in ((commit, commit), ("", None), ("z" * 40, None)):
+            with self.subTest(value=value), patch.dict(os.environ, {"RENDER_GIT_COMMIT": value}):
+                response = client.get("/healthz")
+                self.assertEqual(response.json, {"status": "ready"})
+                self.assertEqual(response.headers.get("X-CRM-Revision"), expected)
 
     def test_ef_06_operations_reports_a_completed_worker_pass(self):
         client = create_app(self.database, demo=True).test_client()

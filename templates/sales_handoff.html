@@ -23,7 +23,7 @@
       <p>{{ handoff.context }}</p>
       {% if outreach_restricted %}<p role="alert">Outreach is restricted for this contact.</p>{% endif %}
       {% if handoff.status == 'failed' %}
-        <p role="alert">{{ handoff.last_error }}</p>
+        {% if current_user.role != 'ae' %}<p role="alert">{{ handoff.last_error }}</p>{% endif %}
         {% if managed_by_user %}
           <form method="post" action="{{ url_for('sales_extensions.retry_handoff', handoff_id=handoff.id) }}">
             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">

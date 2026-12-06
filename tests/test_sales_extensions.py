@@ -170,7 +170,7 @@ class SalesExtensionsTest(unittest.TestCase):
             self.assertEqual(tuple(connection.execute("SELECT outreach_status, status FROM people").fetchone()),
                              ("positive", "positive"))
         self.assertIn(b"Pending delivery", manager.get(detail).data)
-        self.assertEqual(ae.get(detail).status_code, 403)
+        self.assertIn(b"Pending delivery", ae.get(detail).data)
         self.assertEqual(other_rep.get(detail).status_code, 403)
 
         with closing(connect(self.database)) as connection:
@@ -270,6 +270,10 @@ class SalesExtensionsTest(unittest.TestCase):
         failed = manager.get(queued.location)
         self.assertIn(b"Outreach became restricted", failed.data)
         self.assertIn(b"Retry delivery", failed.data)
+        recipient_view = self.login("ae@example.test").get(queued.location)
+        self.assertEqual(recipient_view.status_code, 200)
+        self.assertIn(b"Outreach is restricted", recipient_view.data)
+        self.assertNotIn(b"Retry delivery", recipient_view.data)
 
 
 if __name__ == "__main__":

@@ -143,7 +143,7 @@ def require_handoff_requester(user):
 
 
 def require_ae_visibility(handoff, user):
-    if handoff["ae_id"] != user["id"] or handoff["status"] != "delivered":
+    if user["role"] != "ae" or handoff["ae_id"] != user["id"]:
         raise HandoffRestricted()
 
 
