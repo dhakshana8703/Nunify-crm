@@ -15,7 +15,15 @@ from hubspot_store import create_schema
 from rehearse_r2_11 import RehearsalFailure, validate_target
 
 
-BUSINESS = ("users", "accounts", "people", "account_work", "assignments", "activities", "handoffs")
+BUSINESS = (
+    "users", "accounts", "people", "account_work", "assignments", "activities",
+    "tasks", "handoffs", "suppression", "credit_jobs", "credit_ledger",
+)
+RELATED_HISTORY = (
+    "manager_team_members", "coverages", "offline_handoff_receipts", "audit_events",
+    "audit_log", "account_merges", "cvent_apollo_leads", "cvent_contact_evidence",
+    "source_records", "imported_source_evidence", "workflow_settings",
+)
 SETTINGS = ("hubspot_settings", "hubspot_ae_mappings")
 
 
@@ -44,37 +52,42 @@ def confirm_branch(db, branch_id, hostname, confirmed_hostname):
     return "operator-confirmed branch hostname"
 
 
-def snapshot(db, tables, *, optional=False):
-    # The fixed table lists are the only identifiers interpolated here. The database
-    # returns counts and fingerprints, never credentials, contact details or activity text.
-    result = {}
-    for table in tables:
-        if optional and not db.execute("SELECT to_regclass(?)", (table,)).fetchone()[0]:
-            result[table] = None
-            continue
-        row = db.execute(f"""
-            SELECT count(*), md5(COALESCE(string_agg(fingerprint, '' ORDER BY fingerprint), ''))
-            FROM (SELECT md5(row_to_json(r)::text) AS fingerprint FROM {table} r) AS contents
-        """).fetchone()
-        result[table] = tuple(row)
-    return result
+def snapshot(db, required, optional=()):
+    present = {row[0] for row in db.execute("""
+        SELECT tablename FROM pg_catalog.pg_tables WHERE schemaname = current_schema()
+    """)}
+    missing = set(required) - present
+    if missing:
+        raise RehearsalFailure("Required rehearsal tables missing: " + ", ".join(sorted(missing)) + ".")
+    tables = [*required, *(table for table in optional if table in present)]
+    if not tables:
+        return {}
+    # Only known table names enter the query. PostgreSQL hashes rows in place and
+    # gives every table in this snapshot the same statement-level view of the data.
+    query = " UNION ALL ".join(f"""
+        SELECT '{table}', count(*), md5(COALESCE(string_agg(fingerprint, '' ORDER BY fingerprint), ''))
+        FROM (SELECT md5(row_to_json(r)::text) AS fingerprint FROM {table} r) AS contents
+    """ for table in tables)
+    return {table: (count, digest) for table, count, digest in db.execute(query)}
 
 
 def rehearse(db):
     db.execute("BEGIN")
     try:
-        before = snapshot(db, BUSINESS)
-        original_settings = snapshot(db, SETTINGS, optional=True)
+        before = snapshot(db, BUSINESS, RELATED_HISTORY)
+        original_settings = snapshot(db, (), SETTINGS)
         create_schema(db)
         first = snapshot(db, SETTINGS)
-        create_schema(db)
-        if first != snapshot(db, SETTINGS) or before != snapshot(db, BUSINESS):
-            raise RehearsalFailure("The repeated migration changed existing records.")
-        if any(value is not None and first[name] != value for name, value in original_settings.items()):
+        if before != snapshot(db, BUSINESS, RELATED_HISTORY):
+            raise RehearsalFailure("The migration changed existing business records.")
+        if any(first[name] != value for name, value in original_settings.items()):
             raise RehearsalFailure("The migration changed existing HubSpot settings.")
+        create_schema(db)
+        if first != snapshot(db, SETTINGS) or before != snapshot(db, BUSINESS, RELATED_HISTORY):
+            raise RehearsalFailure("The repeated migration changed existing records.")
     finally:
         db.rollback()
-    if original_settings != snapshot(db, SETTINGS, optional=True) or before != snapshot(db, BUSINESS):
+    if original_settings != snapshot(db, (), SETTINGS) or before != snapshot(db, BUSINESS, RELATED_HISTORY):
         raise RehearsalFailure("The rollback preservation check failed.")
     return {table: info[0] for table, info in before.items()}
 

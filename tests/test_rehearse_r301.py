@@ -6,7 +6,7 @@ from unittest.mock import Mock, patch
 
 from crm_store import connect
 from hubspot_store import create_schema
-from rehearse_r3_01 import BUSINESS, confirm_branch, main, RehearsalFailure, rehearse
+from rehearse_r3_01 import confirm_branch, main, RehearsalFailure, rehearse
 from test_postgres_pilot import PostgresDatabase, TEST_URL
 from workflow_store import transaction
 
@@ -67,22 +67,57 @@ class HubSpotBranchVerificationTest(unittest.TestCase):
 
 @unittest.skipUnless(TEST_URL, "Requires a disposable PostgreSQL database.")
 class PostgresHubSpotRehearsalTest(PostgresDatabase, unittest.TestCase):
+    # Keep the fixture independent of the rehearsal allowlist so missing coverage fails.
+    tables = (
+        "users", "accounts", "people", "account_work", "assignments", "activities",
+        "tasks", "handoffs", "suppression", "credit_jobs", "credit_ledger",
+        "manager_team_members", "coverages", "offline_handoff_receipts",
+        "audit_events", "audit_log", "account_merges", "cvent_apollo_leads",
+        "cvent_contact_evidence", "source_records", "imported_source_evidence", "workflow_settings",
+    )
+
     def setUp(self):
         self.db = connect(self.database_target())
         self.addCleanup(self.db.close)
         with transaction(self.db):
-            for table in BUSINESS:
+            for table in self.tables:
                 self.db.execute(f"CREATE TABLE {table}(id INTEGER PRIMARY KEY, label TEXT)")
                 self.db.execute(f"INSERT INTO {table}(id,label) VALUES (?,?)", (1, "fixture"))
 
     def test_repeated_migration_and_rollback_on_original_and_existing_schema(self):
-        self.assertEqual(rehearse(self.db), dict.fromkeys(BUSINESS, 1))
+        self.assertEqual(rehearse(self.db), dict.fromkeys(self.tables, 1))
         self.assertIsNone(self.db.execute("SELECT to_regclass('hubspot_settings')").fetchone()[0])
         with transaction(self.db):
             create_schema(self.db)
             self.db.execute("UPDATE hubspot_settings SET revision=9")
-        self.assertEqual(rehearse(self.db), dict.fromkeys(BUSINESS, 1))
+        self.assertEqual(rehearse(self.db), dict.fromkeys(self.tables, 1))
         self.assertEqual(self.db.execute("SELECT revision FROM hubspot_settings").fetchone()[0], 9)
+
+    def test_first_migration_rejects_and_rolls_back_same_count_value_changes(self):
+        for table in ("tasks", "suppression", "credit_jobs", "credit_ledger", "coverages"):
+            with self.subTest(table=table):
+                def corrupt(db):
+                    create_schema(db)
+                    db.execute(f"UPDATE {table} SET label='changed' WHERE id=1")
+                with patch("rehearse_r3_01.create_schema", side_effect=corrupt) as migrate:
+                    with self.assertRaises(RehearsalFailure):
+                        rehearse(self.db)
+                    self.assertEqual(migrate.call_count, 1)
+                self.assertEqual(self.db.execute(f"SELECT label FROM {table}").fetchone()[0], "fixture")
+                self.assertIsNone(self.db.execute("SELECT to_regclass('hubspot_settings')").fetchone()[0])
+
+    def test_absent_optional_history_and_missing_required_ledger(self):
+        with transaction(self.db):
+            self.db.execute("DROP TABLE offline_handoff_receipts")
+        counts = rehearse(self.db)
+        self.assertEqual(counts, {name: 1 for name in self.tables if name != "offline_handoff_receipts"})
+        with transaction(self.db):
+            self.db.execute("DROP TABLE credit_ledger")
+        with patch("rehearse_r3_01.create_schema") as migrate:
+            with self.assertRaises(RehearsalFailure) as failure:
+                rehearse(self.db)
+            self.assertIn("credit_ledger", str(failure.exception))
+            migrate.assert_not_called()
 
     def test_failure_reverts_even_partial_migration_ddl(self):
         def interrupt(db):
