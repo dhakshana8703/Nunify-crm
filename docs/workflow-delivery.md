@@ -931,13 +931,25 @@ The Service Key uses Bearer authentication as agreed for this test account. The 
 
 **Browser evidence.** Three signed-in Edge scenarios passed with offline provider responses. They cover normal configuration, responsive layout at 320 and 1440 pixels, denied access for Manager/SDR/AE, failed authentication, and recovery after the seventh property write failed. The final retry issued reads only. The real HubSpot developer-account acceptance is recorded in the table above. [Browser tests](../tests/browser/check_r301.py) · [Browser verification](r3-01-ui.md)
 
-**Migration verification.** Code revision `3330e15` checks complete stored rows in 11 mandatory tables and 11 related tables when present. It compares the data after each of two migration executions and again after rollback. The focused local run passed all nine checks, including four on disposable PostgreSQL 17.12. A changed credit amount, suppressed record or task with the same table count is detected. The Neon branch requires its own evidence. [Preservation specification and tests](r3-01-storage.md)
+**Migration verification.** Code revision `3330e15` checks complete stored rows in 11 mandatory tables and 11 related tables when present. It compares the data after each of two migration executions and again after rollback. The focused local run passed all nine checks, including four on disposable PostgreSQL 17.12. A changed credit amount, suppressed record or task with the same table count is detected. [Preservation specification and tests](r3-01-storage.md)
+
+**Isolated Neon rehearsal passed on December 9, 2026.** A read-only connection verified the server-reported branch ID `br-solitary-glitter-aosn1sjm` for `r3-01-rehearsal`, a child of `r2-demo`. The migration command independently checked the server branch ID, applied the R3-01 schema twice, and rolled back. Row counts and full-row fingerprints matched in all 22 tables at each comparison. The original HubSpot settings schema and contents were checked after rollback.
+
+| Records checked | Preserved rows |
+| --- | --- |
+| Accounts / contacts / users | 774 / 209 / 7 |
+| Account work records / assignment history / manager-team links | 772 / 34 / 3 |
+| Activities / tasks / handoffs | 27 / 23 / 3 |
+| Suppression records / credit jobs / credit ledger entries | 11 / 24 / 17 |
+| Audit events / audit log entries | 110 / 80 |
+| Saved Apollo links / contact evidence / source records / imported source evidence | 199 / 3 / 819 / 45 |
+| Workflow settings / coverages / offline handoff receipts / account merges | 8 / 0 / 0 / 0 |
 
 **Regression repair.** Revision `f4f8c2b` checks archived targets before evaluating worker eligibility and available quota. Previously an unstarted Apollo job could remain queued when its company or contact had already been archived. The fix retires that job and releases the reservation. An uncertain earlier provider charge remains available for reconciliation.
 
 **Final regression results on implementation `3330e15`.** All 866 unique tests across 106 modules passed after one isolated rerun, with zero skipped. There were 294 PostgreSQL cases and 572 SQLite, unit and offline integration cases. The R3-01 subset passed 48 tests, including 12 on PostgreSQL. The archived-company/contact regression module passed all 10 cases across both engines. One R2-07 PostgreSQL stage test initially timed out waiting for the database-wide CRM writer lock during parallel execution (SQLSTATE 55P03). On a separate PostgreSQL 17.12 server that entire module passed all eight cases. Neither disposable server retained temporary test schemas. The six signed-in Edge test modules passed 12 of 12, including the three R3-01 UI scenarios. Local evidence files are under `instance/r301-check-l76wu1nt/`, `instance/r301-check-i_wo45uo/` and `instance/r301-final-edge-resume-ml1v6b_a/` in the release checkout.
 
-**Hosted status before rollout.** On December 9, 2026 the public Render health endpoint returned HTTP 200 with revision `81402277a0b03d3f288c44bd62fb15536253971f`. An independent GitHub lookup returned the same revision for `crm-pilot`. A Git dry run accepted the fast-forward to `3330e15`. Five disposable Edge checks exercised the hosted verification procedure, including refusal of the wrong revision or portal. The isolated Neon rehearsal and the signed-in R3-01 walkthrough on the intended Render demo service are open.
+**Hosted status before rollout.** On December 9, 2026 the public Render health endpoint returned HTTP 200 with revision `81402277a0b03d3f288c44bd62fb15536253971f`. An independent GitHub lookup returned the same revision for `crm-pilot`. A Git dry run accepted the fast-forward to `3330e15`. Five disposable Edge checks exercised the hosted verification procedure, including refusal of the wrong revision or portal. The current database binding of the auto-deploying Render service still requires confirmation before publishing. Both the `r2-demo` parent and production are protected. Verification in the signed-in hosted application against HubSpot developer account `248280177` remains open.
 
 ##### R3-02 Push handoff to HubSpot
 
