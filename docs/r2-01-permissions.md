@@ -31,6 +31,12 @@ The designated `r2-01` branch passed on 29 November 2026. The normal CRM schema 
 
 Production deployment is a separate step.
 
+## Archived enrichment jobs
+
+R2-01.3 requires archived contacts and companies to leave active sales workflows. A worker must retire a claimable enrichment job for an archived target before checking provider mode or the daily spend limit. A pass leaves the job blocked, releases its pending quota reservation, adds no ledger charge and makes zero provider calls. An active target subject to the same quota or provider restriction continues to wait. An uncertain paid request stays reserved for reconciliation.
+
+On December 9 the original archived-contact test returned no selected job on SQLite. The offline worker had skipped the row before reaching the archive check. A second regression reproduced the same problem for an archived company with a zero-quota SDR. The SQL adapter now includes the target's archive flag when listing claimable jobs. The worker uses it to run the existing archive/access checks even when an active target would wait. All ten sales visibility checks then passed on SQLite and PostgreSQL 17.12, including the reservation-count and reconciliation assertions.
+
 ## Transaction-time role enforcement
 
 R2-01.2 and R2-01.3 require protected writes to use the actor's current active role inside the transaction. Loading a staff or SDR session early in the request does not authorize a later write after a role change. Assignment, local campaign management and enrollment, coverage, enrichment, source administration and review, and qualification and suppression operations now recheck the actor before changing records. The existing account, contact, team, and role scopes still govern the operation. A role-change regression must receive 403 and find the protected records and audit events unchanged.

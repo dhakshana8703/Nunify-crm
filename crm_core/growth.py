@@ -429,6 +429,9 @@ def select_credit_job(store: GrowthStore, observed, *, live=False, job_id=None):
     config = store.rules()
     for row in store.claimable_credit_jobs(observed, job_id=job_id):
         job = dict(row)
+        # Let the worker's account and contact checks retire archived jobs without reserving another credit.
+        if job["target_archived"]:
+            return job
         if not live and job["person_id"] and (job["apollo_person_id"] or job["person_origin"] != "apollo_offline"):
             continue
         actor_day = local_day(job, observed).isoformat()

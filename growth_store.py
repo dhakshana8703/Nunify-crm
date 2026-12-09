@@ -321,7 +321,8 @@ class SqlGrowthStore:
     def claimable_credit_jobs(self, observed, *, job_id=None):
         return self.connection.execute("""
             SELECT j.*, a.organization_type, u.role, u.timezone, u.active, u.daily_unlock_quota,
-                   p.apollo_person_id, p.origin AS person_origin
+                   p.apollo_person_id, p.origin AS person_origin,
+                   (a.deleted_at IS NOT NULL OR p.deleted_at IS NOT NULL) AS target_archived
             FROM credit_jobs j JOIN accounts a ON a.id = j.account_id JOIN users u ON u.id = j.actor_id
             LEFT JOIN people p ON p.id = j.person_id AND p.account_id = j.account_id
             WHERE (CAST(? AS INTEGER) IS NULL OR j.id = ?) AND j.reconciliation_required = 0 AND

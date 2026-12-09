@@ -122,15 +122,44 @@ class SalesVisibilityTest(unittest.TestCase):
                     VALUES (?, ?, ?, ?, 'queued', '2026-11-29', '2026-11-29', ?, '2026-11-29T00:00:00+00:00')
                 """, (self.account, person, self.users["sdr"], action, action))
         provider = Mock()
+        with closing(connect(self.database)) as db:
+            self.assertEqual(SqlGrowthStore(db).credit_usage(self.users["sdr"], "2026-11-29"), 2)
         self.assertEqual(self.post("admin", f"/accounts/{self.account}/contacts/{self.person}/delete").status_code, 303)
         with closing(connect(self.database)) as db:
             store = SqlGrowthStore(db)
             unlock = db.execute("SELECT id FROM credit_jobs WHERE action = 'email_unlock'").fetchone()[0]
             self.assertEqual(enrich_next(store, provider, clock=utcnow, job_id=unlock), unlock)
+            self.assertEqual(store.credit_usage(self.users["sdr"], "2026-11-29"), 1)
         self.assertEqual(self.post("admin", f"/accounts/{self.account}/delete").status_code, 303)
         with closing(connect(self.database)) as db:
             self.assertIsNotNone(enrich_next(SqlGrowthStore(db), provider, clock=utcnow))
             self.assertEqual([row[0] for row in db.execute("SELECT state FROM credit_jobs ORDER BY id")], ["blocked", "blocked"])
+            self.assertEqual(SqlGrowthStore(db).credit_usage(self.users["sdr"], "2026-11-29"), 0)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM credit_ledger").fetchone()[0], 0)
+        provider.assert_not_called()
+
+    def test_archive_blocks_unstarted_work_with_no_quota_and_preserves_uncertain_charge(self):
+        with closing(connect(self.database)) as db, db:
+            db.execute("UPDATE users SET daily_unlock_quota=0 WHERE id=?", (self.users["sdr"],))
+            db.execute("""
+                INSERT INTO credit_jobs(account_id, actor_id, action, state, on_day, budget_day, request_key, created_at)
+                VALUES (?, ?, 'people_search', 'queued', '2026-11-29', '2026-11-29', 'search', '2026-11-29')
+            """, (self.account, self.users["sdr"]))
+            db.execute("""
+                INSERT INTO credit_jobs(account_id, actor_id, person_id, action, state, on_day, budget_day,
+                                        request_key, created_at, reconciliation_required)
+                VALUES (?, ?, ?, 'email_unlock', 'failed', '2026-11-29', '2026-11-29', 'unlock', '2026-11-29', 1)
+            """, (self.account, self.users["sdr"], self.person))
+        provider = Mock()
+        with closing(connect(self.database)) as db:
+            self.assertIsNone(enrich_next(SqlGrowthStore(db), provider, clock=utcnow))
+            self.assertEqual(db.execute("SELECT state FROM credit_jobs WHERE request_key='search'").fetchone()[0],
+                             "queued")
+        self.assertEqual(self.post("admin", f"/accounts/{self.account}/delete").status_code, 303)
+        with closing(connect(self.database)) as db:
+            self.assertIsNotNone(enrich_next(SqlGrowthStore(db), provider, clock=utcnow))
+            rows = db.execute("SELECT state, reconciliation_required FROM credit_jobs ORDER BY id")
+            self.assertEqual([tuple(row) for row in rows], [("blocked", 0), ("failed", 1)])
             self.assertEqual(db.execute("SELECT COUNT(*) FROM credit_ledger").fetchone()[0], 0)
         provider.assert_not_called()
 
