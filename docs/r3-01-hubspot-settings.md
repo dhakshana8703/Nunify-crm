@@ -27,6 +27,8 @@ The command checks the endpoint before DDL. It compares a server-reported branch
 
 For a connection check alone, append `--check-connection` to the command above. It opens a read-only PostgreSQL session, checks the branch identity, and prints how it verified the target. A passing connection check and a passing migration rehearsal are separate results.
 
+Enter the full Neon URI only at the script's hidden prompt in your own terminal. The two hostname arguments contain just the text between `@` and the following `/` in the respective URI. Take each from the **Connect** dialog on its named branch. The rehearsal uses the copy that already exists on the child branch and rolls back its changes. It requires no customer-data transfer or change to the Render database URL.
+
 ## Demonstrate the connection to Goutham
 
 1. On the CRM demo deployment running this revision, configure `CRM_HUBSPOT_TEST_ACCOUNT_ID=248280177` and a dedicated `CRM_HUBSPOT_ENCRYPTION_KEY`. Keep the encryption key stable across restarts and back it up in the deployment secret manager. To generate a Fernet key into the Windows clipboard, use `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())" | Set-Clipboard` and paste it into the secret setting. This is separate from HubSpot's Service Key.
@@ -37,3 +39,14 @@ For a connection check alone, append `--check-connection` to the command above. 
 6. In a separate browser session sign in as Manager, SDR or AE. The sidebar omits HubSpot settings, and direct navigation to the settings path requires Admin permissions. Existing positive handoffs keep their Release 2 state.
 
 If the identity check returns 403, review the Service Key's activity log and permissions for account details first. Successful pipeline and owner reads alone do not prove portal identity or permission to create properties. See the [official endpoints and scope checks](r3-01-provider.md).
+
+### Live demo evidence to record
+
+| Check | Evidence to capture |
+| --- | --- |
+| Running revision | The demo service's `/healthz` response header `X-CRM-Revision` matches the intended Git commit. |
+| Account and catalog | **Test connection** shows verified account `248280177`. **Sales Pipeline** contains **Appointment Scheduled**. The main account is `248279875`; the expected ID stays set to the developer test account. |
+| Saved choices | After refreshing, the selected pipeline, initial stage, default deal template, Neha's owner ID and the region chosen for the demo are still visible. |
+| Property setup | On the first run, record the created and existing counts. Together they must cover 12 definitions. On the second run, record **0 created, 12 existing**. A portal that already has all 12 verifies their presence and idempotence. Its create permission remains unexercised by that run. |
+
+For Goutham, demonstrate the configuration on the Admin screen. Creating a deal from **Mark Positive** belongs to R3-02. Setting up these property definitions requires no company, contact or deal records.

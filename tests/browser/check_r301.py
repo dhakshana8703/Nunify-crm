@@ -10,6 +10,8 @@ from playwright.sync_api import expect, sync_playwright
 from werkzeug.serving import make_server
 
 import test_r301_hubspot_web as web_tests
+from hubspot_provider import HubSpotProvider
+from test_r301_provider import KEY, NAMES, PROPERTIES, OfflineHubSpot
 from workflow_store import DEMO_PASSWORD
 
 
@@ -123,6 +125,37 @@ class HubSpotBrowserTest(unittest.TestCase):
                 expect(other.get_by_role("link", name="HubSpot settings")).to_have_count(0)
                 self.assertEqual(other.goto(web_tests.PAGE).status, 403)
                 expect(other.get_by_label("Service Key", exact=True)).to_have_count(0)
+
+    def test_rejected_property_write_shows_cause_then_retries_only_missing_properties(self):
+        remote = OfflineHubSpot()
+        self.fixture.app.config["HUBSPOT_PROVIDER"] = HubSpotProvider(remote)
+        remote.intercept = lambda method, path, data: (
+            (400, {"message": KEY}) if method == "POST" and path == PROPERTIES + "0-3" else None)
+        page = self.login("admin")
+        page.get_by_role("link", name="HubSpot settings", exact=True).click()
+        key = page.get_by_label("Service Key", exact=True)
+        key.fill(KEY)
+        page.get_by_role("button", name="Test connection").click()
+        provision = page.get_by_role("button", name="Create missing properties")
+        provision.click()
+        alert = page.get_by_role("alert")
+        expect(alert).to_contain_text("HubSpot rejected the request")
+        expect(alert).to_contain_text("deal property outbound_source")
+        expect(key).to_have_value("")
+        self.assertNotIn(KEY, page.content())
+        self.assertEqual(set(remote.fields["0-2"]), NAMES)
+        self.assertFalse(remote.fields["0-3"])
+
+        remote.intercept = lambda *args: None
+        remote.requests.clear()
+        provision.click()
+        expect(page.get_by_text("Outbound properties checked. 6 created. 6 already present.")).to_be_visible()
+        self.assertEqual([path for method, path in remote.requests if method == "POST"],
+                         [PROPERTIES + "0-3"] * 6)
+        remote.requests.clear()
+        provision.click()
+        expect(page.get_by_text("Outbound properties checked. 0 created. 12 already present.")).to_be_visible()
+        self.assertTrue(all(method == "GET" for method, _ in remote.requests))
 
 
 if __name__ == "__main__":

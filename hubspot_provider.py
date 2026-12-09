@@ -186,7 +186,14 @@ class _Api:
             if failure.status not in (400, 409):
                 raise
             # Another admin can complete the same setup between listing and creating.
-            prop = self.request("GET", f"{path}/{name}")
+            try:
+                prop = self.request("GET", f"{path}/{name}")
+            except _HttpError as lookup_error:
+                if lookup_error.status != 404:
+                    raise
+                kind = "company" if object_type == "0-2" else "deal"
+                raise HubSpotError(f"{failure} Check the Service Key activity log for the "
+                                   f"{kind} property {name}.") from None
             _require_compatible(prop, name, object_type)
             return False
         _require_compatible(prop, name, object_type)

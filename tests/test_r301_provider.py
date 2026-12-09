@@ -210,6 +210,31 @@ class HubSpotProviderTest(unittest.TestCase):
         with self.assertRaises(HubSpotError):
             self.provider.ensure_properties(KEY, PORTAL)
 
+    def test_missing_property_after_rejected_create_reports_original_error(self):
+        for status, message in ((400, "rejected"), (409, "conflict")):
+            with self.subTest(status=status):
+                self.remote.requests.clear()
+                self.remote.intercept = lambda method, path, data: (
+                    (status, {"message": KEY}) if method == "POST" else None)
+                with self.assertRaises(HubSpotError) as error:
+                    self.provider.ensure_properties(KEY, PORTAL)
+                detail = str(error.exception)
+                self.assertIn(message, detail)
+                self.assertIn("company property outbound_source", detail)
+                self.assertNotIn(KEY, detail)
+                self.assertEqual(self.remote.requests[-2:], [
+                    ("POST", PROPERTIES + "0-2"), ("GET", PROPERTIES + "0-2/outbound_source")])
+
+    def test_failed_race_check_reports_its_own_retryable_error(self):
+        def unavailable(method, path, data):
+            if method == "POST":
+                return 409, {}
+            if path == PROPERTIES + "0-2/outbound_source":
+                return 503, {}
+        self.remote.intercept = unavailable
+        with self.assertRaisesRegex(HubSpotError, "temporarily unavailable"):
+            self.provider.ensure_properties(KEY, PORTAL)
+
     def test_interrupted_creation_resumes_without_duplicate_writes(self):
         def interrupt(method, path, data):
             if method == "POST" and len(self.remote.fields["0-2"]) == 2:
