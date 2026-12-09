@@ -1,0 +1,102 @@
+{% extends 'base.html' %}
+{% from 'workflow_ui.html' import csrf with context %}
+{% block title %}HubSpot settings - Nunify CRM{% endblock %}
+{% macro form_tokens() %}
+  {{ csrf() }}
+  <input type="hidden" name="revision" value="{{ settings.revision }}">
+{% endmacro %}
+{% block content %}
+<header class="page-header"><h1>HubSpot settings</h1></header>
+{% if error %}<p class="workflow-notice is-error" role="alert">{{ error }}</p>{% endif %}
+<section class="source-panel workflow-section" aria-labelledby="connection-title">
+  <header class="panel-header"><h2 id="connection-title">Connection</h2></header>
+  <form class="workflow-form workflow-panel-body" method="post" action="{{ url_for('hubspot.connect') }}">
+    {{ form_tokens() }}
+    {% if settings.connected %}
+      <p>Verified HubSpot account <strong>{{ settings.account_id }}</strong></p>
+    {% elif expected_account_id %}
+      <p>Developer test account <strong>{{ expected_account_id }}</strong></p>
+    {% else %}
+      <p>Set <code>CRM_HUBSPOT_TEST_ACCOUNT_ID</code> on the server to your developer test account ID.</p>
+    {% endif %}
+    <label>Service Key
+      <input type="password" name="service_key" maxlength="8192" autocomplete="new-password" spellcheck="false" aria-describedby="key-hint"{% if not settings.connected %} required{% endif %}>
+    </label>
+    <p id="key-hint">{% if settings.connected %}Leave blank to test the saved key, or enter a replacement.{% else %}A successful test saves the key encrypted and loads the available pipelines, stages and owners.{% endif %}</p>
+    <div><button class="button button-primary" type="submit">Test connection</button></div>
+  </form>
+</section>
+{% if settings.connected %}
+<section class="source-panel workflow-section" aria-labelledby="deal-title">
+  <header class="panel-header"><h2 id="deal-title">Deal settings</h2></header>
+  <form class="workflow-form workflow-panel-body" method="post" action="{{ url_for('hubspot.save_settings') }}">
+    {{ form_tokens() }}
+    {% if not settings.pipelines %}<p>No active deal pipelines were returned. Check the pipeline setup in HubSpot and test the connection again.</p>{% endif %}
+    <div class="workflow-form-grid">
+      <label><span id="hubspot-pipeline-label">Pipeline</span>
+        <select name="pipeline_id" id="hubspot-pipeline" aria-labelledby="hubspot-pipeline-label" required>
+          <option value="">Select a pipeline</option>
+          {% for pipeline in settings.pipelines %}<option value="{{ pipeline.id }}"{% if settings.pipeline_id == pipeline.id %} selected{% endif %}>{{ pipeline.label }}</option>{% endfor %}
+        </select>
+      </label>
+      <label><span id="hubspot-stage-label">Initial deal stage</span>
+        <select name="stage_id" id="hubspot-stage" aria-labelledby="hubspot-stage-label" required>
+          <option value="">Select a stage</option>
+          {% for pipeline in settings.pipelines %}
+            <optgroup label="{{ pipeline.label }}" data-pipeline="{{ pipeline.id }}">
+            {% for stage in pipeline.stages %}
+              <option value="{{ stage.id }}"{% if settings.pipeline_id == pipeline.id and settings.stage_id == stage.id %} selected{% endif %}>{{ stage.label }}</option>
+            {% endfor %}
+            </optgroup>
+          {% endfor %}
+        </select>
+      </label>
+    </div>
+    <label>Deal name template
+      <input name="deal_name_template" value="{{ settings.deal_template }}" maxlength="255" required aria-describedby="name-hint">
+    </label>
+    <p id="name-hint">Available fields are <code>{account}</code> and <code>{type}</code>.</p>
+    <div><button class="button" type="submit"{% if not settings.pipelines %} disabled{% endif %}>Save deal settings</button></div>
+  </form>
+</section>
+<section class="source-panel workflow-section" aria-labelledby="owner-title">
+  <header class="panel-header"><h2 id="owner-title">AE owner mappings</h2></header>
+  <div class="workflow-panel-body">
+    {% if settings.aes %}
+      <p>Choose a HubSpot owner and enter a region for each AE. Clear both fields to remove a mapping.</p>
+      {% if not settings.owners %}<p>No active HubSpot owners were returned. Test the connection again after adding owners in HubSpot.</p>{% endif %}
+      {% for ae in settings.aes %}
+      <form class="workflow-form workflow-section" aria-label="Owner mapping for {{ ae.name }}" method="post" action="{{ url_for('hubspot.save_mapping', user_id=ae.id) }}">
+        {{ form_tokens() }}
+        <h3>{{ ae.name }}</h3>
+        <div class="workflow-form-grid">
+          <label><span id="hubspot-owner-label-{{ ae.id }}">HubSpot owner</span>
+            <select name="owner_id" aria-labelledby="hubspot-owner-label-{{ ae.id }}">
+              <option value="">Select an owner</option>
+              {% for owner in settings.owners %}
+                <option value="{{ owner.id }}"{% if ae.owner_id == owner.id %} selected{% endif %}>{{ owner.label }} ({{ owner.id }})</option>
+              {% endfor %}
+            </select>
+          </label>
+          <label>Region
+            <input name="region" maxlength="100" value="{{ ae.region or '' }}">
+          </label>
+        </div>
+        <div><button class="button" type="submit">Save AE mapping</button></div>
+      </form>
+      {% endfor %}
+    {% else %}<p>No active AEs. An Admin can manage AE roles on the <a href="{{ url_for('team.index') }}">Team page</a>.</p>{% endif %}
+  </div>
+</section>
+<section class="source-panel workflow-section" aria-labelledby="properties-title">
+  <header class="panel-header"><h2 id="properties-title">Company and deal properties</h2></header>
+  <form class="workflow-form workflow-panel-body" method="post" action="{{ url_for('hubspot.create_properties') }}">
+    {{ form_tokens() }}
+    <p>Check the six outbound properties on both companies and deals in HubSpot account <strong>{{ settings.account_id }}</strong>. Create any that are missing.</p>
+    {% if settings.property_result %}<p>The last check created {{ settings.property_result.created }} and found {{ settings.property_result.existing }} already present.</p>{% endif %}
+    <div><button class="button" type="submit">Create missing properties</button></div>
+  </form>
+</section>
+<script defer src="{{ url_for('static', filename='hubspot_settings.js') }}"></script>
+{% endif %}
+{% endblock %}

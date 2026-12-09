@@ -916,21 +916,18 @@ See the [2 December Release 2 acceptance audit](../RELEASE_2_ACCEPTANCE_AUDIT.md
 
 ##### R3-01 HubSpot connection and settings
 
-- [ ] Admin settings: HubSpot private app token (stored encrypted), pipeline, initial deal stage, deal name template (default "{account} - Outbound - {type}")
+| Original criterion | Implementation and regression evidence | External verification |
+| --- | --- | --- |
+| Line 19. Admin settings, encrypted credential, pipeline, stage and default deal name | `hubspot_web.py`, `hubspot_store.py` and `crm_core/hubspot.py`. `tests/test_r301_storage.py` checks Fernet encryption, state preservation, revisions and audit redaction. The Admin form defaults to `{account} - Outbound - {type}`. | Deployment needs an external encryption key and an Admin-entered Service Key. |
+| Line 20. Verify connection and list pipelines and stages | `hubspot_provider.py` checks the configured portal ID and the developer test account type before loading the actual catalog. `tests/test_r301_provider.py` exercises the dated API contract, permissions, redirects and sanitized failures. `tests/test_r301_integration.py` exercises the full form-to-HTTP-adapter path using an offline transport. | The operator previously verified the pipeline and owner reads. Authentication through this build, including its account identity check, awaits the real test credential. |
+| Line 21. Map an AE to an owner and region | Only active CRM AEs and active discovered owners are selectable. Region and existing mappings survive refresh. `tests/test_r301_core.py` and `tests/test_r301_hubspot_web.py` cover independent edits, clearing, invalid/stale selections and persistence. | The demo target is Neha Shah and owner 106438801. The Admin supplies Neha's real test region. |
+| Line 22. Create six named properties on each of companies and deals | An explicit Admin action verifies identity, reads both schemas and creates missing definitions. Provider tests cover all 12 definitions, existing/incompatible fields, concurrent creation and retry after partial failure. | Actual schema creation and a second check showing 12 existing await the developer test account. |
 
-  **Open.** No live HubSpot settings for private app token encryption, pipeline, deal stage or naming template (docs/workflow-delivery.md). (Original line 19.)
+See the [acceptance specification and demo steps](r3-01-hubspot-settings.md) and [official endpoint and scope references](r3-01-provider.md).
 
-- [ ] "Test connection" button verifies the token and lists pipelines / stages
+**Local verification on December 9, 2026.** All 44 R3-01 tests passed with zero skips. Ten exercised a disposable PostgreSQL 17.12 server, including seven storage cases, two migration and rollback cases and a signed-in form workflow with the HTTP adapter. No temporary test schemas remained. The connection-only rehearsal test verifies both a matching and a mismatched identity on a read-only session and asserts the migration is never called. Goutham's original handoff and the release checkout contain identical architecture and R3 story texts. The real Neon rehearsal and real HubSpot Service Key checks remain open.
 
-  **Open.** No HubSpot connection-test or pipeline/stage selector is implemented. (Original line 20.)
-
-- [ ] Map each AE user to a HubSpot owner ID and a region
-
-  **Open.** Local receiving AE users exist. A HubSpot owner ID and region mapping is absent. (Original line 21.)
-
-- [ ] Custom HubSpot properties created if missing (on company and deal): `outbound_source`, `outbound_play`, `outbound_account_type`, `outbound_platform`, `outbound_sdr`, `outbound_tool_id`
-
-  **Open.** No provisioner creates the requested HubSpot company and deal properties. (Original line 22.)
+**Browser evidence.** Two signed-in Microsoft Edge scenarios passed on the local CRM with an offline provider. One exercised testing the connection, changing pipelines and stages, saving the template, mapping Neha, refreshing and running property setup twice. The other exercised failure recovery and access denial for Manager, SDR and AE. The browser checked keyboard access and horizontal overflow at 320 and 1440 pixels. It exposed a dropdown accessibility issue that was corrected and retested. The original Admin page returned 404 before implementation. The focused Flask tests and the R2-01 permission inventory passed 12/12, including a demoted Admin's stale session. The repeatable browser entry point is `tests/browser/check_r301.py`.
 
 ##### R3-02 Push handoff to HubSpot
 

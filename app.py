@@ -19,6 +19,8 @@ import audit_log_web
 import campaigns
 import credit_reporting_web
 import growth_ops
+import hubspot_store
+import hubspot_web
 import record_deletion_web
 import sales_extensions
 import scraper_ingest
@@ -50,6 +52,7 @@ def create_app(database_path=None, *, demo=False):
         MAX_CONTENT_LENGTH=12 * 1024 * 1024,
         MACHINE_ENDPOINTS=scraper_ingest.API_ENDPOINTS | {"healthz"},
         SOURCE_CONNECTORS=configured_saved_exports(),
+        CRM_HUBSPOT_TEST_ACCOUNT_ID=os.environ.get("CRM_HUBSPOT_TEST_ACCOUNT_ID", ""),
         PLANNING_MONTHS_MIN=int(os.environ.get("CRM_PLANNING_MONTHS_MIN", "4")),
         PLANNING_MONTHS_MAX=int(os.environ.get("CRM_PLANNING_MONTHS_MAX", "9")),
     )
@@ -58,6 +61,7 @@ def create_app(database_path=None, *, demo=False):
         account_names.initialize(connection)
         workflow_store.initialize(connection)
         team_store.initialize(connection)
+        hubspot_store.initialize(connection)
         account_export_store.initialize(connection)
         initialize_cvent_evidence(connection)
         sales_extensions.initialize(connection)
@@ -71,6 +75,7 @@ def create_app(database_path=None, *, demo=False):
     app.register_blueprint(workflow_web.bp)
     app.register_blueprint(record_deletion_web.bp)
     app.register_blueprint(team_web.bp)
+    app.register_blueprint(hubspot_web.bp)
     app.register_blueprint(account_export_ops.bp)
     app.register_blueprint(account_merges_web.bp)
     app.register_blueprint(account_names.bp)

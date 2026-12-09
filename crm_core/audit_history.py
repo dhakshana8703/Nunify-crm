@@ -16,6 +16,8 @@ ENTITY_ACTIONS = {
     "source_schedule_changed": ("source", "source"), "source_policy_changed": ("source", "source"),
     "source_key_rotated": ("source", "source"), "source_key_revoked": ("source", "source"),
     "scraper_promotion_changed": ("source", "source"),
+    "hubspot_connection_verified": ("config", None), "hubspot_settings_saved": ("config", None),
+    "hubspot_properties_checked": ("config", None),
 }
 QUALIFICATION_FIELDS = ("conference_terms", "platform_domains", "daily_auto_budget", "auto_enabled")
 SUPPRESSION_FIELDS = ("kind", "value", "reason", "source", "removed_at")
@@ -26,6 +28,11 @@ SOURCE_FIELDS = {
     "source_policy_changed": ("min_members", "types", "include_categories", "exclude_categories"),
     "source_key_rotated": ("key_active",), "source_key_revoked": ("key_active",),
     "scraper_promotion_changed": ("promotion",),
+}
+
+HUBSPOT_FIELDS = {
+    "hubspot_connection_verified": ("revision",), "hubspot_settings_saved": ("revision", "mapped_users"),
+    "hubspot_properties_checked": ("created", "existing"),
 }
 
 MERGE_FIELDS = ("from_ids", "allocations_before", "qualifications_before", "to_id", "counts")
@@ -47,6 +54,7 @@ SNAPSHOT_FIELDS = {
     "suppression_remove": SUPPRESSION_FIELDS, "qualification_settings": QUALIFICATION_FIELDS,
     "handoff_created": HANDOFF_FIELDS, "handoff_requeued": ("delivery_status",),
     **SOURCE_FIELDS,
+    **HUBSPOT_FIELDS,
 }
 
 
@@ -156,6 +164,9 @@ def project_event(action, account_id, details, actor_id, at):
     elif action == "handoff_created":
         before = _fields(details.get("before"), HANDOFF_FIELDS)
         after = _fields(details.get("after"), HANDOFF_FIELDS) or _fields(details, HANDOFF_FIELDS)
+    elif action in HUBSPOT_FIELDS:
+        entity_id = "hubspot"
+        after = _fields(details, HUBSPOT_FIELDS[action])
     elif action == "handoff_requeued":
         before, after = {"delivery_status": "failed"}, {"delivery_status": "pending"}
     elif action in SOURCE_FIELDS:

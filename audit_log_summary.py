@@ -22,6 +22,9 @@ FALLBACK = {
     "source_key_rotated": "Issued a source API key.",
     "source_key_revoked": "Revoked the source API key.",
     "scraper_promotion_changed": "Saved the source import mode.",
+    "hubspot_connection_verified": "Verified the HubSpot connection.",
+    "hubspot_settings_saved": "Saved the HubSpot settings.",
+    "hubspot_properties_checked": "Checked HubSpot company and deal properties.",
 }
 
 SETTING_NAMES = {
