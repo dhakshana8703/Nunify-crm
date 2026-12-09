@@ -19,6 +19,16 @@ Live evidence requires the designated Neon rehearsal branch and an Admin-entered
 
 The designated branch is `r3-01-rehearsal`, branch ID `br-solitary-glitter-aosn1sjm`. Open **Connect** on that branch with pooling off. Read its hostname from the Neon console independently of the connection string used by the script. From the release checkout run the command below, substituting the two hostnames. The script reads the direct URI privately if `CRM_R301_REHEARSAL_DATABASE_URL` is unset.
 
+To hand the URI to an agent running on this Windows computer, run the following in your own PowerShell. Paste the direct URI at the hidden prompt. Share only the branch's direct hostname so the agent can verify the destination independently.
+
+```powershell
+Read-Host 'Direct Neon rehearsal URI' -AsSecureString |
+  ConvertFrom-SecureString |
+  Set-Content -LiteralPath "$HOME\Desktop\nunify-crm\instance\r301-rehearsal-uri.dpapi"
+```
+
+Windows protects the file for the current user. The rehearsal runner can decrypt it under the same account and pass it in the child process environment as `CRM_R301_REHEARSAL_DATABASE_URL`. The existing app continues using its own database.
+
 ```powershell
 python -B rehearse_r3_01.py --branch-id br-solitary-glitter-aosn1sjm --expected-rehearsal-host <rehearsal-hostname> --production-host <production-hostname>
 ```
@@ -41,6 +51,8 @@ Enter the full Neon URI only at the script's hidden prompt in your own terminal.
 If the identity check returns 403, review the Service Key's activity log and permissions for account details first. Successful pipeline and owner reads alone do not prove portal identity or permission to create properties. See the [official endpoints and scope checks](r3-01-provider.md).
 
 ### Live demo evidence to record
+
+For the Render walkthrough, compare the demo service's current database hostname with the authorized Neon demo compute before publishing to its auto-deploy branch. The rehearsal branch is a separate database. Configure a stable, demo-specific encryption key in the service's secret settings and set the test account ID to `248280177`. Once `/healthz` serves the published revision, enter the HubSpot Service Key in the signed-in application. Both the encryption key and the Service Key stay out of release evidence. On this already-provisioned developer account, the expected hosted property count is 0 created and 12 existing.
 
 | Check | Evidence to capture |
 | --- | --- |
