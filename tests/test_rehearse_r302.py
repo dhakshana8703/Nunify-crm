@@ -33,7 +33,9 @@ class PostgresR302MigrationTest(PostgresDatabase, unittest.TestCase):
             for identifier in (2,3):
                 self.db.execute("INSERT INTO handoffs(id, value) VALUES (?, 'pending')", (identifier,))
 
-    def test_two_migrations_preserve_history_and_rollback_removes_only_new_schema(self):
+    @patch("hubspot_delivery_provider.HubSpotDeliveryProvider.session",
+           side_effect=AssertionError("A migration must never start a HubSpot session."))
+    def test_two_migrations_preserve_history_and_rollback_removes_only_new_schema(self, provider_session):
         self.assertEqual(rehearse(self.db)["handoffs"], 3)
         self.assertIsNone(self.db.execute("SELECT to_regclass('hubspot_deliveries')").fetchone()[0])
         from hubspot_delivery_store import migrate_delivery
@@ -42,6 +44,7 @@ class PostgresR302MigrationTest(PostgresDatabase, unittest.TestCase):
             self.db.execute("UPDATE accounts SET hubspot_company_id='42' WHERE id=1")
         self.assertEqual(rehearse(self.db)["accounts"],1)
         self.assertEqual(self.db.execute("SELECT hubspot_company_id FROM accounts").fetchone()[0],"42")
+        provider_session.assert_not_called()
 
     def test_existing_row_change_is_detected_and_reverted(self):
         from hubspot_delivery_store import migrate_delivery
@@ -51,6 +54,33 @@ class PostgresR302MigrationTest(PostgresDatabase, unittest.TestCase):
         with patch("rehearse_r3_02.migrate_delivery", side_effect=corrupt), self.assertRaises(RehearsalFailure):
             rehearse(self.db)
         self.assertEqual(self.db.execute("SELECT value FROM credit_ledger").fetchone()[0], "preserve")
+
+    def test_same_count_campaign_update_is_detected_and_rolled_back(self):
+        from hubspot_delivery_store import migrate_delivery
+        with transaction(self.db):
+            self.db.execute("CREATE TABLE campaigns (id INTEGER PRIMARY KEY, name TEXT)")
+            self.db.execute("INSERT INTO campaigns(id, name) VALUES (1, 'Original')")
+
+        def change_campaign(db):
+            migrate_delivery(db)
+            db.execute("UPDATE campaigns SET name='Changed' WHERE id=1")
+
+        with patch("rehearse_r3_02.migrate_delivery", side_effect=change_campaign):
+            with self.assertRaisesRegex(RehearsalFailure, "pre-existing CRM record changed"):
+                rehearse(self.db)
+        self.assertEqual(self.db.execute("SELECT name FROM campaigns WHERE id=1").fetchone()[0], "Original")
+
+    def test_reports_only_local_tables_in_scope_and_quotes_their_identifiers(self):
+        with closing(connect(self.database_target())) as other, transaction(other):
+            other.execute("CREATE TABLE outside_rehearsal_schema (id INTEGER)")
+        with transaction(self.db):
+            self.db.execute("""CREATE TABLE "sales ""Q1's"" report" ("value?%" TEXT)""")
+            self.db.execute("""INSERT INTO "sales ""Q1's"" report" VALUES (?)""", ("preserve",))
+            self.db.execute("CREATE VIEW ignored_report AS SELECT 1 / 0 AS value")
+        counts = rehearse(self.db)
+        self.assertEqual(counts["sales \"Q1's\" report"], 1)
+        self.assertNotIn("ignored_report", counts)
+        self.assertNotIn("outside_rehearsal_schema", counts)
 
     def test_enrollment_backfill_would_fail_even_if_all_handoff_rows_were_preserved(self):
         from hubspot_delivery_store import migrate_delivery

@@ -34,6 +34,8 @@ The original R3-01 story names a private app token. The implementation uses the 
 
 ## Migration rehearsal and recovery
 
+The rehearsal passes when every pre-existing local table in the current CRM schema retains its row count and the contents of its original columns after each migration and after rollback. A change to a campaign or any other pre-existing record must fail the check even when its table still has the same number of rows. Views, foreign tables and records in other schemas are outside this check.
+
 The normal handoff migration adds nullable remote ID and portal columns, a delivery checkpoint table, and an account/handoff lookup index. The working application enrolls new handoffs at creation. Existing handoffs have no automatic delivery record.
 
 For a Neon rehearsal, select a disposable child in Neon. In Connect, turn pooling off. Read its hostname and branch ID from the child. Identify the production, parent and currently hosted Render database hostnames separately. Run this in an interactive terminal in the release checkout, substituting hostnames only.
@@ -51,3 +53,5 @@ After a deployment, preserve any accumulated HubSpot delivery checkpoints and re
 The R3-02 wire tests first failed to import the missing adapter on baseline `4356a10`. Two subsequent regressions reproduced rejection of an empty successful association response and the absence of reconciliation for locally known deal IDs. After correction, all 12 HTTP contract tests passed with synthetic responses. The 13 R3-01 settings-provider tests also passed.
 
 The rehearsal tests first failed to import the missing R3-02 rehearsal. Four tests then passed, including three PostgreSQL 17.12 tests on loopback. They exercised a child with three historical handoffs, existing R3-02 IDs, a same-count credit mutation, accidental historical enrollment, repeated DDL and transaction rollback. The runner found zero leftover test schemas. [Provider checks](../tests/test_r302_delivery_provider.py) · [Rehearsal checks](../tests/test_rehearse_r302.py)
+
+A later loopback regression reproduced two omissions in the table allowlist. Changing a campaign name without changing the row count passed verification, and a table with quotes in its name was missing from the counts. After switching to PostgreSQL's catalog, all six rehearsal tests passed, including five on PostgreSQL. They check that a campaign change fails the rehearsal and rolls back, that quoted identifiers work, and that views and tables in other schemas stay outside the result. The migration test also asserts that the HubSpot delivery provider opens zero sessions. [Rehearsal regression tests](../tests/test_rehearse_r302.py)

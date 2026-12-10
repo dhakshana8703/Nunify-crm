@@ -11,10 +11,9 @@ from contextlib import closing
 from crm_store import connect
 from hubspot_delivery_store import migrate_delivery
 from rehearse_r2_11 import RehearsalFailure, RehearsalSafetyError, validate_target
-from rehearse_r3_01 import BUSINESS, RELATED_HISTORY, SETTINGS, confirm_branch, hostname_only
+from rehearse_r3_01 import BUSINESS, SETTINGS, confirm_branch, hostname_only
 
 
-_TRACKED = (*BUSINESS, *RELATED_HISTORY, *SETTINGS, "hubspot_deliveries")
 _REQUIRED_COLUMNS = {
     "accounts": {"hubspot_company_id", "hubspot_portal_id"},
     "people": {"hubspot_contact_id", "hubspot_portal_id"},
@@ -35,45 +34,61 @@ def isolated_target(dsn, expected_host, protected_hosts):
     return target
 
 
-def _columns(db):
+def _columns(db, schema):
     columns = {}
     for table, column in db.execute("""
-        SELECT table_name, column_name FROM information_schema.columns
-        WHERE table_schema=current_schema() ORDER BY table_name, ordinal_position
-    """):
-        if table in _TRACKED:
-            columns.setdefault(table, []).append(column)
+        SELECT t.relname, a.attname
+        FROM pg_catalog.pg_class t
+        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace
+        LEFT JOIN pg_catalog.pg_attribute a
+          ON a.attrelid = t.oid AND a.attnum > 0 AND NOT a.attisdropped
+        WHERE n.nspname = ? AND t.relkind IN ('r', 'p')
+        ORDER BY t.relname, a.attnum
+    """, (schema,)):
+        names = columns.setdefault(table, [])
+        if column is not None:
+            names.append(column)
     return columns
 
 
-def _snapshot(db, columns):
+def _identifier(name):
+    return '"' + name.replace('"', '""') + '"'
+
+
+def _snapshot(db, schema, columns):
     queries = []
     for table, names in columns.items():
-        # Table names are allowlisted and column names come from the live catalog.
-        selected = ", ".join('"' + name.replace('"', '""') + '"' for name in names)
+        selected = ", ".join(_identifier(name) for name in names)
+        relation = f"{_identifier(schema)}.{_identifier(table)}"
+        # Count physical rows once. Inherited children can belong to another schema or server.
         queries.append(f"""
-            SELECT '{table}', count(*), md5(COALESCE(string_agg(fingerprint, '' ORDER BY fingerprint), ''))
+            SELECT ?::text, count(*), md5(COALESCE(string_agg(fingerprint, '' ORDER BY fingerprint), ''))
             FROM (SELECT md5(row_to_json(r)::text) AS fingerprint
-                  FROM (SELECT {selected} FROM {table}) r) contents
+                  FROM (SELECT {selected} FROM ONLY {relation}) r) contents
         """)
-    return {name: (count, digest) for name, count, digest in db.execute(" UNION ALL ".join(queries))}
+    rows = db.execute(" UNION ALL ".join(queries), tuple(columns))
+    return {name: (count, digest) for name, count, digest in rows}
 
 
 def rehearse(db):
     db.execute("BEGIN")
     try:
-        original = _columns(db)
+        schema = db.execute("SELECT current_schema()").fetchone()[0]
+        # PostgreSQL raises an error if a row policy would hide rows from this role.
+        # This transaction-local setting never grants permission to bypass the policy.
+        db.execute("SET LOCAL row_security = off")
+        original = _columns(db, schema)
         if set(BUSINESS + SETTINGS) - set(original):
             raise RehearsalFailure("Select a child with the existing R3-01 CRM schema.")
-        before = _snapshot(db, original)
+        before = _snapshot(db, schema, original)
         first = None
         for _ in range(2):
             migrate_delivery(db)
-            current = _columns(db)
+            current = _columns(db, schema)
             if any(required - set(current.get(table, [])) for table, required in _REQUIRED_COLUMNS.items()):
                 raise RehearsalFailure("The expected R3-02 columns are missing.")
-            after = _snapshot(db, current)
-            if _snapshot(db, original) != before:
+            after = _snapshot(db, schema, current)
+            if _snapshot(db, schema, original) != before:
                 raise RehearsalFailure("A pre-existing CRM record changed.")
             if after["hubspot_deliveries"][0] != before.get("hubspot_deliveries", (0,))[0]:
                 raise RehearsalFailure("The upgrade enrolled historical handoffs.")
@@ -82,7 +97,7 @@ def rehearse(db):
             first = after
     finally:
         db.rollback()
-    if original != _columns(db) or before != _snapshot(db, original):
+    if original != _columns(db, schema) or before != _snapshot(db, schema, original):
         raise RehearsalFailure("The post-rollback preservation check failed.")
     return {table: count for table, (count, _) in before.items()}
 

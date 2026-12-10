@@ -2,6 +2,8 @@
 
 Goutham's acceptance criteria are in [the original handoff story](stories/05_R3_hubspot_handoff.md) and [the architecture](architecture.md). The user additionally requires isolation of existing handoffs, developer-account identity verification, no customer communications and preservation of the local AE workflow.
 
+The six acceptance criteria below trace to the original R3-02 story supplied in Goutham's handoff package. A separate comparison with `NUNIFY_R3_02_CODEX_BRIEF.md` is open because that file was unavailable in the supplied workspaces.
+
 | Criterion | Observable pass case | Failure or replay case |
 | --- | --- | --- |
 | Enrollment | Saving a new positive creates durable delivery work in the same database transaction. | Upgrading, signing in, loading a page or resubmitting an existing historical positive sends nothing. |
@@ -32,6 +34,8 @@ SQL confirmed that the stored credential has the expected ciphertext format with
 ## Demo for Goutham
 
 ### Developer-account verification
+
+The complete regression report for application revision `c678260` records 920 passing cases in 111 modules, including 306 PostgreSQL cases, with zero skips or outstanding failures. On December 10 a fresh read-only HubSpot check retrieved the existing synthetic records below and verified their associations, attribution, meeting time and open-deal status. In separate signed-in local Edge sessions the SDR, receiving AE, Manager and Admin each opened both saved handoffs and refreshed each detail page. Both records showed **Pushed** and deal `380026379990`. Only the second showed **Existing deal**. This walkthrough used a disposable copy of the synthetic CRM, blocked all writes except login and made no external application requests.
 
 A second, clean fixture created deal `380026379990` automatically on the first SDR submission in 16.660 seconds. Its company was `378448110281`. HubSpot returned both contacts, both notes and the meeting; the original owner, pipeline, stage, UTC meeting time and all six outbound attribution values on the company and deal matched the CRM. The second contact reused this open deal. A deliberately lost note response followed by Admin retry took 11.974 seconds on this run. These are individual observations with the local CRM and the live developer portal.
 
@@ -69,4 +73,26 @@ The migration adds nullable remote IDs and a separate delivery table in one tran
 
 The recovery record retains each remote object ID, the outcome of an existing-deal match and any create request whose outcome is unknown. Repeating an Admin retry first reconciles saved progress. If HubSpot might have accepted a create and its ID cannot yet be recovered, the UI retains the failure for review. Preserve delivery records during any application rollback so a later deployment can recover the original work.
 
-Before a hosted rollout, use a separately identified Neon rehearsal child. Run `python rehearse_r3_02.py --help` in the release checkout for the required nonsecret host and branch arguments. The command reads the direct child URI from the private environment variable `CRM_R302_REHEARSAL_DATABASE_URL` or a hidden terminal prompt, verifies the child, exercises the migration twice and rolls the rehearsal back.
+### Selecting a reusable rehearsal branch
+
+An existing dedicated Neon branch can be reused when it has the required starting schema and data and is isolated from active applications and workers. R3-02 has no requirement for a new branch name per story. Use the direct endpoint, confirm its branch ID and identify the actual production, parent and Render hosts before each rehearsal. A different compute on the same branch shares that branch's records.
+
+On December 10 the Neon server identified `r3-01-rehearsal` as `br-solitary-glitter-aosn1sjm`. Read-only inspection found all 24 R3-01 baseline tables checked by the original rehearsal, 774 accounts, 209 people, 34 assignments, 27 activities, 23 tasks, 17 credit ledger entries, the saved HubSpot configuration, one active mapped AE and three pending handoffs. The six R3-02 columns, delivery table and delivery index were absent. Render health on revision `4356a10` produced matching scan increments on both `accounts` and `account_merges` across windows of zero, one, zero and two requests. This branch currently serves Render. The rehearsal rejected that hostname before connecting in a separate offline test. Running its DDL on a shared branch could take the CRM writer lock and table locks until rollback.
+
+For this deployment, select an existing isolated rehearsal branch with the R3-01 baseline if one is available. Otherwise create one reusable child of `r3-01-rehearsal`, for example `crm-rehearsal`, and keep it separate from Render as later stories are tested. A child starts with the parent's data. Confirm its baseline before future rehearsals as the demo schema advances.
+
+The SQL runner starts no application or worker, never loads a Service Key and never enqueues a handoff. A read-only catalog check on the current demo counted 44 application base tables, zero enabled DDL event triggers, and zero enabled non-internal triggers on the three tables being altered. The only installed extensions were `citext` and `plpgsql`. Keep background services disconnected from the rehearsal branch. The runner exercises the migration twice, compares the baseline and rolls the transaction back even on failure. Transaction rollback was verified on disposable PostgreSQL. A separately restorable backup or point-in-time timestamp for the shared Neon demo has not been verified. Confirm the available history in Neon before relying on a restore following any committed deployment. [Neon history window](https://neon.com/docs/postgres/backup-restore/history-window)
+
+The initial rehearsal fingerprinted 24 existing named tables. The updated runner discovers each local base table in the CRM schema. Its read-only baseline query successfully fingerprinted all 44 on the demo branch, including the HubSpot settings and mappings, without exporting row values or hashes. A disposable PostgreSQL regression deliberately changed a campaign name while keeping the row count the same. The runner detected the change and rollback restored the name. Actual migration and rollback on a separate Neon rehearsal branch are still pending.
+
+When the rehearsal target is a child of the current Render demo, use the following commands from the release checkout. For a different parent, supply its actual hostname separately.
+
+```powershell
+$childBranch = Read-Host 'New R3-02 Neon branch ID (br-...)'
+$childHost = Read-Host 'New R3-02 direct hostname (ep-....neon.tech)'
+$sharedDemoHost = 'ep-fragrant-frost-aoozktlk.c-2.ap-southeast-1.aws.neon.tech'
+$productionHost = 'ep-still-paper-aou5w6pn.c-2.ap-southeast-1.aws.neon.tech'
+python -B rehearse_r3_02.py --branch-id $childBranch --expected-rehearsal-host $childHost --parent-host $sharedDemoHost --render-host $sharedDemoHost --production-host $productionHost
+```
+
+Paste the child's full direct connection string only at the hidden terminal prompt. A successful result identifies the branch, lists preserved record counts and reports two migration runs and a rollback. If the parent or hosted database has changed since this check, confirm the corresponding hostname before running the command.
