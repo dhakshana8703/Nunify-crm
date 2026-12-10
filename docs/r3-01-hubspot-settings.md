@@ -17,7 +17,7 @@ Live evidence requires the designated Neon rehearsal branch and an Admin-entered
 
 ## Run the database rehearsal
 
-The designated branch is `r3-01-rehearsal`, branch ID `br-solitary-glitter-aosn1sjm`. Open **Connect** on that branch with pooling off. Read its hostname from the Neon console independently of the connection string used by the script. From the release checkout run the command below, substituting the two hostnames. The script reads the direct URI privately if `CRM_R301_REHEARSAL_DATABASE_URL` is unset.
+The December 9 rehearsal used `r3-01-rehearsal`, branch ID `br-solitary-glitter-aosn1sjm`. That branch now serves the Render demo under the name `crm-demo`. For a repeat rehearsal, choose an isolated branch. Open **Connect** on that branch with pooling off and read its hostname independently of the connection string. Substitute the isolated branch ID and the two hostnames in the command below. The script reads the direct URI privately if `CRM_R301_REHEARSAL_DATABASE_URL` is unset.
 
 To hand the URI to an agent running on this Windows computer, run the following in your own PowerShell. Paste the direct URI at the hidden prompt. Share only the branch's direct hostname so the agent can verify the destination independently.
 
@@ -30,7 +30,7 @@ Read-Host 'Direct Neon rehearsal URI' -AsSecureString |
 Windows protects the file for the current user. The rehearsal runner can decrypt it under the same account and pass it in the child process environment as `CRM_R301_REHEARSAL_DATABASE_URL`. The existing app continues using its own database.
 
 ```powershell
-python -B rehearse_r3_01.py --branch-id br-solitary-glitter-aosn1sjm --expected-rehearsal-host <rehearsal-hostname> --production-host <production-hostname>
+python -B rehearse_r3_01.py --branch-id <isolated-branch-id> --expected-rehearsal-host <rehearsal-hostname> --production-host <production-hostname>
 ```
 
 The command checks the endpoint before DDL. It compares a server-reported branch ID when available or reports that it used the independently supplied hostname. On that database it checks business data fingerprints, runs the normal schema creation twice, rolls back and verifies preservation. An actual pass is required before reporting a Neon rehearsal.

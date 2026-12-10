@@ -2,6 +2,8 @@
 
 ## R3-02 positive handoff verification
 
+**The current Render demo database is `crm-demo`.** Its parent is `r2-demo` and its branch ID is `br-solitary-glitter-aosn1sjm`. On December 10, 2026, Dhakshana reported renaming this branch from `r3-01-rehearsal`. Earlier verification entries use its former name.
+
 The Release 3 candidate builds on `crm-pilot` revision `4356a10`. The December 10 read-only baseline found three historical pending handoffs in the R3-01 demo branch. The migration creates no delivery entries for them. The verified test portal is `248280177`. The local CRM submitted fresh synthetic handoffs and read back an AE-owned open deal, both contacts, two associated notes and a meeting at the scheduled UTC time. Local Edge checks covered SDR submission, refresh, receiving-AE visibility, Manager existing-deal visibility and Admin retry after a simulated provider failure. The hosted health revision at baseline was R3-01. [Acceptance evidence and demo](r3-02-hubspot-delivery.md)
 
 Application `c678260` passed the complete 920-case regression run, including 306 PostgreSQL cases with zero skips. An independent read-only HubSpot check found both synthetic contacts on deal `380026379990`, with two notes and one meeting. All four roles saw the same deal ID on both handoffs in a local Edge readback. During the branch reuse check, the five focused modules passed again (54 cases, 14 PostgreSQL, zero skips or remaining schemas). Render health reads matched database activity on `r3-01-rehearsal` on both tables queried by the health check. The shared demo is ineligible for migration rehearsal. A dedicated branch with the correct baseline can serve successive rehearsals. The named Neon migration and hosted R3-02 walkthrough are still open.
