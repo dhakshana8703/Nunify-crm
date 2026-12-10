@@ -2,6 +2,10 @@
 
 Goutham's [R3-01 story](stories/05_R3_hubspot_handoff.md) and [architecture sections 5 and 7](architecture.md) place connection and schema configuration with the Admin. A Service Key authenticates the server using the Bearer header. The user supplies it through the Admin settings form. [HubSpot Service Keys](https://developers.hubspot.com/changelog/service-keys)
 
+The original story names a **private app token**. The project owner selected a **Service Key** for the single developer test account. Our Flask integration calls HubSpot's REST APIs server to server. HubSpot recommends Service Keys for this use case and supports per-object scopes, rotation and a request log. The provider sends the key in the HTTPS `Authorization` header. Storage and access retain the original story's requirements for encryption and Admin-only configuration. A later webhook integration would need its own supported authentication mechanism. [HubSpot's credential guidance](https://developers.hubspot.com/changelog/service-keys) · [Service Key administration](https://developers.hubspot.com/docs/apps/developer-platform/build-apps/authentication/account-service-keys)
+
+The hosted R3-01 acceptance established access to account identity, pipelines, owners and company/deal property definitions. The December 10 R3-02 synthetic run against developer test account `248280177` separately demonstrated company, contact, deal, note and meeting operations and their associations. The live delivery report provides the object IDs, portal readbacks and replay results. [Live R3-02 verification](r3-02-delivery.md#live-developer-account-verification)
+
 | Operation | Endpoint and relevant documented scope |
 | --- | --- |
 | Verify portal | `GET /account-info/2026-09/details`. Require both `portalId` equal to the deployment's authorized ID and `accountType=DEVELOPER_TEST`. The endpoint's OpenAPI lists `oauth`. An inaccessible identity endpoint blocks all subsequent operations. [Account details](https://developers.hubspot.com/docs/api-reference/latest/account/account-information/get-account-details) |

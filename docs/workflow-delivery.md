@@ -1,5 +1,9 @@
 # Workflow delivery
 
+## R3-02 positive handoff verification
+
+The Release 3 candidate builds on `crm-pilot` revision `4356a10`. The December 10 read-only baseline found three historical pending handoffs in the R3-01 demo branch. The migration creates no delivery entries for them. The verified test portal is `248280177`. The local CRM submitted fresh synthetic handoffs and read back an AE-owned open deal, both contacts, two associated notes and a meeting at the scheduled UTC time. Local Edge checks covered SDR submission, refresh, receiving-AE visibility, Manager existing-deal visibility and Admin retry after a simulated provider failure. The hosted health revision at baseline was R3-01. [Acceptance evidence and demo](r3-02-hubspot-delivery.md)
+
 The runnable build uses the Flask application and an independent offline worker. The focused workflow checks ran against disposable SQLite databases loaded from the existing saved exports or synthetic fixtures. The original architecture and eight story files match the handoff copies byte for byte.
 
 ## Saved exports in the local workspace
@@ -966,34 +970,34 @@ All five HubSpot audit events and their five audit-log projections contained onl
 
 ##### R3-02 Push handoff to HubSpot
 
-- [ ] On handoff create (and via a "Retry push" button):
+- [x] On handoff create (and via a "Retry push" button):
   1. Company: search by domain; create if absent; set custom properties
   2. Contact: search by email; create if absent; associate to company
   3. Deal: create in configured pipeline / stage, owner = AE, associated to company and contact
   4. Note on deal: positive type, meeting time, SDR context note, account "Why this account" signals, last 10 activities
   5. If a meeting is booked, create a HubSpot meeting engagement at that time
 
-  **Partial.** A durable local queue, failure capture and retry exist. Live HubSpot company/contact/deal matching, creation and note attachment are missing (sales_extensions.py, worker.py). (Original line 35.)
+  **Verified with a local SDR submission and the developer portal.** The clean run created five linked object types. Deal `380026379990` matched its saved pipeline, stage and AE. The note included the submitted context and the meeting had the requested UTC time. [Evidence](r3-02-delivery.md)
 
-- [ ] Stores `hubspot_company_id`, `hubspot_contact_id`, `hubspot_deal_id` on account / person / handoff
+- [x] Stores `hubspot_company_id`, `hubspot_contact_id`, `hubspot_deal_id` on account / person / handoff
 
-  **Open.** No HubSpot company, person or deal IDs are stored. (Original line 41.)
+  **Verified.** The SQL adapter saves remote IDs and completion status in one local transaction. The live verifier compared these IDs with HubSpot readbacks.
 
-- [ ] `handoffs.hubspot_status`: pending / pushed / failed (with error message); failures visible to admin with retry
+- [x] `handoffs.hubspot_status`: pending / pushed / failed (with error message); failures visible to admin with retry
 
-  **Partial.** Local pending, delivered and failed statuses with visible errors and staff retry work. The HubSpot push state and provider delivery are missing (sales_extensions.py, tests/test_sales_extensions.py). (Original line 42.)
+  **Verified in Edge.** Admin filtered failures, saw a sanitized message and retried the same handoff. The local email status is independent.
 
-- [ ] Idempotent: retrying never creates duplicate companies, contacts or deals
+- [x] Idempotent: retrying never creates duplicate companies, contacts or deals
 
-  **Partial.** A local retry after a simulated accepted request creates one delivery receipt. HubSpot record upsert and duplicate prevention are unverified (tests/test_sales_extensions.py). (Original line 43.)
+  **Verified in the tested recovery paths.** Exact object matches, saved IDs, fenced claims and pre-create checkpoints protect replay. Repeated SDR submissions and an Admin retry following a lost success response preserved a single deal, two contacts, two notes and one meeting for the two handoffs.
 
-- [ ] Person status -> handed_off; account stage -> Handed off
+- [x] Person status -> handed_off; account stage -> Handed off
 
-  **Partial.** Local delivery changes contact and account to Handed off. The automatic transition from a successful HubSpot push is missing (sales_extensions.py, tests/test_sales_extensions.py). (Original line 44.)
+  **Verified.** Both contacts and the account reached handed off after successful delivery in the synthetic workflow.
 
-- [ ] If the company already has an open deal in HubSpot, do not create a new deal; attach the note and contact to the existing deal and flag the handoff "existing deal" for the manager
+- [x] If the company already has an open deal in HubSpot, do not create a new deal; attach the note and contact to the existing deal and flag the handoff "existing deal" for the manager
 
-  **Open.** No existing HubSpot deal lookup, note/contact attachment or Existing deal flag. (Original line 45.)
+  **Verified.** The second synthetic handoff reused the original open deal. Direct readback verified its company association. The Manager's Edge screen displayed **Existing deal**.
 
 ##### R3-03 AE routing
 
@@ -1047,17 +1051,17 @@ All five HubSpot audit events and their five audit-log projections contained onl
 
 ##### Release 3 demo checklist
 
-- [ ] Mark Positive on a test contact creates company, contact, deal and note in HubSpot within one minute, owned by the right AE
+- [x] Mark Positive on a test contact creates company, contact, deal and note in HubSpot within one minute, owned by the right AE
 
-  **Open.** Creation of correctly owned company, contact, deal and note in HubSpot is unimplemented. The active brief retired the one-minute demo threshold. (Original line 101.)
+  **Observed in the developer portal.** A first-attempt handoff took 16.660 seconds and used the mapped AE owner. The duration is an observation; the active engineering brief retired numeric demo timing gates. Hosted R3-02 remains a separate verification.
 
-- [ ] Retry on the same handoff does not duplicate anything
+- [x] Retry on the same handoff does not duplicate anything
 
-  **Partial.** Local retry idempotency passed with a service double. A HubSpot retry with zero duplicate CRM objects remains unverified (tests/test_sales_extensions.py, docs/workflow-delivery.md). (Original line 102.)
+  **Verified.** Repeating both SDR forms and recovering a lost note acknowledgement preserved the same remote object IDs and counts.
 
-- [ ] Marking positive on an account with an open HubSpot deal attaches to that deal instead
+- [x] Marking positive on an account with an open HubSpot deal attaches to that deal instead
 
-  **Open.** No HubSpot open-deal lookup or attach-to-existing demo. (Original line 103.)
+  **Verified.** Both contacts and both notes were linked to developer-portal deal `380026379990`. The stored flag distinguishes the handoff that reused it.
 
 - [ ] A HubSpot customer domain appears in suppression after sync and its account is blocked for outreach
 

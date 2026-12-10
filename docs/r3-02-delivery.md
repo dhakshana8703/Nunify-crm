@@ -1,0 +1,37 @@
+# R3-02 delivery acceptance
+
+The Release 3 story and architecture section 7 make HubSpot the owner of the deal. R2-10 owns local creation and its separate mail receipt. The integration accepts one explicitly enrolled handoff at a time. There is no historical pending-row sweep.
+
+| Criterion | Observable pass and failure cases |
+| --- | --- |
+| Company and contact | Match the canonical domain and visible normalized email before creating. Write available outbound facts on the company and associate the contact. Block suppressed or archived work. Missing identity, receiving AE mapping or configuration produces a recoverable failure before a provider write. |
+| Deal | Reuse the handoff's known deal or outbound marker. Otherwise inspect all open deals linked to the company across pipelines. Reuse one open deal, preserve its commercial fields and flag the local handoff. Multiple eligible deals require review. New deals use the saved name template, pipeline, initial stage, mapped AE, attribution and both associations. |
+| History and meeting | Add one deal note with outcome, meeting instant when present, context, next step, evidence and at most ten recent activity entries. Create a meeting engagement only for a booked meeting with an unambiguous instant. Creating a CRM engagement must not invite attendees or send mail. |
+| Completion and recovery | Claim before remote work, record intent before each non-idempotent create, save returned IDs immediately and atomically complete handoff plus local statuses. Do not hold a database transaction while calling the provider. Failed attempts retain safe errors and progress. Retry known rejections. If an HTTP create may have succeeded, reconcile by exact identity/marker before continuing. Keep an inconclusive create on hold until the remote record can be identified. |
+| Boundaries | Only an active Admin may request a retry. Exclude already completed or unenrolled handoffs. Fence concurrent attempts per account and handoff. Verify the expected developer portal before any remote mutations. Preserve R2-10 notifications and history, Apollo credits, key confidentiality and protected states. |
+## Cross-handoff identity and open deals
+
+When a new positive encounters an active HubSpot push on the same account, save its pending state. When the earlier attempt finishes, let the next waiting handoff try outside the original web request. A confirmed contact-level failure releases the next contact. An unresolved company or deal creation keeps that account waiting for safe reconciliation. Automatic recovery applies only to a never-attempted handoff that encountered contention on this account. Historical, failed and other accounts' handoffs stay outside this recovery path. Admin can explicitly retry after a process interruption.
+
+A second positive from a different contact at the same CRM account must consider deals previously confirmed for that remote company and tenant, even when a HubSpot association list temporarily omits a newly created deal. Read the current open or closed state. Reuse an open deal, allow a new deal after closure, and stop when more than one open deal makes the choice ambiguous. After a CRM domain correction, re-match the company using its new root domain and exclude deals recorded under the previous domain.
+
+Two database-backed regressions reproduced a second deal during index lag and an update to the old company following a root-domain correction. Both now pass on SQLite and PostgreSQL 17.12. The focused run, including use-case and provider checks, passed 29 tests with zero skips and zero leftover PostgreSQL test schemas. The provider also rejects a previously known open deal whose current company link cannot be confirmed. [Database regressions](../tests/test_r302_handoff_store.py) · [Provider regressions](../tests/test_r302_delivery_provider.py)
+
+## Live developer account verification
+
+The opt-in verifier uses signed-in Flask SDR and Admin forms, a resumable synthetic SQLite database under the ignored instance directory, and the installed HubSpot delivery adapter. It reads the saved R3-01 credential from the designated read-only SQLite source and verifies the developer portal before writing. It disables local notification mail and paid Apollo. Company domains use a run-specific reserved `.example` name. Test contacts use run-specific addresses at the IANA-reserved domain `example.com`. Each run leaves its synthetic objects in the developer portal for inspection.
+
+On December 10, 2026, test portal 248280177 accepted the company in run `27f1424ea2574776bd542899ffd21001` and explicitly rejected its original contact address with HTTP 400 and `INVALID_EMAIL` for the `.example` email suffix. Correcting the two fictional addresses in the separate synthetic workspace and retrying the original handoff reused the saved company. Direct HubSpot readback confirmed company 378291197670, two contacts, one open deal 380317283014 owned by 106438801, two distinct notes and one meeting 435860599537 at the booked UTC instant. A simulated lost note-create acknowledgement on the second handoff recovered using the marker and an Admin retry. Repeated SDR submissions preserved these counts. The first handoff's successful recovery took 9.291 seconds and the second handoff including recovery took 12.216 seconds. These timings use the local CRM and the real developer API.
+
+Fresh run `89dc2ffa085c414a8d8ae268544fa0bd` exercised the complete automatic path on its first attempt. Mark Positive through the SDR form and the resulting delivery took **16.660 seconds**. The second SDR handoff reused the open deal, then Admin recovery from the injected lost note acknowledgement finished in **11.974 seconds**. HubSpot reads confirmed one company (378448110281), two contacts (616395151057 and 616482875127), one open deal (380026379990), two notes (435860608726 and 435922219762) and one meeting (435862886101). All six outbound values on both the synthetic company and its deal matched the CRM, including the synthetic Cvent evidence and play. Independent reads confirmed owner, pipeline, stage, note context and activity, UTC meeting time and associations. Repeated SDR submits preserved those counts and the local account and both contacts persisted as Handed off.
+
+The two runs use separate fictional companies. Lookup and replay counts above are per company. These results demonstrate permission to perform the required operations with the saved key on the developer portal. A hosted R3-02 push remains a separate deployment verification.
+
+A final replay on `89dc2ffa085c414a8d8ae268544fa0bd` retained the same IDs, counts and attempt totals (one and two). A read-only diagnostic hid the forward association listing to exercise the fallback. The adapter independently read deal 380026379990 as open from HubSpot and verified its reverse association to company 378448110281.
+
+To recheck the accepted run from the release checkout, provide the matching R3-01 vault through the private process environment (`CRM_HUBSPOT_ENCRYPTION_KEY`). Launch these commands with the existing local SQLite configuration source. The first checks the developer identity. The second reopens the isolated acceptance workspace for the same UUID. Only a new UUID starts a separate pair of synthetic handoffs.
+
+```powershell
+python -B tests/verify_r302_hubspot.py --settings-db ../r301-admin-demo/crm.sqlite3 --check-only
+python -B tests/verify_r302_hubspot.py --settings-db ../r301-admin-demo/crm.sqlite3 --run-id 89dc2ffa085c414a8d8ae268544fa0bd
+```

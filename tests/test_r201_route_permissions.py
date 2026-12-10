@@ -39,6 +39,7 @@ ROUTE_POLICIES = {
         "POST /admin/hubspot/settings",
         "POST /admin/hubspot/mappings/<int:user_id>",
         "POST /admin/hubspot/properties",
+        "POST /handoffs/<int:handoff_id>/hubspot/retry",
         "GET /audit-log",
         "GET /team",
         "POST /team/users/<int:user_id>/role",

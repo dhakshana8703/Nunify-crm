@@ -28,6 +28,10 @@ For local and CI tests, `CRM_TEST_POSTGRES_URL` designates the disposable databa
 
 ## Execution evidence
 
+The R3-02 prerequisite includes an observable check through the R3-01 Admin forms. In a disposable CRM, save two different HubSpot owners and regions for two active AEs. Reload, verify both persisted pairs, then clear one mapping. The second AE must retain its own owner and region. Run the storage encryption checks with a synthetic Service Key on both supported database engines.
+
+On December 10 the storage, signed-in integration, core, provider and web suites passed **39 tests, zero skips** using SQLite and a disposable loopback PostgreSQL 17.12 cluster. The cluster reported zero leftover `nunify_test_*` schemas. The signed-in integration check stored two distinct owner ID and region pairs, reopened the application, read both pairs from SQL and cleared one via its Admin form. The remaining pair was intact. Both database engines passed the encryption check against the stored ciphertext, authenticated decryption of a synthetic token, failure with missing, invalid and unrelated keys, and absence of the token and ciphertext in public state and both audit projections. The checks use a fixture token and a new ephemeral encryption key. [Storage tests](../tests/test_r301_storage.py) · [Admin form integration test](../tests/test_r301_integration.py)
+
 Before implementation, the storage and rehearsal modules were absent and both new suites failed to import. The earlier audit projection also failed the assertion for the new settings action. A malformed-URI test subsequently reproduced a parser error containing the synthetic password. The corrected CLI emits a fixed error.
 
 | Cases | Executed verification |

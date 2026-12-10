@@ -1,0 +1,72 @@
+# R3-02 acceptance verification and demo
+
+Goutham's acceptance criteria are in [the original handoff story](stories/05_R3_hubspot_handoff.md) and [the architecture](architecture.md). The user additionally requires isolation of existing handoffs, developer-account identity verification, no customer communications and preservation of the local AE workflow.
+
+| Criterion | Observable pass case | Failure or replay case |
+| --- | --- | --- |
+| Enrollment | Saving a new positive creates durable delivery work in the same database transaction. | Upgrading, signing in, loading a page or resubmitting an existing historical positive sends nothing. |
+| Company and contact | Match normalized domain and outreach-visible email, fill the outbound company properties, associate both records. | Stop on a missing identity, restricted contact, ambiguous match or unexpected portal. |
+| Deal | Use the selected pipeline, stage, name template and receiving AE mapping. Link both company and contact. | Reuse an open deal, preserve its owner and stage, and display an existing-deal flag. |
+| Context | Attach the positive type, meeting time, SDR context, next step, account evidence and up to ten recent activities. | Retrying after a partial write must reuse confirmed records and engagements. |
+| Meeting | A booked meeting gets an engagement at the recorded instant. | A pricing or demo request alone creates no meeting. |
+| Status | Store remote IDs, mark the person and account handed off only after success, and show the persistent outcome. | A delivery failure preserves the local positive and its independent local email status. Admin can retry the same record. |
+| Recovery | Serialize per-account work and fence stale writers. Persist intent before each remote create and checkpoint returned IDs. | An uncertain create requires remote reconciliation; missing search results alone never justify repeating it. |
+
+Run SQL and browser checks with fresh synthetic records and an offline provider. A live demonstration requires a verified developer test portal and synthetic identifiers. Historical pending records have no delivery enrollment. Deployment and migration alone never enroll them.
+
+| Original acceptance criterion | Implementation and regression evidence |
+| --- | --- |
+| Create or match company and contact, apply properties, associate both | The delivery use case uses the provider port for exact matches. The live verifier independently reads back the six outbound values and the associations. [Core tests](../tests/test_r302_delivery_core.py) · [HTTP adapter tests](../tests/test_r302_delivery_provider.py) |
+| Create the mapped AE's deal in the configured stage | The core uses the saved R3-01 mapping and template. The real developer-account verifier checks the returned deal fields. [Live verifier](../tests/verify_r302_hubspot.py) |
+| Attach the note with evidence and up to ten recent activities, and create a booked meeting | The SQL store projects the existing account evidence and handoff conversation. The core renders escaped content and normalizes the booked instant. Covered by the complete handoff, long note, unbooked and meeting cases. [Core tests](../tests/test_r302_delivery_core.py) |
+| Store three remote IDs and transition person and account | The SQL finish transaction saves the mapped IDs and the pushed/handed-off statuses. The partial-failure case checks the before and after state through the actual forms on both backends. [Database tests](../tests/test_r302_handoff_store.py) |
+| Expose failures and allow Admin retry | The server rechecks the actor. The browser exercises failed filtering, error, retry, readback after refresh and role-specific views. [Route tests](../tests/test_r302_handoff_ui.py) · [Browser checks](../tests/browser/check_r302.py) |
+| Prevent duplicates and handle open deals | The core reconciles uncertain creates, the store fences competing claims, and the provider verifies open deals. The tests include a delayed forward association, later closure, corrected domain and multiple open deals. Two synthetic contacts reused one live deal. [Database tests](../tests/test_r302_handoff_store.py) · [Provider tests](../tests/test_r302_delivery_provider.py) |
+
+## Configuration on the existing hosted R3-01 build
+
+On December 10, 2026, GitHub `crm-pilot` and the public Render health revision both reported `4356a100fb4557b360fb66cfeece9f3fbb6c8135`. A read-only SQL session verified the server-side Neon branch ID `br-solitary-glitter-aosn1sjm`. The saved developer portal was `248280177`, the pipeline was `default`, the stage was `appointmentscheduled` and the template was `{account} - Outbound - {type}`. One active AE was mapped. Neha's owner ID was `106438801` and region was India. The last property result recorded 12 existing and zero created. Three handoffs had pending HubSpot status.
+
+SQL confirmed that the stored credential has the expected ciphertext format without returning the value. Authenticated encryption and non-disclosure are tested separately with a synthetic credential on both engines. Two independently editable AE mappings are exercised in isolated tests. [Encryption and mapping evidence](r3-01-storage.md) · [Service Key decision](r3-01-provider.md)
+
+## Demo for Goutham
+
+### Developer-account verification
+
+A second, clean fixture created deal `380026379990` automatically on the first SDR submission in 16.660 seconds. Its company was `378448110281`. HubSpot returned both contacts, both notes and the meeting; the original owner, pipeline, stage, UTC meeting time and all six outbound attribution values on the company and deal matched the CRM. The second contact reused this open deal. A deliberately lost note response followed by Admin retry took 11.974 seconds on this run. These are individual observations with the local CRM and the live developer portal.
+
+On December 10 the locally running candidate used the encrypted test credential for portal `248280177`. HubSpot returned company `378291197670`, contacts `616483023582` and `616481032922`, deal `380317283014`, notes `435906622185` and `435917744850`, and meeting `435860599537`. The deal readback matched the configured pipeline, initial stage and owner. The second handoff reused the first open deal. An Admin retry recovered a note after a simulated lost success response. The repeated SDR saves kept one deal and one meeting. These identifiers belong to synthetic developer-account records.
+
+HubSpot rejected the first synthetic contact's email domain with HTTP 400. After correcting its address to an IANA-reserved `example.com` address, retry reused the recorded company ID. The regression suite checks that the CRM can correct the email after a definite rejection and keeps an accepted or uncertain contact identity fixed for reconciliation.
+
+### Click-through
+
+For a read-only preview today, open the developer portal, choose **CRM → Deals**, and locate deal `380026379990`. Its associated company, contacts and activities are the results of the verified run.
+
+The completed synthetic CRM workspace can also be reopened on this Windows machine. In a fresh PowerShell terminal from the project root:
+
+```powershell
+Set-Location .\instance\release-2-acceptance
+$demoDb = (Resolve-Path '.\instance\r302-live-89dc2ffa085c414a8d8ae268544fa0bd\synthetic.sqlite3').Path
+python -B app.py --db $demoDb --port 5302
+```
+
+Open `http://127.0.0.1:5302/handoffs` and sign in with a local demo user. This opens the existing synthetic SQLite workspace and shows its saved outcomes. Viewing a handoff does not call HubSpot. For a new live submission, use an authorized demo deployment with the test credential configured, or the isolated live verifier described in [the delivery report](r3-02-delivery.md).
+
+Use a dedicated demo CRM database containing synthetic contacts, with email delivery disabled and a verified HubSpot developer test connection. The release identifier in the Render health response must identify an R3-02 build before demonstrating the hosted flow.
+
+1. Sign in as **Admin**. Open **HubSpot settings**. Confirm the displayed developer account ID, Sales Pipeline, Appointment Scheduled, the deal name template and the test AE's owner mapping.
+2. Sign in as the **SDR** who owns the synthetic account. Open **My Accounts**, select the company and open **Mark Positive** for its eligible P1 or P2 contact. Use a synthetic contact with an outreach-visible email.
+3. Select **Meeting booked**, enter the meeting date and local time, fill **Conversation context** with at least 30 characters, enter the **Promised next step** and select the mapped AE. Click **Queue AE handoff** once.
+4. Open the saved record in **Handoffs**. Show the HubSpot delivery status. On success, refresh the account and contact to show their handed-off statuses. The local email delivery has a separate status.
+5. In HubSpot developer account **248280177**, open the resulting deal. Show its owner, pipeline, stage, associated company and contact. Open its activity history to show the context note and booked meeting.
+6. For the open-deal case, use a second synthetic contact on the same account while the first deal is open. Submit a pricing request. As **Manager**, open the handoff, point to **Existing deal**, and compare the deal ID with the first one. There should be a second note on the same deal.
+7. For the recovery case, use the local browser fixture that simulates a provider failure. As **Admin**, open **Handoffs**, filter **HubSpot status** to **Failed**, open the handoff and click **Retry push**. Refresh it. Open the same record as **Manager** to show its outcome. The fixture uses an offline provider and does not require breaking a working Service Key.
+
+## Deployment and recovery
+
+The migration adds nullable remote IDs and a separate delivery table in one transaction. It performs no historical backfill. Existing local handoff receipts and SMTP delivery status keep their original meanings. A normal new handoff transaction enrolls exactly one row; a replay can return the original handoff without scheduling another push.
+
+The recovery record retains each remote object ID, the outcome of an existing-deal match and any create request whose outcome is unknown. Repeating an Admin retry first reconciles saved progress. If HubSpot might have accepted a create and its ID cannot yet be recovered, the UI retains the failure for review. Preserve delivery records during any application rollback so a later deployment can recover the original work.
+
+Before a hosted rollout, use a separately identified Neon rehearsal child. Run `python rehearse_r3_02.py --help` in the release checkout for the required nonsecret host and branch arguments. The command reads the direct child URI from the private environment variable `CRM_R302_REHEARSAL_DATABASE_URL` or a hidden terminal prompt, verifies the child, exercises the migration twice and rolls the rehearsal back.

@@ -29,8 +29,12 @@ class HubSpotError(ValueError):
     """A message suitable for display to the operator, with no provider payload."""
 
 
+class _IdentityError(HubSpotError):
+    """The provider returned an account outside the configured test target."""
+
+
 class _HttpError(HubSpotError):
-    def __init__(self, status):
+    def __init__(self, status, description=None):
         self.status = status
         messages = {
             400: "HubSpot rejected the request. Review the property configuration.",
@@ -46,7 +50,7 @@ class _HttpError(HubSpotError):
             message = "HubSpot is temporarily unavailable. Try again later."
         else:
             message = messages.get(status, "HubSpot rejected the request.")
-        super().__init__(message)
+        super().__init__(description or message)
 
 
 def _malformed():
@@ -97,7 +101,7 @@ class _Api:
             raise HubSpotError("Enter a valid HubSpot Service Key.")
         self.key = key
 
-    def request(self, method, path, payload=None):
+    def request(self, method, path, payload=None, *, allow_empty=False):
         headers = {"Authorization": "Bearer " + self.key, "Accept": "application/json"}
         body = None
         if payload is not None:
@@ -111,6 +115,8 @@ class _Api:
                     raise _HttpError(response.status)
                 if len(raw) > _MAX_RESPONSE or self.key.encode("ascii") in raw:
                     raise _malformed()
+                if allow_empty and not raw and response.status in (200, 201, 204):
+                    return {}
                 document = json.loads(raw)
         except (HTTPException, OSError):
             raise HubSpotError("HubSpot could not be reached. Try again later.") from None
@@ -128,11 +134,11 @@ class _Api:
             identity = self.request("GET", _ACCOUNT)
         except _HttpError as error:
             if error.status == 403:
-                raise HubSpotError("HubSpot denied the account details read. Check the test Service Key's "
-                                   "scopes and activity log before retrying Test connection.") from None
+                raise _HttpError(403, "HubSpot denied the account details read. Check the test Service Key's "
+                                 "scopes and activity log before retrying Test connection.") from None
             raise
         if str(identity.get("portalId")) != expected or identity.get("accountType") != "DEVELOPER_TEST":
-            raise HubSpotError("This Service Key does not identify the authorized HubSpot developer test account.")
+            raise _IdentityError("This Service Key does not identify the authorized HubSpot developer test account.")
         return expected
 
     def owners(self):

@@ -1,10 +1,11 @@
 """Flask adapters for temporary rep coverage and durable AE handoffs."""
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from flask import Blueprint, abort, flash, g, redirect, render_template, request, url_for
+from flask import Blueprint, abort, current_app, flash, g, redirect, render_template, request, url_for
 
 from crm_core.handoffs import (
     MANAGEMENT, POSITIVE_OUTCOMES, DeliveryFailure, HandoffConflict, HandoffMissing, HandoffRestricted,
@@ -14,12 +15,16 @@ from crm_core.handoffs import (
     queue_handoff, reaching_contacts, requeue_failed_handoff, require_ae_visibility, require_handoff_requester,
     schedule_coverage, validate_coverage_window,
 )
+from crm_core.hubspot_delivery import HubSpotDelivery
 from handoff_email import configured_email_delivery
 from handoff_store import OfflineAEProvider, SqlHandoffStore, initialize
+from hubspot_delivery_provider import HubSpotDeliveryProvider
+from hubspot_delivery_store import SqlHubSpotDeliveryStore
 from workflow_store import timestamp, utcnow
 from workflow_web import account_required, current_user_for_write, db, now as request_now, staff_required
 
 bp = Blueprint("sales_extensions", __name__)
+_hubspot_recovery = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hubspot-handoff")
 
 
 def _display_local(value, viewer):
@@ -59,6 +64,35 @@ def _deliver_handoff_email(store, handoff_id):
     provider = configured_email_delivery(store)
     if provider is not None:
         deliver_pending_handoff(store, provider, clock=request_now, handoff_id=handoff_id)
+
+
+def _push_to_hubspot(handoff_id, *, actor=None):
+    account_id = current_app.config.get("CRM_HUBSPOT_TEST_ACCOUNT_ID")
+    store = SqlHubSpotDeliveryStore(db(), actor_id=actor["id"] if actor is not None else None)
+    if not account_id or not store.connected():
+        return "unconfigured"
+    provider = current_app.config.get("HUBSPOT_DELIVERY_PROVIDER")
+    result = HubSpotDelivery(
+        store,
+        provider if provider is not None else HubSpotDeliveryProvider(),
+        account_id, clock=request_now,
+    ).push(handoff_id, actor=actor)
+    if result in ("pushed", "failed"):
+        waiting = store.waiting_after(handoff_id)
+        if waiting is not None:
+            try:
+                _hubspot_recovery.submit(_resume_waiting, current_app._get_current_object(), waiting)
+            except RuntimeError:  # The process is shutting down; the waiting row stays retryable.
+                current_app.logger.warning("HubSpot handoff recovery was interrupted. Review pending handoffs.")
+    return result
+
+
+def _resume_waiting(app, handoff_id):
+    with app.app_context():
+        try:
+            _push_to_hubspot(handoff_id)
+        except Exception:
+            app.logger.warning("HubSpot handoff recovery was interrupted. Review pending handoffs.")
 
 
 def account_context(connection, account_id, user):
@@ -131,6 +165,8 @@ def create_handoff(account_id):
         flash("A handoff already exists for this contact. Review its saved next step.")
     else:
         _deliver_handoff_email(store, handoff_id)
+    if store.created_handoff_id == handoff_id:
+        _push_to_hubspot(handoff_id)
     return redirect(url_for("sales_extensions.handoff_detail", handoff_id=handoff_id), code=303)
 
 
@@ -138,6 +174,7 @@ def create_handoff(account_id):
 def handoffs():
     user = _handoff_user()
     filters = {"search": request.args.get("search", "").strip(), "status": request.args.get("status", ""),
+               "hubspot_status": request.args.get("hubspot_status", ""),
                "sort": request.args.get("sort", "recent"), "size": request.args.get("size", 25, type=int)}
     if filters["size"] not in {25, 50, 100}:
         filters["size"] = 25
@@ -182,6 +219,27 @@ def retry_handoff(handoff_id):
     if changed:
         flash("Handoff queued for delivery.")
         _deliver_handoff_email(store, handoff_id)
+    return redirect(url_for("sales_extensions.handoff_detail", handoff_id=handoff_id), code=303)
+
+
+@bp.post("/handoffs/<int:handoff_id>/hubspot/retry")
+def retry_hubspot(handoff_id):
+    actor = current_user_for_write(db())
+    if actor["role"] != "admin":
+        abort(403)
+    handoff = SqlHandoffStore(db()).handoff_detail(handoff_id)
+    if handoff is None:
+        abort(404)
+    if handoff["delivery_id"] is None:
+        abort(409, description="This handoff was created before automatic HubSpot delivery.")
+    try:
+        outcome = _push_to_hubspot(handoff_id, actor=actor)
+    except PermissionError:
+        abort(403)
+    if outcome == "busy":
+        flash("HubSpot delivery is in progress. Refresh this page to see the result.")
+    elif outcome == "unconfigured":
+        flash("Test and save the developer account connection in HubSpot settings before retrying.")
     return redirect(url_for("sales_extensions.handoff_detail", handoff_id=handoff_id), code=303)
 
 

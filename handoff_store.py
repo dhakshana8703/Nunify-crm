@@ -63,11 +63,14 @@ def initialize(connection):
                 ALTER TABLE handoffs ADD COLUMN hubspot_status TEXT NOT NULL DEFAULT 'pending'
                 CHECK (hubspot_status IN ('pending', 'pushed', 'failed'))
             """)
+        from hubspot_delivery_store import migrate_delivery
+        migrate_delivery(connection)
 
 
 class SqlHandoffStore:
     def __init__(self, connection):
         self.connection = connection
+        self.created_handoff_id = None
 
     def atomic(self):
         return transaction(self.connection)
@@ -123,12 +126,15 @@ class SqlHandoffStore:
         """, (account_id, person_id)).fetchall()
 
     def add_handoff(self, account_id, actor_id, request, payload, key, observed):
-        return self.connection.execute("""
+        handoff_id = self.connection.execute("""
             INSERT INTO handoffs (account_id, person_id, ae_id, requested_by, outcome, context,
                                   next_step, meeting_at, payload, idempotency_key, created_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (account_id, request.person_id, request.ae_id, actor_id, request.outcome, request.context,
               request.next_step, request.meeting_at, json.dumps(payload, sort_keys=True), key, timestamp(observed))).lastrowid
+        self.connection.execute("INSERT INTO hubspot_deliveries(handoff_id) VALUES (?)", (handoff_id,))
+        self.created_handoff_id = handoff_id
+        return handoff_id
 
     def mark_positive(self, account_id, person_id, stage):
         self.connection.execute("""
@@ -247,8 +253,12 @@ class SqlHandoffStore:
             clauses.append("h.status IN ('pending', 'delivering')" if filters["status"] == "pending" else "h.status = ?")
             if filters["status"] != "pending":
                 params.append(filters["status"])
+        if filters.get("hubspot_status") in {"pending", "pushed", "failed"}:
+            clauses.append("h.hubspot_status = ?")
+            params.append(filters["hubspot_status"])
         source = """FROM handoffs h JOIN accounts a ON a.id = h.account_id
                     JOIN people p ON p.id = h.person_id JOIN users ae ON ae.id = h.ae_id
+                    LEFT JOIN hubspot_deliveries d ON d.handoff_id = h.id
                     JOIN account_work work ON work.account_id = h.account_id"""
         if clauses:
             source += " WHERE " + " AND ".join(clauses)
@@ -258,7 +268,7 @@ class SqlHandoffStore:
         page = min(pages, max(1, page))
         direction = "ASC" if filters["sort"] == "oldest" else "DESC"
         records = self.connection.execute(
-            "SELECT h.*, a.name AS account_name, p.name AS person_name, ae.name AS ae_name "
+            "SELECT h.*, a.name AS account_name, p.name AS person_name, ae.name AS ae_name, d.existing_deal "
             + source + f" ORDER BY h.id {direction} LIMIT ? OFFSET ?",
             (*params, size, (page - 1) * size),
         ).fetchall()
@@ -266,10 +276,13 @@ class SqlHandoffStore:
 
     def handoff_detail(self, handoff_id):
         return self.connection.execute("""
-            SELECT h.*, a.name AS account_name, ae.name AS ae_name, actor.name AS requester_name
+            SELECT h.*, a.name AS account_name, ae.name AS ae_name, actor.name AS requester_name,
+                   d.handoff_id AS delivery_id, d.existing_deal, d.error_message AS hubspot_error,
+                   d.error_code AS hubspot_error_code
             FROM handoffs h JOIN accounts a ON a.id = h.account_id
             JOIN people p ON p.id = h.person_id
             JOIN users ae ON ae.id = h.ae_id JOIN users actor ON actor.id = h.requested_by
+            LEFT JOIN hubspot_deliveries d ON d.handoff_id = h.id
             WHERE h.id = ? AND a.deleted_at IS NULL AND p.deleted_at IS NULL
         """, (handoff_id,)).fetchone()
 
