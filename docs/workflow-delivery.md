@@ -951,6 +951,19 @@ The Service Key uses Bearer authentication as agreed for this test account. The 
 
 **Render database verification before rollout.** On December 9, 2026 the operator changed the existing Render service from the protected `r2-demo` parent to `r3-01-rehearsal`. Render and GitHub still reported `81402277a0b03d3f288c44bd62fb15536253971f` on `crm-pilot`. A read-only Neon connection verified the child ID `br-solitary-glitter-aosn1sjm`. The release team issued zero, one, zero and two public Render health requests in successive observation windows. Scan counts on both child tables read by that endpoint (`accounts` and `account_merges`) increased by zero, one, zero and two respectively. Each request returned the same ready revision. The HubSpot settings table was absent on the child before deployment. This verified the database switch independently of the dashboard edit. Five disposable Edge checks exercised the hosted verification procedure, including stopping on the wrong revision or portal.
 
+**Hosted R3-01 build.** GitHub accepted `1839094b31b59ecabbcb99de5a02a734ad6842ac` on the existing `crm-pilot` branch. The Render health endpoint returned HTTP 200, status `ready`, and that full revision. Read-only verification on the server-identified child found both `hubspot_settings` and `hubspot_ae_mappings`. Row counts across all 22 previously checked business tables matched the rehearsal, including all three handoffs and 17 credit ledger entries. The signed-in verification began on the published revision at [Admin HubSpot settings](https://nunify-crm.onrender.com/admin/hubspot).
+
+**R3-01 accepted on the Render demo on December 10, 2026.** Pilot Admin verified HubSpot developer account `248280177`, saved the deal settings and AE mapping, checked the properties twice, and confirmed the settings persisted after refreshing. The signed-in screen displayed the verified account and refreshed catalog. An independent read-only query on the server-identified Neon child confirmed all of the following on the hosted release.
+
+| Original story | Hosted verification |
+| --- | --- |
+| Line 19 — Admin settings and credential storage | The CRM saved the connection, Sales Pipeline (`default`), Appointment Scheduled (`appointmentscheduled`) and `{account} - Outbound - {type}`. Reading the saved credential value was unnecessary. |
+| Line 20 — Test connection and list pipelines/stages | The Admin screen confirmed the connection and catalog refresh. The saved pipeline and stage IDs matched the labels in the returned catalog. The audit recorded one successful connection verification. |
+| Line 21 — AE ownership and region | The active AE Neha Shah was mapped to HubSpot owner `106438801` for India. Two settings-save audit events were recorded across the deal settings and AE mapping. |
+| Line 22 — Create missing company and deal properties | Both hosted runs recorded 0 created and 12 existing. The earlier live local-CRM run created all six definitions on each object in this same portal. The repeated checks verified duplicate prevention. |
+
+All five HubSpot audit events and their five audit-log projections contained only the approved numeric metadata. The three pre-existing CRM handoffs remained on record. The Render log stream was outside the scope of this read-only database check. [Hosted demo](https://nunify-crm.onrender.com/admin/hubspot)
+
 ##### R3-02 Push handoff to HubSpot
 
 - [ ] On handoff create (and via a "Retry push" button):
