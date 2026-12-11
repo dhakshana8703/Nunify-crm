@@ -42,10 +42,24 @@ class AuditSummaryTest(unittest.TestCase):
              "Team membership changed (1 added, 1 removed)."),
             ("account_merge", {"from_ids": [30, 34]}, {"to_id": 12}, "Merged accounts #30 and #34 into account #12."),
             ("handoff_created", None, {"ae_id": 8}, "Marked positive and created a handoff for Riya Rao."),
+            ("handoff_created", None, {"ae_id": 8, "routing_reason": "suggested"},
+             "Marked positive and created a handoff for Riya Rao (suggested)."),
+            ("handoff_created", None, {"ae_id": 8, "routing_reason": "region_round_robin", "routing_region": "India"},
+             "Marked positive and created a handoff for Riya Rao (India round robin)."),
+            ("handoff_created", None, {"ae_id": 8, "routing_reason": "default"},
+             "Marked positive and created a handoff for Riya Rao (default AE)."),
+            ("handoff_rerouted", {"ae_id": 8}, {"ae_id": 12, "method": "manual"},
+             "Rerouted handoff from Riya Rao to Arjun Mehta."),
+            ("hubspot_default_ae_saved", None, {"previous_ae_id": None, "ae_id": 8, "revision": 2},
+             "Set HubSpot default AE to Riya Rao."),
+            ("hubspot_default_ae_saved", None, {"previous_ae_id": 8, "ae_id": 12, "revision": 3},
+             "Changed HubSpot default AE from Riya Rao to Arjun Mehta."),
+            ("hubspot_default_ae_saved", None, {"previous_ae_id": 12, "ae_id": None, "revision": 4},
+             "Cleared the HubSpot default AE."),
         )
         for action, before, after, expected in cases:
-            with self.subTest(action=action):
-                self.assertEqual(self.summary(action, before, after, {8: "Riya Rao"}), expected)
+            with self.subTest(action=action, after=after):
+                self.assertEqual(self.summary(action, before, after, {8: "Riya Rao", 12: "Arjun Mehta"}), expected)
 
     def test_configuration_summary_names_only_changed_settings_and_suppression_omits_the_address(self):
         self.assertEqual(self.summary("qualification_settings", {"daily_auto_budget": 10, "auto_enabled": False},

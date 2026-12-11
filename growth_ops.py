@@ -15,8 +15,12 @@ from crm_core.growth import (
     remove_suppression_rule, request_enrichment, require_admin, retry_enrichment, retry_qualification_job, run_qualification_batch,
     repeatable_search_id, score_qualification, select_credit_job, unlock_unavailable,
 )
+from crm_core.hubspot_delivery import SafeHubSpotFailure
+from crm_core.hubspot_sync import sync_hubspot_suppression
 from crm_core.suppression_metadata import REASON_LABELS
 from growth_store import OfflineApollo, SqlGrowthStore, initialize
+from hubspot_sync_provider import HubSpotInboundProvider
+from hubspot_sync_store import SqlHubSpotSyncStore
 from worker_status import last_pass
 from workflow_store import utcnow
 from workflow_web import account_required, current_user_for_write, db, list_params, now, staff_required, submitted
@@ -25,6 +29,7 @@ bp = Blueprint("growth_ops", __name__)
 SUPPRESSION_SOURCE_LABELS = {
     "manual": "Manual entry", "csv": "CSV", "outreach": "CRM outreach",
     "sequencer": "Sequencer", "seed": "Starter rule", "legacy": "Legacy rule",
+    "hubspot": "HubSpot",
 }
 
 
@@ -339,7 +344,36 @@ def suppression():
     ), {
         "newest": lambda row: -row["id"], "value": lambda row: row["value"],
     }, "newest")
-    return render_template("suppression.html", **context, selected=selected, reason_labels=REASON_LABELS)
+    sync_store = SqlHubSpotSyncStore(db())
+    hubspot_ready = bool(current_app.config.get("CRM_HUBSPOT_TEST_ACCOUNT_ID") and sync_store.connected())
+    return render_template(
+        "suppression.html", **context, selected=selected, reason_labels=REASON_LABELS,
+        hubspot_sync=sync_store.sync_state(), hubspot_ready=hubspot_ready,
+    )
+
+
+@bp.post("/suppression/hubspot-sync")
+def sync_hubspot():
+    connection = db()
+    user = admin(connection=connection)
+    provider = current_app.config.get("HUBSPOT_INBOUND_PROVIDER")
+    try:
+        result = sync_hubspot_suppression(
+            SqlHubSpotSyncStore(connection),
+            provider if provider is not None else HubSpotInboundProvider(),
+            current_app.config.get("CRM_HUBSPOT_TEST_ACCOUNT_ID"),
+            actor=user, clock=now,
+        )
+    except SafeHubSpotFailure as error:
+        abort(400, str(error))
+    if result["status"] == "busy":
+        flash("HubSpot suppression sync is already in progress.")
+    elif result["status"] == "failed":
+        flash(result["error"], "error")
+    else:
+        flash(f"Synced HubSpot suppression ({result['added']} added, {result['updated']} updated, "
+              f"{result['removed']} removed).", "success")
+    return redirect(url_for("growth_ops.suppression"), code=303)
 
 
 @bp.post("/suppression")

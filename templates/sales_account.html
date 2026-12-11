@@ -33,8 +33,8 @@
                 </select>
               </label>
               <label>Receiving AE
-                <select name="ae_id" required>
-                  <option value="">Choose an AE</option>
+                <select name="ae_id">
+                  <option value="">Route automatically</option>
                   {% for ae in sales.ae_options %}<option value="{{ ae.id }}">{{ ae.name }}</option>{% endfor %}
                 </select>
               </label>

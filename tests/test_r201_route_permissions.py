@@ -37,6 +37,7 @@ ROUTE_POLICIES = {
         "GET /admin/hubspot",
         "POST /admin/hubspot/connection",
         "POST /admin/hubspot/settings",
+        "POST /admin/hubspot/routing",
         "POST /admin/hubspot/mappings/<int:user_id>",
         "POST /admin/hubspot/properties",
         "POST /handoffs/<int:handoff_id>/hubspot/retry",
@@ -64,6 +65,7 @@ ROUTE_POLICIES = {
         "GET /suppression",
         "POST /suppression",
         "POST /suppression/<int:rule_id>/remove",
+        "POST /suppression/hubspot-sync",
     ),
     "staff": (
         "GET /review",
@@ -91,6 +93,7 @@ ROUTE_POLICIES = {
         "POST /accounts/<int:account_id>/coverages",
         "POST /accounts/<int:account_id>/coverages/<int:coverage_id>/cancel",
         "POST /handoffs/<int:handoff_id>/retry",
+        "POST /handoffs/<int:handoff_id>/reroute",
         "POST /campaigns/views",
         "GET /campaigns/views/<int:view_id>",
         "POST /campaigns",

@@ -218,6 +218,23 @@ class _DeliverySession:
     def update(self, kind, identifier, properties):
         self._request("PATCH", f"{_OBJECTS}/{_kind(kind)}/{_record_id(identifier)}", {"properties": properties})
 
+    def set_deal_owner(self, deal_id, company_id, owner_id):
+        deal_id, company_id, owner_id = map(_record_id, (deal_id, company_id, owner_id))
+        if company_id not in self._associated_ids("deals", deal_id, "companies"):
+            raise SafeHubSpotFailure("conflict")
+        path = f"{_OBJECTS}/deals/{deal_id}?properties=hubspot_owner_id&archived=false"
+
+        def current_owner():
+            record = self._request("GET", path)
+            if str(record.get("id")) != deal_id or not isinstance(record.get("properties"), dict):
+                raise SafeHubSpotFailure("unavailable")
+            return str(record["properties"].get("hubspot_owner_id") or "")
+
+        if current_owner() != owner_id:
+            self.update("deals", deal_id, {"hubspot_owner_id": owner_id})
+            if current_owner() != owner_id:
+                raise SafeHubSpotFailure("unavailable")
+
     def associate(self, from_kind, from_id, to_kind, to_id):
         path = (f"{_OBJECTS}/{_kind(from_kind)}/{_record_id(from_id)}"
                 f"/associations/default/{_kind(to_kind)}/{_record_id(to_id)}")

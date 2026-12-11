@@ -64,7 +64,9 @@ def initialize(connection):
                 CHECK (hubspot_status IN ('pending', 'pushed', 'failed'))
             """)
         from hubspot_delivery_store import migrate_delivery
+        from handoff_reroute_store import migrate_reroutes
         migrate_delivery(connection)
+        migrate_reroutes(connection)
 
 
 class SqlHandoffStore:
@@ -79,6 +81,36 @@ class SqlHandoffStore:
         return self.connection.execute(
             "SELECT 1 FROM users WHERE id = ? AND role = ? AND active = 1", (user_id, role),
         ).fetchone() is not None
+
+    def regional_aes(self, region):
+        return [row[0] for row in self.connection.execute("""
+            SELECT u.id FROM users u JOIN hubspot_ae_mappings m ON m.user_id=u.id
+            WHERE u.active=1 AND u.role='ae' AND trim(m.owner_id) <> ''
+              AND lower(trim(m.region))=lower(trim(?))
+        """, (region,))]
+
+    @staticmethod
+    def _region_key(region):
+        return "handoff_last_regional_ae:" + region.strip().casefold()
+
+    def last_regional_ae(self, region):
+        row = self.connection.execute("SELECT value FROM workflow_settings WHERE key=?",
+                                      (self._region_key(region),)).fetchone()
+        return int(row[0]) if row else 0
+
+    def set_last_regional_ae(self, region, ae_id):
+        self.connection.execute("""
+            INSERT INTO workflow_settings(key,value) VALUES (?,?)
+            ON CONFLICT(key) DO UPDATE SET value=excluded.value
+        """, (self._region_key(region), str(ae_id)))
+
+    def active_default_ae(self):
+        row = self.connection.execute("""
+            SELECT u.id FROM users u JOIN workflow_settings s ON s.value=CAST(u.id AS TEXT)
+            JOIN hubspot_ae_mappings m ON m.user_id=u.id
+            WHERE s.key='handoff_default_ae_id' AND u.active=1 AND u.role='ae' AND trim(m.owner_id) <> ''
+        """).fetchone()
+        return row[0] if row else None
 
     def users(self, role):
         return self.connection.execute("""

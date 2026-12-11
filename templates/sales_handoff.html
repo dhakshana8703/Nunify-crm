@@ -48,6 +48,46 @@
       {% if handoff.receipt and managed_by_user %}<p>Delivery receipt {{ handoff.receipt }}</p>{% endif %}
     </div>
   </section>
+  {% if managed_by_user and (reroute_options or reroute) %}
+  <section class="source-panel workflow-section" aria-labelledby="reroute-heading">
+    <header class="panel-header"><h2 id="reroute-heading">Handoff routing</h2></header>
+    <div class="workflow-panel-body">
+      {% if reroute %}
+        {% if reroute.state == 'synced' %}<p>HubSpot deal owner updated.</p>
+        {% elif reroute.state == 'failed' %}<p class="workflow-notice is-error" role="alert">HubSpot owner update failed. {{ reroute.error_message }}</p>
+        {% elif reroute.state == 'syncing' %}<p role="status">HubSpot owner update in progress.</p>
+        {% elif reroute.state == 'waiting' %}<p>The receiving AE will own the deal when the HubSpot push completes.</p>
+        {% elif reroute.state == 'local' %}<p>Receiving AE updated in the CRM.</p>{% endif %}
+      {% endif %}
+      {% if reroute_options %}
+        {% set alternatives = reroute_options|rejectattr("id","equalto",handoff.ae_id)|list %}
+        {% if alternatives %}
+        <form class="workflow-form" method="post" action="{{ url_for('sales_extensions.change_receiving_ae', handoff_id=handoff.id) }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <input type="hidden" name="expected_ae_id" value="{{ handoff.ae_id }}">
+          <input type="hidden" name="expected_version" value="{{ reroute.version if reroute else 0 }}">
+          <label>New receiving AE
+            <select name="ae_id" required>
+              <option value="">Choose an AE</option>
+              {% for ae in alternatives %}<option value="{{ ae.id }}">{{ ae.name }}</option>{% endfor %}
+            </select>
+          </label>
+          <div><button class="button" type="submit">Reroute handoff</button></div>
+        </form>
+        {% else %}<p>A second active AE is needed to reroute this handoff.</p>{% endif %}
+        {% if reroute and reroute.state in ('failed','syncing') %}
+        <form method="post" action="{{ url_for('sales_extensions.change_receiving_ae', handoff_id=handoff.id) }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <input type="hidden" name="expected_ae_id" value="{{ handoff.ae_id }}">
+          <input type="hidden" name="ae_id" value="{{ handoff.ae_id }}">
+          <input type="hidden" name="expected_version" value="{{ reroute.version }}">
+          <button class="button" type="submit">Retry owner update</button>
+        </form>
+        {% endif %}
+      {% endif %}
+    </div>
+  </section>
+  {% endif %}
   <section class="source-panel workflow-section" aria-labelledby="handoff-conversation-heading">
     <header class="panel-header"><h2 id="handoff-conversation-heading">Recent conversation</h2></header>
     {% for activity in payload.conversation %}

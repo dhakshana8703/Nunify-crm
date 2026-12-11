@@ -13,16 +13,18 @@ ENTITY_ACTIONS = {
     "suppression_add": ("suppression", "rule_id"), "suppression_remove": ("suppression", "rule_id"),
     "qualification_settings": ("config", None), "handoff_created": ("handoff", "handoff_id"),
     "handoff_requeued": ("handoff", "handoff_id"),
+    "handoff_rerouted": ("handoff", "handoff_id"),
     "source_schedule_changed": ("source", "source"), "source_policy_changed": ("source", "source"),
     "source_key_rotated": ("source", "source"), "source_key_revoked": ("source", "source"),
     "scraper_promotion_changed": ("source", "source"),
     "hubspot_connection_verified": ("config", None), "hubspot_settings_saved": ("config", None),
-    "hubspot_properties_checked": ("config", None),
+    "hubspot_properties_checked": ("config", None), "hubspot_default_ae_saved": ("config", None),
+    "hubspot_suppression_synced": ("config", None),
 }
 QUALIFICATION_FIELDS = ("conference_terms", "platform_domains", "daily_auto_budget", "auto_enabled")
 SUPPRESSION_FIELDS = ("kind", "value", "reason", "source", "removed_at")
 HANDOFF_FIELDS = ("account_id", "account_stage", "person_id", "outreach_status", "ae_id", "outcome",
-                  "meeting_at", "hubspot_status")
+                  "meeting_at", "hubspot_status", "routing_reason", "routing_region")
 SOURCE_FIELDS = {
     "source_schedule_changed": ("calendar", "interval_days", "next_run_at"),
     "source_policy_changed": ("min_members", "types", "include_categories", "exclude_categories"),
@@ -33,6 +35,8 @@ SOURCE_FIELDS = {
 HUBSPOT_FIELDS = {
     "hubspot_connection_verified": ("revision",), "hubspot_settings_saved": ("revision", "mapped_users"),
     "hubspot_properties_checked": ("created", "existing"),
+    "hubspot_default_ae_saved": ("revision", "previous_ae_id", "ae_id"),
+    "hubspot_suppression_synced": ("added", "updated", "removed", "matched"),
 }
 
 MERGE_FIELDS = ("from_ids", "allocations_before", "qualifications_before", "to_id", "counts")
@@ -54,6 +58,7 @@ SNAPSHOT_FIELDS = {
     "suppression_remove": SUPPRESSION_FIELDS, "qualification_settings": QUALIFICATION_FIELDS,
     "handoff_created": HANDOFF_FIELDS, "handoff_requeued": ("delivery_status",),
     **SOURCE_FIELDS,
+    "handoff_rerouted": ("ae_id", "method"),
     **HUBSPOT_FIELDS,
 }
 
@@ -98,7 +103,8 @@ def _field_value(key, value):
         if isinstance(value, (bool, int)) and value in (0, 1):
             return value
     elif key.endswith("_id") or key in {"rows", "score", "revision", "min_members", "daily_auto_budget",
-                                        "interval_days", "daily_unlock_quota", "deleted_by"}:
+                                        "interval_days", "daily_unlock_quota", "deleted_by",
+                                        "added", "updated", "removed", "matched"}:
         if type(value) is int:
             return value
     elif isinstance(value, (str, int, bool)):
@@ -169,6 +175,8 @@ def project_event(action, account_id, details, actor_id, at):
         after = _fields(details, HUBSPOT_FIELDS[action])
     elif action == "handoff_requeued":
         before, after = {"delivery_status": "failed"}, {"delivery_status": "pending"}
+    elif action == "handoff_rerouted":
+        before, after = (_fields(details.get(key), SNAPSHOT_FIELDS[action]) for key in ("before", "after"))
     elif action in SOURCE_FIELDS:
         names = SOURCE_FIELDS[action]
         before = _fields(details.get("before"), names)

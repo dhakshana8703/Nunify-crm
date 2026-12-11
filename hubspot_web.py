@@ -46,8 +46,10 @@ def invalid_settings(error):
 
 
 def render_page(error=None):
+    store = SqlHubSpotStore(db())
     return render_template(
         "hubspot_settings.html", settings=service().state(g.crm_user), error=error,
+        default_ae_id=store.default_ae_id(),
         expected_account_id=current_app.config["CRM_HUBSPOT_TEST_ACCOUNT_ID"],
     )
 
@@ -96,3 +98,13 @@ def save_mapping(user_id):
 def create_properties():
     result = service().properties(g.crm_user, revision(), now())
     return saved(f"Outbound properties checked. {result['created']} created. {result['existing']} already present.")
+
+
+@bp.post("/routing")
+def save_routing():
+    value = request.form.get("default_ae_id")
+    if value is None or (value and not (value.isascii() and value.isdecimal() and len(value) <= 19
+                                        and 0 < int(value) < 2**63)):
+        raise ValueError("Choose a default AE from the list.")
+    service().default_ae(g.crm_user, revision(), int(value) if value else None, now())
+    return saved("Default AE saved.")

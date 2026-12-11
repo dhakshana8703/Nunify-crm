@@ -1011,37 +1011,41 @@ All five HubSpot audit events and their five audit-log projections contained onl
 
 - [ ] Default AE = the SDR's suggested AE if set; otherwise by account region, round robin among active AEs in that region; fallback to a default AE set in settings
 
-  **Partial.** An SDR can select an active AE. Regional round robin, configured default and optional suggested-AE routing are not implemented (sales_extensions.py). (Original line 58.)
+  **Verified locally (offline provider).** Mark Positive accepts an optional AE selection or **Route automatically**, follows suggested active AE -> case-insensitive trimmed regional round robin -> Admin-configured **Default AE** in HubSpot settings, and leaves historical handoffs untouched (`crm_core/handoffs.py`, `handoff_store.py`, `hubspot_store.py`, `tests/test_r303_routing.py`, `tests/test_r303_settings.py`, `tests/test_r303_web.py`, `tests/browser/check_r303.py`). Live developer-portal and hosted walkthrough checks remain pending. (Original line 58.)
 
 - [ ] Manager can reroute a handoff before or after push; reroute updates the HubSpot deal owner
 
-  **Open.** No handoff reroute action or HubSpot owner update is available. (Original line 59.)
+  **Verified locally (offline provider).** Managers and Admins can change the receiving AE before or after push on `/handoffs/<id>/reroute`, updating AE visibility, future push ownership (including reused open deals), and the HubSpot deal owner via `GET/PATCH/GET` on the exact verified deal while serializing competing updates on shared deals (`crm_core/handoff_reroute.py`, `handoff_reroute_store.py`, `hubspot_delivery_provider.py`, `tests/test_r303_reroute.py`, `tests/browser/check_r303.py`). Live developer-portal deal-owner PATCH verification and `crm-demo` copy rehearsal remain pending. (Original line 59.)
 
 - [ ] Routing decision logged in audit log
 
-  **Partial.** The local handoff audit records the manually chosen AE. Regional/fallback routing decisions have no implementation to audit (sales_extensions.py). (Original line 60.)
+  **Verified locally (offline provider).** Initial routing records `routing_reason` and `routing_region` in `handoff_created`, default-AE changes record `hubspot_default_ae_saved`, and reroutes record `handoff_rerouted` with previous and new AE IDs; Admin `/audit-log` displays readable summaries with resolved user names (`crm_core/audit_history.py`, `audit_log_read_store.py`, `audit_log_summary.py`, `tests/test_audit_log_summary.py`, `tests/test_r212_audit_log_ui.py`, `tests/browser/check_r303.py`). (Original line 60.)
+
+**R3-03 local verification (2026-12-11).** Before the final `active_default_ae` mapping-check fix, the full 116-module suite passed 965 tests (326 PostgreSQL 17.12, 0 skips, `instance/r302-regress-hmnw61yd/completion.json`). After adding pure fake-port boundary tests (`RerouteCoreBoundaryTest` in `tests/test_r303_reroute.py`) and fixing `SqlHandoffStore.active_default_ae()` to require an active HubSpot owner mapping (`handoff_store.py`), the 12-module boundary, R3-02, and R3-03 suite (`instance/r302_full_regress.py`, `instance/r302-regress-lhs218h_/completion.json`) passed **115/115 tests** (including **41 PostgreSQL 17.12 tests**, 0 skips, 0 failures, 0 leftover schemas). Signed-in Edge checks passed `tests/browser/check_r303.py` (2/2) and `tests/browser/check_r302.py` (2/2) with offline doubles. `node --check` passed on `static/workflow.js`, `static/handoff.js`, and `static/hubspot_settings.js`. On December 11, `instance/r303_rehearse_copy.py` rehearsed `migrate_reroutes` against a read-only `REPEATABLE READ` snapshot of `crm-demo` (`br-solitary-glitter-aosn1sjm`) restored to disposable PostgreSQL 18.7 (`engine: 180007`): all 45 original tables and row fingerprints matched, `handoff_reroutes` was added cleanly across 2 migration runs with 0 provider calls, 3 historical handoffs and 0 existing delivery entries preserved, rollback verified, and the temporary local cluster was removed. Pending: live developer-portal reroute check (`248280177`), commit/push to `crm-pilot`, and hosted Render verification.
 
 ##### R3-04 Inbound sync - suppression
 
 - [ ] Nightly job pulls: companies with lifecycle stage = customer; companies with any open deal
 
-  **Open.** No HubSpot customer or open-deal sync job. (Original line 73.)
+  **Verified locally (offline provider).** Nightly schedule (`02:00 UTC` via `crm_core/hubspot_sync.py` `NIGHTLY_SCHEDULE`) and retry schedule (`RETRY_DELAYS`) run in `worker.py` (`run_scheduled_hubspot_sync`), pulling HubSpot customer companies (`lifecyclestage = customer`) and companies associated with open deals (`hs_is_closed = false`) via read-only `hubspot_sync_provider.py` (`crm_core/hubspot_sync.py`, `tests/test_r304_sync_core.py`, `tests/test_r304_sync_provider.py`). Pending live developer-portal (`248280177`) and Render verification. (Original line 73.)
 
 - [ ] Their domains are written to suppression with reason customer / open_deal and source = hubspot
 
-  **Open.** No HubSpot-driven suppression entries or source mapping. (Original line 74.)
+  **Verified locally (offline provider).** Synced domains are written idempotently to `suppression` (`kind='domain'`, `reason` in `'customer'`/`'open_deal'`, `source='hubspot'`, nullable `created_by`) and `hubspot_suppression_sync` singleton state via `hubspot_sync_store.py` (`tests/test_r304_sync_store.py`, `tests/test_rehearse_r304.py`). Pending `crm-demo` snapshot rehearsal and hosted verification. (Original line 74.)
 
 - [ ] Matching accounts flagged suppressed; if such an account is assigned to an SDR, the SDR sees a banner "Customer / open deal in HubSpot - do not contact" and outreach actions are disabled
 
-  **Partial.** Existing local suppression blocks outreach and shows a reason banner. The HubSpot-specific trigger, flag and banner text are missing (tests/test_suppression_visibility.py). (Original line 75.)
+  **Verified locally (offline provider).** `refresh_account_suppression` projects `suppressed` / `suppress_reason` onto matching `accounts`, `crm_core/suppression_metadata.py` (`rule_reason_text`, using `set(rule.keys())` so `psycopg2.extras.DictRow` iterators do not exhaust) renders `"Customer / open deal in HubSpot - do not contact"`, and SDR outreach forms/routes are blocked (`templates/workflow_account.html`, `tests/test_r304_sync_ui.py`, `tests/browser/check_r304.py`). Pending hosted verification. (Original line 75.)
 
 - [ ] Entries removed from suppression when no longer true (deal closed lost, customer churned), except manual entries
 
-  **Open.** No reconciliation removes expired HubSpot suppression while retaining manual entries. (Original line 76.)
+  **Verified locally (offline provider).** Reconciliation soft-removes (`removed_at`) expired `source='hubspot'` domain rules and recomputes `accounts.suppressed` while leaving `source <> 'hubspot'` manual/local entries untouched (`hubspot_sync_store.py`, `tests/test_r304_sync_core.py`, `tests/test_r304_sync_store.py`, `tests/test_r304_sync_ui.py`, `tests/browser/check_r304.py`). (Original line 76.)
 
 - [ ] Manual "Sync now" button for admin; last sync time shown
 
-  **Open.** No HubSpot Sync now action or last sync time display. (Original line 77.)
+  **Verified locally (offline provider).** Admin `/suppression` displays HubSpot sync status/last sync timestamp and **Sync now** (`POST /suppression/hubspot-sync`, admin-only via `growth_ops.py` and `tests/test_r201_route_permissions.py`), auditing `hubspot_suppression_synced` (`crm_core/audit_history.py`, `audit_log_summary.py`, `templates/suppression.html`, `tests/test_r304_sync_ui.py`, `tests/browser/check_r304.py`).
+
+**R3-04 local verification (2026-12-11).** Specifications written in `docs/r3-04-inbound-suppression.md` and `docs/r3-04-provider.md`. After fixing PostgreSQL `DictRow.keys()` iterator exhaustion in `crm_core/suppression_metadata.py` and test assertions in `tests/test_r304_sync_store.py` / `tests/test_r304_sync_ui.py`, the 11-module boundary/suppression/R3-04 suite (`instance/r302-regress-95xm122u`) passed **63/63 tests** (including **18 PostgreSQL 17.12 tests**, 0 skips, 0 failures, 0 remaining schemas). Signed-in Edge checks passed `tests/browser/check_r304.py` (1/1) and `tests/browser/check_r303.py` (2/2) with offline provider doubles, and `git diff --check` exited 0. The full post-edit regression suite across all **121 modules** (`instance/r302-regress-8wkd8zhe`) passed **982/982 tests** (including **331 PostgreSQL 17.12 tests**, 0 skips, 0 failures, 0 remaining schemas). Pending: snapshot migration rehearsal (`migrate_suppression_sync`) against `crm-demo` (`br-solitary-glitter-aosn1sjm`), read-only live HubSpot developer-portal (`248280177`) suppression check, commit/push to `crm-pilot`, and hosted Render verification.
 
 ##### R3-05 Inbound sync - deal outcomes
 

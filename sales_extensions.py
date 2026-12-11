@@ -16,7 +16,9 @@ from crm_core.handoffs import (
     schedule_coverage, validate_coverage_window,
 )
 from crm_core.hubspot_delivery import HubSpotDelivery
+from crm_core.handoff_reroute import reroute_handoff
 from handoff_email import configured_email_delivery
+from handoff_reroute_store import SqlHandoffRerouteStore
 from handoff_store import OfflineAEProvider, SqlHandoffStore, initialize
 from hubspot_delivery_provider import HubSpotDeliveryProvider
 from hubspot_delivery_store import SqlHubSpotDeliveryStore
@@ -153,8 +155,12 @@ def create_handoff(account_id):
         user = current_user_for_write(connection)
         require_handoff_requester(user)
         account = account_required(account_id, write=True)
+        suggested = request.form.get("ae_id", "")
+        suggested_id = request.form.get("ae_id", type=int)
+        if suggested and suggested_id is None:
+            raise InvalidHandoff("Choose a listed AE or select Route automatically.")
         submission = prepare_handoff(
-            request.form.get("person_id", type=int), request.form.get("ae_id", type=int),
+            request.form.get("person_id", type=int), suggested_id,
             request.form.get("outcome", ""), request.form.get("context", "").strip(),
             request.form.get("next_step", "").strip(), request.form.get("meeting_at", ""), user,
         )
@@ -203,10 +209,44 @@ def handoff_detail(handoff_id):
     payload = handoff_payload_for_contact(handoff["payload"], contact)
     for activity in payload["conversation"]:
         activity["when_local"] = _display_local(activity["occurred_at"], user)
+    manage = user["role"] in MANAGEMENT
+    restricted = store.blocked(handoff["account_id"], handoff["person_id"])
     return render_template("sales_handoff.html", handoff=handoff, payload=payload,
                            meeting_local=_display_local(handoff["meeting_at"], user),
-                           managed_by_user=user["role"] in MANAGEMENT, outcomes=POSITIVE_OUTCOMES,
-                           outreach_restricted=store.blocked(handoff["account_id"], handoff["person_id"]))
+                           managed_by_user=manage, outcomes=POSITIVE_OUTCOMES, outreach_restricted=restricted,
+                           reroute_options=store.users("ae") if manage and not restricted else (),
+                           reroute=SqlHandoffRerouteStore(db()).status(handoff_id) if manage else None)
+
+
+@bp.post("/handoffs/<int:handoff_id>/reroute")
+def change_receiving_ae(handoff_id):
+    connection = db()
+    actor = staff_required(connection=connection)
+    handoff = SqlHandoffStore(connection).handoff_detail(handoff_id)
+    if handoff is None:
+        abort(404)
+    account_required(handoff["account_id"], write=True)
+    ae_id = request.form.get("ae_id", type=int)
+    previous = request.form.get("expected_ae_id", type=int)
+    version = request.form.get("expected_version", type=int)
+    if ae_id is None or not 0 < ae_id < 2**63:
+        abort(400, description="Choose an active receiving AE.")
+    if previous is None or not 0 < previous < 2**63 or version is None or not 0 <= version < 2**63:
+        abort(400, description="Reload the handoff before changing its receiving AE.")
+    provider = current_app.config.get("HUBSPOT_DELIVERY_PROVIDER")
+    with _errors():
+        result = reroute_handoff(
+            SqlHandoffRerouteStore(connection), provider if provider is not None else HubSpotDeliveryProvider(),
+            current_app.config.get("CRM_HUBSPOT_TEST_ACCOUNT_ID"), handoff_id=handoff_id, actor_id=actor["id"],
+            ae_id=ae_id, expected_ae_id=previous, expected_version=version, clock=request_now,
+        )
+    if result == "failed":
+        flash("Receiving AE saved. Review the HubSpot owner update below.", "error")
+    elif result == "synced":
+        flash("Receiving AE saved and HubSpot deal owner confirmed.")
+    elif result == "changed":
+        flash("Receiving AE saved.")
+    return redirect(url_for("sales_extensions.handoff_detail", handoff_id=handoff_id), code=303)
 
 
 @bp.post("/handoffs/<int:handoff_id>/retry")

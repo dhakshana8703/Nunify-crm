@@ -1,0 +1,12 @@
+# R3-03 acceptance contract
+
+The [original story](stories/05_R3_hubspot_handoff.md) specifies three outcomes. The [architecture](architecture.md) grants rerouting to Managers and Admins. R3-02 supplies the handoff, verified portal and durable deal ID. This increment extends the existing Mark Positive, HubSpot settings, handoff detail and audit screens.
+
+| ID | Demonstrable behavior | Cases to check before acceptance |
+| --- | --- | --- |
+| R303-1 | The SDR may suggest an active AE or select **Route automatically**. Automatic routing rotates among active mapped AEs matching the account region and falls back to the configured default. | A replay consumes one turn only. An invalid suggestion fails. With no eligible recipient the form explains how to proceed and saves no handoff. |
+| R303-1a | An Admin can save, change or clear **Default AE** in HubSpot settings. Use the R3-01 active owner mappings and existing settings revision. | Unauthorized and stale saves fail, invalid IDs cannot clear the setting, and saving a default never calls HubSpot. A formerly selected AE with an inactive or missing mapping is ineligible for automatic assignment. |
+| R303-2 | A Manager or Admin can change the receiving AE for an existing handoff. The receiving AE's workspace and subsequent delivery reflect the decision. For a known HubSpot deal, update its owner in the verified test portal. | Exercise a reroute before push, after push, changing an existing deal, retry after a provider failure, stale forms and two competing changes. Preserve the original R3-02 delivery record and deal ID. |
+| R303-3 | The audit log identifies who routed the handoff, the chosen AE and the reason. A reroute records the previous and new AE. | Refresh the handoff and audit pages. A repeated submission must not generate another decision. |
+
+The suggested AE is the explicit selection on Mark Positive. Leaving it blank opts into automatic routing. The configured fallback is a CRM AE selected by Admin. An explicit suggestion retains the Release 2 local handoff behavior. Regional and default routing use AEs with a current owner mapping. The previous local email delivery and HubSpot push statuses keep their meanings. Existing historical handoffs are never enrolled by this upgrade. The shared demo currently has one verified mapped AE; two regional participants for the rotation and owner-change proof belong in isolated test data.

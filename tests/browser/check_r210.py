@@ -74,8 +74,9 @@ class PositiveScreensTest(unittest.TestCase):
         note = dialog.get_by_label("Conversation context", exact=False)
         ae = dialog.get_by_role("combobox", name="Receiving AE", exact=True)
         save = dialog.get_by_role("button", name="Queue AE handoff")
-        for field in (contact, outcome, ae, note):
+        for field in (contact, outcome, note):
             self.assertTrue(field.evaluate("el => el.required && !el.checkValidity()"))
+        self.assertTrue(ae.evaluate("el => !el.required && el.checkValidity()"))
         self.assertCountEqual(outcome.locator("option").all_text_contents(),
                               ["Choose an outcome", "Meeting booked", "Demo requested", "Pricing requested"])
         for value, required in (("meeting_booked", True), ("demo_requested", False), ("pricing_requested", False)):

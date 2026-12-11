@@ -24,6 +24,8 @@ class HubSpotStore(Protocol):
 
     def save_settings(self, revision, pipeline_id, stage_id, deal_template, mappings, actor_id, at): ...
 
+    def save_default_ae(self, revision, ae_id, actor_id, at): ...
+
     def record_properties(self, revision, result, actor_id, at): ...
 
 
@@ -109,6 +111,12 @@ class HubSpotSettings:
             mappings[user_id] = (owner_id, region)
         self.store.save_settings(revision, state["pipeline_id"], state["stage_id"], state["deal_template"],
                                  mappings, actor["id"], at)
+
+    def default_ae(self, actor, revision, ae_id, at):
+        state = self._current(actor, revision)
+        if ae_id is not None and ae_id not in current_mappings(state):
+            raise ValueError("Choose an active AE with a HubSpot owner mapping.")
+        self.store.save_default_ae(revision, ae_id, actor["id"], at)
 
     def properties(self, actor, revision, at):
         self._current(actor, revision)

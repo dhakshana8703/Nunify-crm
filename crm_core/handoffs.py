@@ -1,7 +1,7 @@
 """Coverage and AE handoffs through a storage and delivery contract."""
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from typing import Protocol
 from uuid import uuid4
@@ -44,6 +44,10 @@ class DeliveryProvider(Protocol):
 class HandoffStore(Protocol):
     def atomic(self): ...
     def active_user(self, user_id, role): ...
+    def regional_aes(self, region): ...
+    def last_regional_ae(self, region): ...
+    def set_last_regional_ae(self, region, ae_id): ...
+    def active_default_ae(self): ...
     def coverage_overlaps(self, account_id, owner_id, starts_at, ends_at): ...
     def add_coverage(self, **details): ...
     def end_coverage(self, coverage_id, account_id, owner_id, observed): ...
@@ -159,8 +163,10 @@ def qualifies_booked_meeting(person):
 
 
 def prepare_handoff(person_id, ae_id, outcome, context, next_step, meeting, viewer):
-    if any(value is None or not 0 < value < 2**63 for value in (person_id, ae_id)):
-        raise InvalidHandoff("Choose a contact from this account and an active receiving AE.")
+    if person_id is None or not 0 < person_id < 2**63:
+        raise InvalidHandoff("Choose a contact from this account.")
+    if ae_id is not None and not 0 < ae_id < 2**63:
+        raise InvalidHandoff("Choose an active receiving AE.")
     context = context.strip()
     if not 30 <= len(context) <= 4000:
         raise InvalidHandoff("Enter conversation context with at least 30 characters and at most 4000.")
@@ -178,22 +184,43 @@ def handoff_payload_for_contact(payload, contact):
     return snapshot
 
 
+def select_receiving_ae(store: HandoffStore, suggestion, region):
+    if suggestion is not None:
+        if not store.active_user(suggestion, "ae"):
+            raise InvalidHandoff("Choose an active receiving AE.")
+        return suggestion, "suggested"
+    if region and region.strip().casefold() != "unknown":
+        members = sorted(store.regional_aes(region))
+        if members:
+            previous = store.last_regional_ae(region)
+            chosen = next((member for member in members if member > previous), members[0])
+            return chosen, "region_round_robin"
+    default = store.active_default_ae()
+    if default is None:
+        raise InvalidHandoff("No AE is available for automatic routing. Choose an active AE or ask an Admin to set a default AE.")
+    return default, "default"
+
+
 def queue_handoff(store: HandoffStore, account, revision, submission: HandoffRequest, actor_id, *, observed):
     account_id = account["id"]
     person_id, ae_id = submission.person_id, submission.ae_id
     existing = store.existing_handoff(account_id, person_id)
     if existing is not None:
-        changed = any(existing[key] != getattr(submission, key)
-                      for key in ("ae_id", "outcome", "context", "next_step", "meeting_at"))
+        changed = ((ae_id is not None and existing["ae_id"] != ae_id)
+                   or any(existing[key] != getattr(submission, key)
+                          for key in ("outcome", "context", "next_step", "meeting_at")))
         return existing["id"], changed
     require_revision(account, revision)
     person = store.contact(account_id, person_id)
-    if person is None or not store.active_user(ae_id, "ae"):
-        raise InvalidHandoff("Choose a contact from this account and an active receiving AE.")
+    if person is None:
+        raise InvalidHandoff("Choose a contact from this account.")
     if submission.outcome == "meeting_booked" and not qualifies_booked_meeting(person):
         raise InvalidHandoff("A booked meeting qualifies for handoff with a P1 or P2 contact.")
     if store.blocked(account_id, person_id):
         raise HandoffRestricted("Outreach restrictions prevent handing off this contact.")
+    region = account.get("region")
+    ae_id, routing_reason = select_receiving_ae(store, ae_id, region)
+    submission = replace(submission, ae_id=ae_id)
     payload = handoff_payload_for_contact({
         "account": {"id": account_id, "name": account["name"]},
         "contact": {field: person[field] for field in ("id", "name", "title", "email", "phone", "linkedin_url", "persona")},
@@ -202,6 +229,8 @@ def queue_handoff(store: HandoffStore, account, revision, submission: HandoffReq
         "conversation": [dict(row) for row in store.conversation(account_id, person_id)],
     }, person)
     handoff_id = store.add_handoff(account_id, actor_id, submission, payload, uuid4().hex, observed)
+    if routing_reason == "region_round_robin":
+        store.set_last_regional_ae(region, ae_id)
     stage = account["stage"] if account["stage"] in PROTECTED_STAGES else "positive"
     store.mark_positive(account_id, person_id, stage if stage != account["stage"] else None)
     store.audit(actor_id, account_id, "handoff_created", {
@@ -209,6 +238,7 @@ def queue_handoff(store: HandoffStore, account, revision, submission: HandoffReq
         "before": {"account_stage": account["stage"], "outreach_status": person["outreach_status"]},
         "after": {
             "account_id": account_id, "person_id": person_id, "ae_id": ae_id, "outcome": submission.outcome,
+            "routing_reason": routing_reason, "routing_region": region,
             "account_stage": stage,
             "outreach_status": "handed_off" if person["outreach_status"] == "handed_off" else "positive",
             "meeting_at": submission.meeting_at, "hubspot_status": "pending",

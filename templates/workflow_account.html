@@ -40,7 +40,7 @@
   </div>
 </section>
 
-{% if work.can_work %}
+{% if work.can_work and not work.blocked %}
   <div class="workflow-section" id="log-activity-heading">
     <a class="button button-primary" data-activity-open aria-haspopup="dialog" aria-controls="activity-dialog"
        href="{{ url_for('workflow.activity_form', account_id=account.id, person_id=activity_person_id) }}">Log activity</a>
@@ -177,7 +177,7 @@
           <h3>{{ label(activity.channel) }} · {{ label(activity.outcome) }}</h3>
           <p>{{ activity.actor_name }}{% if activity.contact_name %} · {{ activity.contact_name }}{% endif %}</p>
           {% if activity.note %}<p class="activity-note">{{ activity.note }}</p>{% endif %}
-          {% if activity.outcome == 'meeting_booked' and work.can_work and sales is defined %}
+          {% if activity.outcome == 'meeting_booked' and work.can_work and not work.blocked and sales is defined %}
             {% if activity.person_id in sales.meeting_contact_ids or (activity.person_id is none and sales.meeting_contact_ids) %}
               {% if sales.ae_options %}
                 <p><a class="button button-small" href="{{ url_for('account_detail', account_id=account.id, person_id=activity.person_id, handoff_outcome='meeting_booked', _anchor='handoff-heading') }}">Mark Positive</a></p>
@@ -185,7 +185,7 @@
                 <p>Mark Positive requires an active receiving AE.</p>
               {% endif %}
             {% endif %}
-          {% elif activity.outcome in ('demo_requested', 'pricing_requested') and sales is defined and sales.contacts and sales.ae_options %}
+          {% elif activity.outcome in ('demo_requested', 'pricing_requested') and not work.blocked and sales is defined and sales.contacts and sales.ae_options %}
             <p><a class="text-link" href="#handoff-heading">Prepare AE handoff</a></p>
           {% endif %}
         </div>

@@ -68,13 +68,14 @@ class SqlHubSpotDeliveryStore:
                    p.email, p.origin, p.unlocked, p.deleted_at AS archived_contact,
                    p.name AS contact_name,
                    sdr.name AS sdr_name, cfg.account_id AS portal_id, cfg.pipeline_id, cfg.stage_id,
-                   cfg.deal_template, m.owner_id
+                   cfg.deal_template, m.owner_id, r.state AS reroute_state
             FROM hubspot_deliveries d JOIN handoffs h ON h.id=d.handoff_id
             JOIN accounts a ON a.id=h.account_id
             JOIN people p ON p.id=h.person_id AND p.account_id=a.id
             JOIN users sdr ON sdr.id=h.requested_by
             LEFT JOIN users ae ON ae.id=h.ae_id AND ae.active=1 AND ae.role='ae'
             LEFT JOIN hubspot_ae_mappings m ON m.user_id=ae.id
+            LEFT JOIN handoff_reroutes r ON r.handoff_id=h.id
             JOIN hubspot_settings cfg ON cfg.singleton=1 WHERE h.id=?
         """, (handoff_id,)).fetchone()
 
@@ -148,10 +149,11 @@ class SqlHubSpotDeliveryStore:
             row = dict(raw)
             busy = self.db.execute("""
                 SELECT 1 FROM hubspot_deliveries d JOIN handoffs h ON h.id=d.handoff_id
+                LEFT JOIN handoff_reroutes r ON r.handoff_id=h.id
                 WHERE h.account_id=? AND (
-                    (d.lease_token IS NOT NULL AND d.lease_until>?) OR
+                    (d.lease_token IS NOT NULL AND d.lease_until>?) OR r.lease_until>? OR
                     (d.handoff_id<>? AND d.pending_create IN ('companies','deals'))) LIMIT 1
-            """, (row["account_id"], timestamp(at), handoff_id)).fetchone()
+            """, (row["account_id"], timestamp(at), timestamp(at), handoff_id)).fetchone()
             if busy:
                 if row["hubspot_status"] == "pending" and row["attempts"] == 0:
                     self.db.execute("UPDATE hubspot_deliveries SET error_code='waiting_for_account' "
@@ -209,6 +211,25 @@ class SqlHubSpotDeliveryStore:
             updates = ", ".join(f"{key}=?" for key in fields)
             self.db.execute(f"UPDATE hubspot_deliveries SET {updates} WHERE handoff_id=?",
                             (*fields.values(), handoff_id))
+
+    def reroute_checkpoint(self, handoff_id, token, owner_id, at, *, confirmed):
+        with transaction(self.db):
+            row = self._held(handoff_id, token, at)
+            self._require_current_target(row)
+            if row["owner_id"] != owner_id:
+                raise SafeHubSpotFailure("configuration")
+            competing = self.db.execute("""
+                SELECT 1 FROM hubspot_deliveries d JOIN handoff_reroutes r ON r.handoff_id=d.handoff_id
+                WHERE d.handoff_id<>? AND d.portal=? AND d.deal_id=?
+                AND (r.state IN ('syncing','failed') OR d.lease_until>?) LIMIT 1
+            """, (handoff_id,row["portal"],row["deal_id"],timestamp(at))).fetchone()
+            if competing:
+                raise SafeHubSpotFailure("conflict")
+            if confirmed:
+                self.db.execute("""
+                    UPDATE handoff_reroutes SET state='synced',lease_token=NULL,lease_until=NULL,error_message=NULL
+                    WHERE handoff_id=?
+                """, (handoff_id,))
 
     def finish(self, handoff_id, token, at):
         with transaction(self.db):

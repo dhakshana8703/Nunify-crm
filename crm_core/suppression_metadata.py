@@ -23,6 +23,15 @@ def legacy_reason_metadata(reason):
     return code, reason if reason != code else ""
 
 
+HUBSPOT_SUPPRESSION_BANNER = "Customer / open deal in HubSpot - do not contact"
+
+
 def rule_reason_text(rule):
-    note = rule["reason_note"] if "reason_note" in rule.keys() else ""
-    return note if note and note.strip() else REASON_LABELS.get(rule["reason"], rule["reason"])
+    keys = set(rule.keys()) if hasattr(rule, "keys") else rule
+    note = rule["reason_note"] if "reason_note" in keys else ""
+    if note and note.strip():
+        return note
+    source = rule["source"] if "source" in keys else ""
+    if source == "hubspot" and rule["reason"] in {"customer", "open_deal"}:
+        return HUBSPOT_SUPPRESSION_BANNER
+    return REASON_LABELS.get(rule["reason"], rule["reason"])

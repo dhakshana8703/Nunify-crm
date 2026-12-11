@@ -17,6 +17,7 @@ FALLBACK = {
     "qualification_settings": "Saved the account qualification settings.",
     "handoff_created": "Marked positive and created a handoff.",
     "handoff_requeued": "Queued the handoff for another delivery attempt.",
+    "handoff_rerouted": "Rerouted the handoff.",
     "source_schedule_changed": "Saved the source import schedule.",
     "source_policy_changed": "Saved the source import rules.",
     "source_key_rotated": "Issued a source API key.",
@@ -25,6 +26,8 @@ FALLBACK = {
     "hubspot_connection_verified": "Verified the HubSpot connection.",
     "hubspot_settings_saved": "Saved the HubSpot settings.",
     "hubspot_properties_checked": "Checked HubSpot company and deal properties.",
+    "hubspot_default_ae_saved": "Saved the HubSpot default AE.",
+    "hubspot_suppression_synced": "Synced HubSpot suppression rules.",
 }
 
 SETTING_NAMES = {
@@ -134,7 +137,36 @@ def summarize_audit_entry(item, user_labels):
     if action == "handoff_created":
         ae = _name(user_labels, after.get("ae_id"))
         if ae:
+            reason = after.get("routing_reason")
+            if reason == "suggested":
+                return f"Marked positive and created a handoff for {ae} (suggested)."
+            if reason == "region_round_robin":
+                region = after.get("routing_region")
+                scope = f"{region.strip()} round robin" if isinstance(region, str) and region.strip() else "regional round robin"
+                return f"Marked positive and created a handoff for {ae} ({scope})."
+            if reason == "default":
+                return f"Marked positive and created a handoff for {ae} (default AE)."
             return f"Marked positive and created a handoff for {ae}."
+    if action == "handoff_rerouted":
+        previous = _name(user_labels, before.get("ae_id"))
+        current = _name(user_labels, after.get("ae_id"))
+        if previous and current:
+            return f"Rerouted handoff from {previous} to {current}."
+        if current:
+            return f"Rerouted handoff to {current}."
+    if action == "hubspot_suppression_synced":
+        if all(_count(after.get(key)) for key in ("added", "updated", "removed")):
+            return (f"Synced HubSpot suppression ({after['added']} added, {after['updated']} updated, "
+                    f"{after['removed']} removed).")
+    if action == "hubspot_default_ae_saved":
+        if "ae_id" in after and after["ae_id"] is None:
+            return "Cleared the HubSpot default AE."
+        previous = _name(user_labels, after.get("previous_ae_id"))
+        current = _name(user_labels, after.get("ae_id"))
+        if previous and current and previous != current:
+            return f"Changed HubSpot default AE from {previous} to {current}."
+        if current:
+            return f"Set HubSpot default AE to {current}."
     if action in SETTING_NAMES:
         fields = [name for key, name in SETTING_NAMES[action].items()
                   if key in before and key in after and before[key] != after[key]]

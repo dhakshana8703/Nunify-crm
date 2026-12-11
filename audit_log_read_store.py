@@ -34,15 +34,20 @@ class SqlAuditLogReadStore:
         ids = set()
         for item in items:
             if item["action"] in ("assignment", "task_reassigned"):
-                key, snapshots = "owner_id", (item["before"], item["after"])
+                pairs = (("owner_id", (item["before"], item["after"])),)
             elif item["action"] == "handoff_created":
-                key, snapshots = "ae_id", (item["after"],)
+                pairs = (("ae_id", (item["after"],)),)
+            elif item["action"] == "handoff_rerouted":
+                pairs = (("ae_id", (item["before"], item["after"])),)
+            elif item["action"] == "hubspot_default_ae_saved":
+                pairs = (("previous_ae_id", (item["after"],)), ("ae_id", (item["after"],)))
             else:
                 continue
-            for snapshot in snapshots:
-                value = snapshot.get(key) if isinstance(snapshot, dict) else None
-                if type(value) is int and 0 < value < 2**63:
-                    ids.add(value)
+            for key, snapshots in pairs:
+                for snapshot in snapshots:
+                    value = snapshot.get(key) if isinstance(snapshot, dict) else None
+                    if type(value) is int and 0 < value < 2**63:
+                        ids.add(value)
         if not ids:
             return {}
         marks = ", ".join("?" for _ in ids)

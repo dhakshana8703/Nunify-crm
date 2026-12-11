@@ -20,6 +20,7 @@ import campaigns
 import credit_reporting_web
 import growth_ops
 import hubspot_store
+import hubspot_sync_store
 import hubspot_web
 import record_deletion_web
 import sales_extensions
@@ -62,6 +63,7 @@ def create_app(database_path=None, *, demo=False):
         workflow_store.initialize(connection)
         team_store.initialize(connection)
         hubspot_store.initialize(connection)
+        hubspot_sync_store.initialize(connection)
         account_export_store.initialize(connection)
         initialize_cvent_evidence(connection)
         sales_extensions.initialize(connection)

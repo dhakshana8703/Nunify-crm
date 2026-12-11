@@ -6,6 +6,28 @@
     <h1>Suppression</h1>
     <p>Block enrichment, email unlock and outreach for selected accounts, domains or email addresses.</p>
   </header>
+  <section class="source-panel workflow-panel" aria-labelledby="hubspot-sync-heading">
+    <header class="panel-header"><h2 id="hubspot-sync-heading">HubSpot suppression sync</h2></header>
+    <div class="workflow-panel-body">
+      <p>Pull HubSpot customers and open-deal companies into domain suppression. Manual and non-HubSpot rules are preserved.</p>
+      <dl class="assignment-details">
+        <div><dt>Last sync</dt><dd>{% if hubspot_sync.last_sync_at %}<time datetime="{{ hubspot_sync.last_sync_at }}">{{ hubspot_sync.last_sync_at[:19]|replace('T', ' ') }} UTC</time>{% else %}Never synced{% endif %}</dd></div>
+        <div><dt>Sync status</dt><dd>{{ hubspot_sync.status|capitalize }}</dd></div>
+        {% if hubspot_sync.last_success_at %}
+          <div><dt>Last successful sync</dt><dd>{{ hubspot_sync.added }} added, {{ hubspot_sync.updated }} updated, {{ hubspot_sync.removed }} removed</dd></div>
+        {% endif %}
+      </dl>
+      {% if hubspot_sync.last_error %}<p class="workflow-notice is-error" role="alert">{{ hubspot_sync.last_error }}</p>{% endif %}
+      {% if hubspot_ready %}
+        <form class="workflow-form" method="post" action="{{ url_for('growth_ops.sync_hubspot') }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <div><button class="button button-primary" type="submit">Sync now</button></div>
+        </form>
+      {% else %}
+        <p>Connect HubSpot in <a class="text-link" href="{{ url_for('hubspot.index') }}">HubSpot settings</a> before syncing.</p>
+      {% endif %}
+    </div>
+  </section>
   <section class="source-panel workflow-panel">
     <header class="panel-header"><h2>Add rules</h2></header>
     <form class="workflow-form workflow-panel-body" method="post" enctype="multipart/form-data" action="{{ url_for('growth_ops.add_rule') }}">

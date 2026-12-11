@@ -149,3 +149,27 @@ class SqlHubSpotStore:
             self.db.execute("UPDATE hubspot_settings SET property_result=? WHERE singleton=1",
                             (json.dumps(counts),))
             audit(self.db, actor_id, None, "hubspot_properties_checked", counts, at)
+
+    def default_ae_id(self):
+        row = self.db.execute("SELECT value FROM workflow_settings WHERE key='handoff_default_ae_id'").fetchone()
+        return int(row[0]) if row else None
+
+    def save_default_ae(self, revision, ae_id, actor_id, at):
+        with transaction(self.db):
+            self._advance(actor_id, revision)
+            previous = self.default_ae_id()
+            if ae_id is None:
+                self.db.execute("DELETE FROM workflow_settings WHERE key='handoff_default_ae_id'")
+            else:
+                eligible = self.db.execute("""
+                    SELECT 1 FROM users u JOIN hubspot_ae_mappings m ON m.user_id=u.id
+                    WHERE u.id=? AND u.active=1 AND u.role='ae' AND m.owner_id<>''
+                """, (ae_id,)).fetchone()
+                if not eligible:
+                    raise ValueError("Choose an active AE with a HubSpot owner mapping.")
+                self.db.execute("""
+                    INSERT INTO workflow_settings(key,value) VALUES ('handoff_default_ae_id',?)
+                    ON CONFLICT(key) DO UPDATE SET value=excluded.value
+                """, (str(ae_id),))
+            audit(self.db, actor_id, None, "hubspot_default_ae_saved",
+                  {"previous_ae_id": previous, "ae_id": ae_id, "revision": revision+1}, at)

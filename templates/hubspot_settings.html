@@ -88,6 +88,24 @@
     {% else %}<p>No active AEs. An Admin can manage AE roles on the <a href="{{ url_for('team.index') }}">Team page</a>.</p>{% endif %}
   </div>
 </section>
+<section class="source-panel workflow-section" aria-labelledby="routing-title">
+  <header class="panel-header"><h2 id="routing-title">Handoff routing</h2></header>
+  <form class="workflow-form workflow-panel-body" method="post" action="{{ url_for('hubspot.save_routing') }}">
+    {{ form_tokens() }}
+    {% set mapped = settings.aes|selectattr('owner_id')|list %}
+    {% if default_ae_id and default_ae_id not in mapped|map(attribute='id')|list %}
+      <p role="alert">The previous default AE is no longer available. Choose a mapped AE below.</p>
+    {% endif %}
+    <label>Default AE
+      <select name="default_ae_id" aria-describedby="default-ae-help">
+        <option value="">No default AE</option>
+        {% for ae in mapped %}<option value="{{ ae.id }}"{% if ae.id == default_ae_id %} selected{% endif %}>{{ ae.name }}</option>{% endfor %}
+      </select>
+    </label>
+    <p id="default-ae-help">Receives a handoff when the SDR leaves the AE open and the account has no regional match.</p>
+    <div><button class="button" type="submit">Save default AE</button></div>
+  </form>
+</section>
 <section class="source-panel workflow-section" aria-labelledby="properties-title">
   <header class="panel-header"><h2 id="properties-title">Company and deal properties</h2></header>
   <form class="workflow-form workflow-panel-body" method="post" action="{{ url_for('hubspot.create_properties') }}">

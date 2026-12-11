@@ -174,6 +174,23 @@ class AuditLogUiTest(unittest.TestCase):
         self.assertIn(f"Account owner changed from User #99001 to Casey &lt;Test&gt; (#{rep}).", page)
         self.assertNotIn("Casey <Test>", page)
 
+    def test_r303_routing_and_reroute_summaries_resolve_ae_names(self):
+        first, second = self.users["riya"]["id"], self.users["jordan"]["id"]
+        with closing(connect(self.database)) as db, transaction(db):
+            db.execute("UPDATE users SET name='Neha Shah' WHERE id=?", (first,))
+            db.execute("UPDATE users SET name='Jordan Lee' WHERE id=?", (second,))
+            self.add_row(db, 720, "41", "2026-12-02T09:00:00.000000+00:00", action="handoff_created",
+                         entity="handoff", after={"ae_id": first, "routing_reason": "region_round_robin",
+                                                  "routing_region": "India"})
+            self.add_row(db, 721, "41", "2026-12-02T10:00:00.000000+00:00", actor="manager", action="handoff_rerouted",
+                         entity="handoff", before={"ae_id": first}, after={"ae_id": second, "method": "manual"})
+            self.add_row(db, 722, "hubspot", "2026-12-02T11:00:00.000000+00:00", action="hubspot_default_ae_saved",
+                         entity="config", after={"previous_ae_id": None, "ae_id": second, "revision": 2})
+        page = self.admin.get(PAGE).get_data(as_text=True)
+        self.assertIn("Marked positive and created a handoff for Neha Shah (India round robin).", page)
+        self.assertIn("Rerouted handoff from Neha Shah to Jordan Lee.", page)
+        self.assertIn("Set HubSpot default AE to Jordan Lee.", page)
+
     def test_unknown_actor_and_action_show_invalid_filter_error(self):
         for filters, message in (({"user": 999995}, "Choose a user"), ({"action": "unlisted"}, "Choose an action")):
             with self.subTest(filters=filters):
