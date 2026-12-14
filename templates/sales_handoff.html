@@ -21,6 +21,23 @@
       </form>
     {% endif %}
   </header>
+  {% if handoff.hubspot_status == 'pushed' %}
+  <section class="source-panel workflow-section" aria-labelledby="deal-outcome-heading">
+    <header class="panel-header"><h2 id="deal-outcome-heading">HubSpot deal outcome</h2></header>
+    {% if handoff.deal_outcome %}
+      <div class="event-row">
+        <dl class="evidence-fields">
+          <div><dt>Outcome</dt><dd>{{ handoff.deal_outcome|capitalize }}</dd></div>
+          <div><dt>Deal stage</dt><dd>{{ deal_stages.get((handoff.deal_portal, handoff.deal_stage), handoff.deal_stage) }}</dd></div>
+          <div><dt>Amount</dt><dd>{% if handoff.deal_amount is not none %}{% if handoff.deal_currency %}{{ handoff.deal_currency }} {% endif %}{{ handoff.deal_amount }}{% else %}Not available{% endif %}</dd></div>
+          <div><dt>Close date</dt><dd>{{ handoff.deal_close_date or 'Not available' }}</dd></div>
+        </dl>
+      </div>
+    {% else %}
+      <p class="empty-state">Awaiting deal outcome sync.</p>
+    {% endif %}
+  </section>
+  {% endif %}
   <section class="source-panel workflow-section" aria-labelledby="handoff-details-heading">
     <header class="panel-header"><h2 id="handoff-details-heading">Handoff details</h2></header>
     <div class="event-row">

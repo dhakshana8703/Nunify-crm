@@ -4,11 +4,10 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from threading import Barrier
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 import test_r208_contact_handoff as fixture
 import test_r210_mark_positive as positive
-from crm_core.handoffs import HandoffRequest, queue_handoff
 from crm_store import connect
 from workflow_store import timestamp, transaction
 
@@ -62,6 +61,57 @@ class SubmissionTest(unittest.TestCase):
         self.assertEqual(response.status_code, 303)
         self.assertEqual(self.progress(), before)
 
+    def test_legacy_closed_account_blocks_fresh_handoffs_on_both_screens_and_post(self):
+        data = self.values(self.rep.get(self.account_url), self.manual)
+        contact_url = f"{self.account_url}/contacts/{self.manual}"
+        for stage in ("won", "lost"):
+            with self.subTest(stage=stage):
+                with closing(connect(self.database)) as db, transaction(db):
+                    db.execute("UPDATE account_work SET stage=?,revision=revision+1 WHERE account_id=?",
+                               (stage, self.account))
+                before = self.progress()
+                page = self.rep.get(self.account_url)
+                contact = self.rep.get(contact_url)
+                self.assertEqual((page.status_code, contact.status_code), (200, 200))
+                self.assertNotIn(b"<summary>Mark Positive</summary>", page.data)
+                self.assertNotIn(b">Mark Positive</a>", contact.data)
+                with patch("sales_extensions._deliver_handoff_email") as email, \
+                        patch("sales_extensions._push_to_hubspot") as push:
+                    response = self.rep.post(self.action, data={**data, "revision": before[0][1]})
+                    self.assertEqual(response.status_code, 403)
+                    email.assert_not_called()
+                    push.assert_not_called()
+                self.assertEqual(self.progress(), before)
+                with closing(connect(self.database, read_only=True)) as db:
+                    self.assertEqual(db.execute("SELECT COUNT(*) FROM handoffs").fetchone()[0], 0)
+                    self.assertEqual(db.execute("SELECT COUNT(*) FROM hubspot_deliveries").fetchone()[0], 0)
+                    self.assertEqual(db.execute("SELECT COUNT(*) FROM audit_log WHERE action='handoff_created'").fetchone()[0], 0)
+
+    def test_replaying_a_handoff_after_closure_only_returns_the_saved_handoff(self):
+        data = self.values(self.rep.get(self.account_url), self.manual)
+        first = self.rep.post(self.action, data=data)
+        self.assertEqual(first.status_code, 303)
+        for stage in ("won", "lost"):
+            with self.subTest(stage=stage):
+                with closing(connect(self.database)) as db, transaction(db):
+                    db.execute("UPDATE account_work SET stage=?,revision=revision+1 WHERE account_id=?",
+                               (stage, self.account))
+                before = self.progress()
+                with patch("sales_extensions._deliver_handoff_email") as email, \
+                        patch("sales_extensions._push_to_hubspot") as push:
+                    for outcome in (data["outcome"], "pricing_requested"):
+                        replay = self.rep.post(self.action, data={**data, "outcome": outcome})
+                        self.assertEqual((replay.status_code, replay.location), (303, first.location))
+                    email.assert_not_called()
+                    push.assert_not_called()
+                self.assertIn(data["context"].encode(), self.rep.get(first.location).data)
+                self.assertEqual(self.progress(), before)
+                with closing(connect(self.database, read_only=True)) as db:
+                    handoff, = db.execute("SELECT outcome,requested_by,ae_id FROM handoffs")
+                    self.assertEqual(tuple(handoff), (data["outcome"], self.owner, self.ae))
+                    self.assertEqual(db.execute("SELECT COUNT(*) FROM hubspot_deliveries").fetchone()[0], 1)
+                    self.assertEqual(db.execute("SELECT COUNT(*) FROM audit_log WHERE action='handoff_created'").fetchone()[0], 1)
+
     def test_invalid_identifiers_and_unrepresentable_meeting_do_not_write(self):
         data = self.values(self.rep.get(self.account_url), self.manual)
         before = self.progress()
@@ -102,25 +152,6 @@ class SubmissionTest(unittest.TestCase):
         with closing(connect(self.database, read_only=True)) as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM handoffs").fetchone()[0], 1)
             self.assertEqual(db.execute("SELECT COUNT(*) FROM audit_events WHERE action = 'handoff_created'").fetchone()[0], 1)
-
-
-class LegacyStageTest(unittest.TestCase):
-    def test_legacy_won_stage_is_preserved_and_reported_in_audit(self):
-        store = Mock()
-        store.existing_handoff.return_value = None
-        store.contact.return_value = {
-            "id": 2, "name": "Contact", "title": "", "email": "", "phone": "", "linkedin_url": "",
-            "persona": "P1", "origin": "manual", "outreach_status": "replied",
-        }
-        store.active_user.return_value = True
-        store.blocked.return_value = False
-        store.conversation.return_value = []
-        store.add_handoff.return_value = 5
-        account = {"id": 1, "name": "Legacy", "stage": "won", "revision": 1}
-        request = HandoffRequest(2, 3, "demo_requested", "Requested a demo of the event system.", "Demo", None)
-        queue_handoff(store, account, 1, request, actor_id=4, observed=fixture.NOW)
-        store.mark_positive.assert_called_once_with(1, 2, None)
-        self.assertEqual(store.audit.call_args.args[3]["after"]["account_stage"], "won")
 
 
 @unittest.skipUnless(fixture.TEST_URL, "Set CRM_TEST_POSTGRES_URL for disposable PostgreSQL.")

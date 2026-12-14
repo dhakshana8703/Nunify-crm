@@ -5,6 +5,7 @@ import os
 import sqlite3
 import time
 from contextlib import closing
+from datetime import datetime
 from functools import partial
 from pathlib import Path
 
@@ -13,21 +14,27 @@ import workflow_store
 from account_facts_store import initialize_account_facts, refresh_daily_account_facts
 from crm_core.growth import QUALIFICATION_BATCH_SIZE, enrich_next, run_qualification_batch, score_qualification
 from crm_core.handoffs import deliver_pending_handoff
-from crm_core.hubspot_sync import run_scheduled_hubspot_sync
-from crm_store import configured_database, connect, initialize
+from crm_core.hubspot_delivery import SafeHubSpotFailure
+from crm_core.hubspot_outcomes import run_scheduled_hubspot_outcomes
+from crm_core.hubspot_sync import NIGHTLY_SCHEDULE, matches_sync_portal, run_scheduled_hubspot_sync
+from crm_store import configured_database, connect, initialize, is_postgres
 from growth_store import OfflineApollo, SqlGrowthStore, initialize as initialize_growth
 from handoff_email import configured_email_delivery
 from handoff_store import OfflineAEProvider, SqlHandoffStore, initialize as initialize_handoffs
+from hubspot_outcome_provider import HubSpotOutcomeProvider
+from hubspot_outcome_store import SqlHubSpotOutcomeStore, initialize as initialize_hubspot_outcomes
 from hubspot_store import initialize as initialize_hubspot
 from hubspot_sync_provider import HubSpotInboundProvider
 from hubspot_sync_store import SqlHubSpotSyncStore, initialize as initialize_hubspot_sync
 from source_connectors import CVENT_DIR, DIRECTORY_DIR, configured_saved_exports
 from source_run_store import initialize as initialize_sources
+from source_schedule import next_calendar_run
 from source_worker_service import work_one as process_source_run
 
 
 def run_pass(connection, cvent_dir, directory_dir, *, connectors=None, apollo=None,
-             send_handoff_email=False, simulate_handoffs=False, hubspot_inbound=None, hubspot_portal=None):
+             send_handoff_email=False, simulate_handoffs=False, hubspot_inbound=None, hubspot_outcomes=None,
+             hubspot_portal=None):
     clock = workflow_store.utcnow
     growth = SqlGrowthStore(connection)
     handoffs = SqlHandoffStore(connection)
@@ -48,8 +55,60 @@ def run_pass(connection, cvent_dir, directory_dir, *, connectors=None, apollo=No
             hubspot_inbound if hubspot_inbound is not None else HubSpotInboundProvider(),
             portal, clock=clock,
         )
+        run_scheduled_hubspot_outcomes(
+            SqlHubSpotOutcomeStore(connection),
+            hubspot_outcomes if hubspot_outcomes is not None else HubSpotOutcomeProvider(),
+            portal, clock=clock,
+        )
     refresh_daily_account_facts(connection, clock())
     return handoff, credit, sources, qualification
+
+
+def run_outcome_worker(database, branch, *, once):
+    if not is_postgres(database):
+        raise SystemExit("The outcome worker requires a PostgreSQL DATABASE_URL for the demo branch.")
+    if not branch.startswith("br-"):
+        raise SystemExit("Supply the expected Neon branch ID.")
+    portal = os.environ.get("CRM_HUBSPOT_TEST_ACCOUNT_ID", "").strip()
+    if not portal or not os.environ.get("CRM_HUBSPOT_ENCRYPTION_KEY"):
+        raise SystemExit("Configure the HubSpot developer test account and encryption key on the worker.")
+
+    while True:
+        try:
+            with closing(connect(database)) as db:
+                actual = db.execute("SELECT current_setting('neon.branch_id', true)").fetchone()[0]
+                if actual != branch:
+                    raise SystemExit("The connected database does not match the expected Neon branch.")
+                store = SqlHubSpotOutcomeStore(db)
+                if not matches_sync_portal(portal, store.portal_id()) or not store.connected():
+                    raise SystemExit("The saved HubSpot connection does not match the configured test portal.")
+                store.credentials()  # Check the vault before the scheduler can claim a run.
+                result = run_scheduled_hubspot_outcomes(store, HubSpotOutcomeProvider(), portal,
+                                                      clock=workflow_store.utcnow)
+                state = store.sync_state()
+        except SafeHubSpotFailure:
+            raise SystemExit("The worker cannot decrypt the saved HubSpot Service Key.") from None
+        except sqlite3.Error:
+            raise SystemExit("Check the demo database connection and applied R3-05 migration.") from None
+
+        status = result["status"] if result else "not due"
+        if status == "ok":
+            print(f"R3-05 synced: updated={result['updated']} missing={result['missing']} recycled={result['recycled']}",
+                  flush=True)
+        elif status == "failed" or (status == "not due" and state["status"] == "failed"):
+            message = f"R3-05 sync failed. Next scheduled attempt: {state.get('next_run_at')}."
+            if once:
+                raise SystemExit(message)
+            print(message, flush=True)
+        else:
+            print(f"R3-05 sync {status}.", flush=True)
+        if once:
+            return
+
+        now = workflow_store.utcnow()
+        wake_at = state.get("lease_until") if status == "busy" else state.get("next_run_at")
+        due = datetime.fromisoformat(wake_at) if wake_at else next_calendar_run(NIGHTLY_SCHEDULE, now)
+        time.sleep(max(1, (due - now).total_seconds()))
 
 
 def main():
@@ -60,9 +119,15 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--offline", action="store_true", help="Simulate Apollo and use a local AE inbox when email is disabled.")
     mode.add_argument("--live-apollo", action="store_true", help="Allow real Apollo lookups and credit usage.")
+    mode.add_argument("--hubspot-outcomes-branch", metavar="BRANCH_ID",
+                      help="Run only the scheduled HubSpot deal outcome sync on this Neon branch.")
     parser.add_argument("--once", action="store_true", help="Drain current jobs and exit.")
     parser.add_argument("--send-handoff-email", action="store_true", help="Allow configured handoff notification email.")
     args = parser.parse_args()
+    if args.hubspot_outcomes_branch is not None:
+        if args.send_handoff_email:
+            parser.error("The outcome worker does not deliver handoff email.")
+        return run_outcome_worker(args.db or configured_database(), args.hubspot_outcomes_branch, once=args.once)
     if args.send_handoff_email and os.environ.get("CRM_HANDOFF_EMAIL_ENABLED") != "1":
         parser.error("Email notifications require CRM_HANDOFF_EMAIL_ENABLED=1.")
     apollo = None
@@ -83,6 +148,7 @@ def main():
         initialize_growth(connection)
         initialize_hubspot(connection)
         initialize_hubspot_sync(connection)
+        initialize_hubspot_outcomes(connection)
         initialize_account_facts(connection)
         next_status_update = 0
         while True:

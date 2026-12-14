@@ -72,6 +72,16 @@ class SqlHubSpotStore:
         """)]
         return row
 
+    def deal_stage_labels(self):
+        state = self.db.execute("SELECT account_id, pipelines FROM hubspot_settings WHERE singleton=1").fetchone()
+        labels = {}
+        for pipeline in json.loads(state["pipelines"]):
+            for stage in pipeline["stages"]:
+                key = (state["account_id"], stage["id"])
+                label = stage.get("label") or stage["id"]
+                labels[key] = label if labels.get(key, label) == label else stage["id"]
+        return labels
+
     def stored_key(self):
         vault = self.require_vault()
         value = self.db.execute("SELECT credential FROM hubspot_settings WHERE singleton=1").fetchone()[0]

@@ -5,6 +5,7 @@ from datetime import datetime
 from typing import Protocol
 from urllib.parse import quote, unquote, urlsplit
 
+from crm_core.account_stage import TERMINAL_STAGES
 from crm_core.assignment import require_revision
 from crm_core.outreach_status import BLOCKED_OUTREACH_STATUSES, normalize_legacy_outreach_status
 
@@ -198,7 +199,8 @@ def contact_rows(store: ContactStore, accounts, people, include_suppressed):
 
 
 def can_handoff_contact(account, blocked, active_ae_exists):
-    return bool(account["owner_id"] and not blocked and active_ae_exists())
+    return bool(account["owner_id"] and account["stage"] not in TERMINAL_STAGES
+                and not blocked and active_ae_exists())
 
 
 def contact_history(store, account_id, person_id, blocked):

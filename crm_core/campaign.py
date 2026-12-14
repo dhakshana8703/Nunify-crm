@@ -91,7 +91,7 @@ def matches_view(store: CampaignRepository, account, view):
 
 def eligible(person, account, *, blocked):
     return bool(person["unlocked"] and person["email_verified"] and person["email"]
-                and account["stage"] != "handed_off" and not blocked)
+                and account["stage"] not in {"handed_off", "won", "lost"} and not blocked)
 
 
 def campaign_candidates(store: CampaignRepository, campaign_id, scope, view):

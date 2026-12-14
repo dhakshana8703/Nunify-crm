@@ -31,7 +31,7 @@
     {% if handoffs %}
       <div class="handoff-table-scroll">
         <table class="handoff-table" aria-label="AE handoff statuses">
-          <thead><tr><th scope="col">Account and contact</th><th scope="col">Positive outcome</th><th scope="col">Receiving AE</th><th scope="col">Local delivery</th><th scope="col">HubSpot status</th></tr></thead>
+          <thead><tr><th scope="col">Account and contact</th><th scope="col">Positive outcome</th><th scope="col">Receiving AE</th><th scope="col">Local delivery</th><th scope="col">HubSpot status</th><th scope="col">Deal outcome</th></tr></thead>
           <tbody>
             {% for handoff in handoffs %}
               <tr>
@@ -39,6 +39,18 @@
                 <td>{{ outcomes[handoff.outcome] }}</td><td>{{ handoff.ae_name }}</td>
                 <td>{{ 'Pending delivery' if handoff.status in ('pending', 'delivering') else handoff.status|capitalize }}</td>
                 <td>{{ handoff.hubspot_status|capitalize }}{% if handoff.existing_deal %} · <strong>Existing deal</strong>{% endif %}</td>
+                <td>
+                  {% if handoff.deal_outcome %}
+                    <strong>{{ handoff.deal_outcome|capitalize }}</strong>
+                    <div>{{ deal_stages.get((handoff.deal_portal, handoff.deal_stage), handoff.deal_stage) }}</div>
+                    {% if handoff.deal_amount is not none %}<div>{% if handoff.deal_currency %}{{ handoff.deal_currency }} {% endif %}{{ handoff.deal_amount }}</div>{% endif %}
+                    {% if handoff.deal_close_date %}<div><time datetime="{{ handoff.deal_close_date }}">{{ handoff.deal_close_date }}</time></div>{% endif %}
+                  {% elif handoff.hubspot_status == 'pushed' %}
+                    Awaiting sync
+                  {% else %}
+                    -
+                  {% endif %}
+                </td>
               </tr>
             {% endfor %}
           </tbody>

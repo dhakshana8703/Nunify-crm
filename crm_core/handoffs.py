@@ -8,7 +8,7 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from crm_core.access import STAFF as MANAGEMENT
-from crm_core.account_stage import PROTECTED_STAGES
+from crm_core.account_stage import PROTECTED_STAGES, TERMINAL_STAGES
 
 POSITIVE_OUTCOMES = {
     "demo_requested": "Demo requested",
@@ -211,6 +211,8 @@ def queue_handoff(store: HandoffStore, account, revision, submission: HandoffReq
                           for key in ("outcome", "context", "next_step", "meeting_at")))
         return existing["id"], changed
     require_revision(account, revision)
+    if account["stage"] in TERMINAL_STAGES:
+        raise HandoffRestricted("This account's HubSpot deal is closed.")
     person = store.contact(account_id, person_id)
     if person is None:
         raise InvalidHandoff("Choose a contact from this account.")

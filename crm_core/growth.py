@@ -22,7 +22,7 @@ QUALIFICATION_SCOPES = {
 QUALIFICATION_BATCH_SIZE = 50
 ACCOUNT_STAGES = (
     "discovered", "qualified", "disqualified", "enriched", "assigned",
-    "working", "engaged", "positive", "handed_off", "nurture",
+    "working", "engaged", "positive", "handed_off", "won", "lost", "nurture",
 )
 FIT_STAGES = {"discovered", "qualified", "disqualified"}
 DEFAULT_RULES = {

@@ -238,7 +238,9 @@ def _migrate_suppression_metadata(connection):
 
 def _install_account_stage_guards(connection):
     installed = connection.execute("""
-        INSERT OR IGNORE INTO workflow_settings(key, value) VALUES ('account_stage_guards_v1', '1')
+        INSERT INTO workflow_settings(key, value) VALUES ('account_stage_guards_v1', '2')
+        ON CONFLICT (key) DO UPDATE SET value=excluded.value
+        WHERE workflow_settings.value != excluded.value
     """)
     if not installed.rowcount:
         return
@@ -257,6 +259,7 @@ def _install_account_stage_guards(connection):
             END;
             $$
         """)
+        connection.execute("DROP TRIGGER IF EXISTS account_work_stage_guard ON account_work")
         connection.execute("""
             CREATE TRIGGER account_work_stage_guard
             BEFORE INSERT OR UPDATE OF stage ON account_work
@@ -264,6 +267,7 @@ def _install_account_stage_guards(connection):
         """)
     else:
         for name, event in (("insert", "INSERT"), ("update", "UPDATE OF stage")):
+            connection.execute(f"DROP TRIGGER IF EXISTS account_work_stage_guard_{name}")
             connection.execute(f"""
                 CREATE TRIGGER account_work_stage_guard_{name} BEFORE {event} ON account_work
                 WHEN NOT ({recognized})

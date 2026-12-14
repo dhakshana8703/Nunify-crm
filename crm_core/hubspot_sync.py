@@ -11,7 +11,7 @@ from source_schedule import next_calendar_run
 
 NIGHTLY_SCHEDULE = {"cadence": "daily", "timezone": "UTC", "local_time": "02:00", "schedule_day": None}
 RETRY_DELAYS = (60, 300)
-_LEASE = timedelta(minutes=3)
+SYNC_LEASE = timedelta(minutes=3)
 
 
 class HubSpotInboundGateway(Protocol):
@@ -55,7 +55,7 @@ def _normalized_domains(raw_domains):
     return domains
 
 
-def _valid_portal(expected_portal, configured_portal):
+def matches_sync_portal(expected_portal, configured_portal):
     portal = str(expected_portal or "").strip()
     return bool(portal and portal.isascii() and portal.isdecimal() and str(configured_portal or "") == portal)
 
@@ -78,7 +78,7 @@ def sync_hubspot_suppression(store: SuppressionSyncStore, provider: HubSpotInbou
 
     token = uuid4().hex
     with store.atomic():
-        claimed = store.claim_sync(token, at, at + _LEASE)
+        claimed = store.claim_sync(token, at, at + SYNC_LEASE)
     if claimed is None:
         return {"status": "busy"}
 
@@ -125,29 +125,30 @@ def sync_hubspot_suppression(store: SuppressionSyncStore, provider: HubSpotInbou
 
 
 def _record_failure(store, claimed, token, message, at):
-    attempts = int(claimed.get("attempts") or 0) + 1
-    if attempts <= len(RETRY_DELAYS):
-        next_run = at + timedelta(seconds=RETRY_DELAYS[attempts - 1])
-    else:
-        next_run = next_calendar_run(NIGHTLY_SCHEDULE, at)
-        attempts = 0
+    attempts, next_run = next_sync_attempt(claimed, at)
     with store.atomic():
         store.fail_sync(token, at, message[:500], attempts=attempts, next_run_at=next_run)
     return {"status": "failed", "error": message}
 
 
-def run_scheduled_hubspot_sync(store: SuppressionSyncStore, provider: HubSpotInboundProvider, expected_portal, *, clock=None):
-    clock = clock or (lambda: datetime.now(timezone.utc))
-    at = clock()
-    if not _valid_portal(expected_portal, store.portal_id()) or not store.connected():
-        return None
-    state = store.sync_state()
+def next_sync_attempt(state, at):
+    attempts = int(state.get("attempts") or 0) + 1
+    if attempts <= len(RETRY_DELAYS):
+        return attempts, at + timedelta(seconds=RETRY_DELAYS[attempts - 1])
+    return 0, next_calendar_run(NIGHTLY_SCHEDULE, at)
+
+
+def nightly_sync_due(state, at):
     next_run_at = state.get("next_run_at")
     if next_run_at:
-        if at < datetime.fromisoformat(next_run_at):
-            return None
-    else:
-        window_start = at.astimezone(timezone.utc).replace(hour=2, minute=0, second=0, microsecond=0)
-        if at < window_start:
-            return None
+        return at >= datetime.fromisoformat(next_run_at)
+    window_start = at.astimezone(timezone.utc).replace(hour=2, minute=0, second=0, microsecond=0)
+    return at >= window_start
+
+
+def run_scheduled_hubspot_sync(store: SuppressionSyncStore, provider: HubSpotInboundProvider, expected_portal, *, clock=None):
+    clock = clock or (lambda: datetime.now(timezone.utc))
+    if (not matches_sync_portal(expected_portal, store.portal_id()) or not store.connected()
+            or not nightly_sync_due(store.sync_state(), clock())):
+        return None
     return sync_hubspot_suppression(store, provider, expected_portal, clock=clock)

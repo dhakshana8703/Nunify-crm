@@ -19,6 +19,7 @@ import audit_log_web
 import campaigns
 import credit_reporting_web
 import growth_ops
+import hubspot_outcome_store
 import hubspot_store
 import hubspot_sync_store
 import hubspot_web
@@ -67,6 +68,7 @@ def create_app(database_path=None, *, demo=False):
         account_export_store.initialize(connection)
         initialize_cvent_evidence(connection)
         sales_extensions.initialize(connection)
+        hubspot_outcome_store.initialize(connection)
         source_ops.initialize(connection)
         scraper_ingest.initialize(connection)
         growth_ops.initialize(connection)
@@ -167,7 +169,7 @@ def create_app(database_path=None, *, demo=False):
                 contact_evidence.setdefault(item["person_id"], []).append(item)
             context["cvent_contact_evidence"] = contact_evidence
             account["owner"] = account["owner_name"] or account["owner"]
-            context["sales"] = sales_extensions.account_context(db(), account_id, g.crm_user)
+            context["sales"] = sales_extensions.account_context(db(), account, g.crm_user)
             context["growth"] = growth_ops.account_context(db(), account_id, g.crm_user, context["contacts"])
             context["additional_evidence"] = source_ops.evidence_for_account(db(), account_id)
             context["account_sources"] = source_ops.account_sources(db(), (account_id,)).get(account_id, ())

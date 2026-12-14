@@ -246,7 +246,7 @@ class SqlHubSpotDeliveryStore:
             """, (row["contact_id"], row["portal"], row["person_id"]))
             self.db.execute("""
                 UPDATE account_work SET stage='handed_off',revision=revision+1
-                WHERE account_id=? AND stage NOT IN ('won','handed_off')
+                WHERE account_id=? AND stage NOT IN ('won','lost','handed_off')
             """, (row["account_id"],))
             self.db.execute("UPDATE handoffs SET hubspot_status='pushed',hubspot_deal_id=?,pushed_at=? WHERE id=?",
                             (row["deal_id"], timestamp(at), handoff_id))

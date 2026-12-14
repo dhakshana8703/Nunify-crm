@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 
 from flask import Blueprint, abort, current_app, flash, g, redirect, render_template, request, url_for
 
+from crm_core.account_stage import TERMINAL_STAGES
 from crm_core.handoffs import (
     MANAGEMENT, POSITIVE_OUTCOMES, DeliveryFailure, HandoffConflict, HandoffMissing, HandoffRestricted,
     InvalidHandoff, deliver_pending_handoff, end_coverage, handoff_payload_for_contact, handoff_scope,
@@ -22,6 +23,7 @@ from handoff_reroute_store import SqlHandoffRerouteStore
 from handoff_store import OfflineAEProvider, SqlHandoffStore, initialize
 from hubspot_delivery_provider import HubSpotDeliveryProvider
 from hubspot_delivery_store import SqlHubSpotDeliveryStore
+from hubspot_store import SqlHubSpotStore
 from workflow_store import timestamp, utcnow
 from workflow_web import account_required, current_user_for_write, db, now as request_now, staff_required
 
@@ -97,11 +99,12 @@ def _resume_waiting(app, handoff_id):
             app.logger.warning("HubSpot handoff recovery was interrupted. Review pending handoffs.")
 
 
-def account_context(connection, account_id, user):
+def account_context(connection, account, user):
     store = SqlHandoffStore(connection)
+    account_id = account["id"]
     at = timestamp(request_now())
     coverages = store.account_coverages(account_id, at)
-    contacts = reaching_contacts(store, account_id)
+    contacts = reaching_contacts(store, account_id) if account["stage"] not in TERMINAL_STAGES else []
     return {
         "manage": user["role"] in MANAGEMENT,
         "rep_options": store.users("sdr"),
@@ -169,7 +172,7 @@ def create_handoff(account_id):
         )
     if changed:
         flash("A handoff already exists for this contact. Review its saved next step.")
-    else:
+    elif account["stage"] not in TERMINAL_STAGES:
         _deliver_handoff_email(store, handoff_id)
     if store.created_handoff_id == handoff_id:
         _push_to_hubspot(handoff_id)
@@ -190,7 +193,7 @@ def handoffs():
         scope, user["id"], request_now(), filters, request.args.get("page", 1, type=int),
     )
     return render_template("sales_handoffs.html", handoffs=records, filters=filters, page=page, pages=pages,
-                           outcomes=POSITIVE_OUTCOMES)
+                           outcomes=POSITIVE_OUTCOMES, deal_stages=SqlHubSpotStore(db()).deal_stage_labels())
 
 
 @bp.get("/handoffs/<int:handoff_id>")
@@ -214,6 +217,7 @@ def handoff_detail(handoff_id):
     return render_template("sales_handoff.html", handoff=handoff, payload=payload,
                            meeting_local=_display_local(handoff["meeting_at"], user),
                            managed_by_user=manage, outcomes=POSITIVE_OUTCOMES, outreach_restricted=restricted,
+                           deal_stages=SqlHubSpotStore(db()).deal_stage_labels(),
                            reroute_options=store.users("ae") if manage and not restricted else (),
                            reroute=SqlHandoffRerouteStore(db()).status(handoff_id) if manage else None)
 

@@ -1049,17 +1049,46 @@ All five HubSpot audit events and their five audit-log projections contained onl
 
 ##### R3-05 Inbound sync - deal outcomes
 
-- [ ] Nightly job updates each handoff with current deal stage, amount, close date, won / lost
+**Demo candidate, 14 December 2026.** On an authorized read-only connection to HubSpot portal `248280177`, the candidate adapter returned CORNELL deal `380338228931` as Lost, with no amount and a close date of 14 December. On the live `crm-demo` database, account 743 was still Handed off, handoff 5 was Pushed and the outcome tables were absent. On a disposable PostgreSQL 18.7 restore, the migration preserved 47 existing tables, both active AE mappings, all 8 handoffs and the saved HubSpot settings. The isolated case stored the Lost snapshot, retained the SDR through 13 March 2027 and released CORNELL to Nurture on 14 March. Hosted worker execution remains pending. [CORNELL demonstration and worker command](r3-05-deal-outcomes.md#cornell-hosted-demo)
 
-  **Open.** No scheduled HubSpot deal stage, amount, close date or outcome synchronization. (Original line 90.)
+**R2-10 terminal-account regression.** A fresh positive is blocked on Won and Lost accounts, including legacy rows, and the signed-in SDR sees no Mark Positive control. Replaying an existing handoff returns the original record. The new regression first caught an immediate email-delivery attempt on an exact replay; the fixed route does no delivery or HubSpot push on that replay. The positive-on-eligible-account, historical audit and existing permissions still apply. The signed-in Edge test on the isolated candidate passed with a synthetic handoff and an offline provider.
 
-- [ ] Account stage reflects outcome: Won / Lost added as terminal stages
+**Final candidate evidence, 14 December 2026**
 
-  **Open.** No HubSpot outcome drives the account to a Won or Lost terminal stage. (Original line 91.)
+| Check | Result and local evidence |
+| --- | --- |
+| R3-05 policy, provider, stores, role-scoped UI, scheduler, migration and worker resilience | 50/50 passed in eight modules, including 13 on PostgreSQL 17.12. Zero skips and zero temporary schemas remaining. Candidate receipt `instance/r302-regress-0hlsfxl1/completion.json`. |
+| Adjacent R2 and R3 regressions | 144/144 passed in 16 modules, including 54 on PostgreSQL 17.12. Zero skips and zero temporary schemas remaining. Covers positive submission and replay, delivery, access, stage changes, account requests, assignments, campaigns, R3-02 handoffs, R3-03 routing and R3-04 sync. Candidate receipt `instance/r302-regress-_hc3jnna/completion.json`. |
+| Older loss during a newer positive handoff | Tests first reproduced incorrect closure or release while the newer handoff awaited delivery or retry on both SQLite and PostgreSQL. The worker now stores the older deal snapshot and preserves the active opportunity and SDR. CORNELL's earlier unenrolled handoff still allows normal recycling. The verified encrypted backup was restored and the final candidate replayed for days 0, 89 and 90. Candidate receipt `instance/r305-cornell-final-restore.json`. |
+| Worker target and startup | Wrong branch or missing portal/credential stops the dedicated worker before claiming a run. The PostgreSQL fixture initially used incorrectly encoded connection-option spaces. With the fixture corrected the CLI module passed 5/5, including a real PostgreSQL run and repeat, within the 50 above. |
+| Signed-in browser | The final Edge walkthrough passed in 61.855 seconds against synthetic deals, including Won, Lost, missing amount, refresh and role visibility. Four captures are in the original release checkout under `instance/r305-candidate-edge-pending-guard/`. |
+| Hosted deployment | GitHub `crm-pilot` and the Render web service were both verified at `332647f`. The shared database had no R3-05 tables or recorded worker heartbeat. The worker or cron service identity, command, schedule and target database still require confirmation in Render before pushing the candidate. Hosted execution requires a successful outcome-run timestamp and a snapshot for handoff 5. |
 
-- [ ] Closed-lost accounts move to Nurture after 90 days and return to the SDR pool
+**Files in the demo candidate**
 
-  **Open.** No 90-day closed-lost recycling into Nurture and the SDR pool is implemented. This business timing remains applicable. (Original line 92.)
+| Area | Files |
+| --- | --- |
+| Outcome policy, schedule and integration | `crm_core/hubspot_outcomes.py`, `crm_core/hubspot_sync.py`, `hubspot_outcome_provider.py`, `hubspot_outcome_store.py`, `worker.py` |
+| Stage and ownership rules | `crm_core/account_stage.py`, `crm_core/activity.py`, `crm_core/assignment.py`, `crm_core/campaign.py`, `crm_core/contacts.py`, `crm_core/growth.py`, `crm_core/handoffs.py`, `workflow_store.py` |
+| Flask, handoffs and stored integration data | `app.py`, `sales_extensions.py`, `handoff_store.py`, `hubspot_delivery_store.py`, `hubspot_store.py`, `templates/sales_handoff.html`, `templates/sales_handoffs.html` |
+| Verification | `tests/test_r210_submission.py`, `tests/test_r305_outcome_cli.py`, `tests/test_r305_outcome_core.py`, `tests/test_r305_outcome_provider.py`, `tests/test_r305_outcome_store.py`, `tests/test_r305_outcome_ui.py`, `tests/test_r305_outcome_worker.py`, `tests/test_rehearse_r305.py`, `tests/browser/check_r305.py` |
+| Specification and evidence | `docs/r3-05-deal-outcomes.md`, `docs/workflow-delivery.md` |
+
+- [x] Nightly job updates each handoff with current deal stage, amount, close date, won / lost
+
+  The CRM worker runs the independently leased deal sync at 02:00 UTC. It reads each confirmed deal ID in the verified HubSpot account and stores the stage, amount, currency, close date and outcome on each linked handoff. Handoff lists and details show the saved values within existing role permissions. The read-only adapter handles partial replies, unavailable credentials and deleted deals without clearing prior snapshots. See `test_r305_outcome_core.py`, `test_r305_outcome_provider.py`, `test_r305_outcome_ui.py` and `check_r305.py`. (Original line 90.)
+
+- [x] Account stage reflects outcome: Won / Lost added as terminal stages
+
+  A confirmed Won deal takes priority, and all-linked-deal loss produces Lost. Reopening can move a terminal account back to Handed off. Manual stage edits and fresh Mark Positive submissions cannot turn a terminal account into a new handoff. The account guard migration accepts Won and Lost and rejects unsupported stages. See `test_r305_outcome_core.py`, `test_r305_outcome_worker.py`, `test_rehearse_r305.py` and `check_r305.py`. (Original line 91.)
+
+- [x] Closed-lost accounts move to Nurture after 90 days and return to the SDR pool
+
+  At 90 days from the latest linked lost deal's close date, the worker moves eligible accounts to Nurture and ends the SDR assignment. Existing restrictions and in-flight HubSpot delivery can defer release. The SDR pool and normal Manager assignment workflows reuse the saved account, people and task history. See `test_r305_outcome_core.py`, `test_r305_outcome_store.py` and `test_r305_outcome_worker.py`. (Original line 92.)
+
+**R3-05 migration rehearsal on December 14, 2026.** Rehearsed on PostgreSQL 18.7 after a read-only snapshot from Neon `crm-demo` (`br-solitary-glitter-aosn1sjm`). Both migration passes preserved original records across all 47 existing tables, advanced the stage guard revision, and added `handoff_deal_outcomes` and `hubspot_outcome_sync`. Won and Lost were accepted and an invalid stage was rejected. Rollback restored the prior schema and records. The rehearsal made zero HubSpot calls. See the [story verification details](r3-05-deal-outcomes.md).
+
+**R3-05 local verification.** All 36 focused tests passed, including 10 PostgreSQL 17.12 checks, with zero skips and zero remaining test schemas (`instance/r302-regress-r3yt0ly6/completion.json`). The signed-in Edge walkthrough passed with synthetic deals and an offline HubSpot provider. The worker tests on both database engines verified the day-89 and day-90 behavior, SDR pool visibility, Manager reassignment, task transfer and retained ownership after the next sync. Two older suites hit local PostgreSQL connection timeouts in the broader run. Isolated reruns passed all 34 Apollo UI checks and all 17 R2-11 rehearsal checks. Hosted outcome sync and the configured worker still require verification for R3-05.
 
 ##### Release 3 demo checklist
 
@@ -1081,7 +1110,7 @@ All five HubSpot audit events and their five audit-log projections contained onl
 
 - [ ] Moving the test deal to Closed Won in HubSpot shows Won on the account after sync
 
-  **Open.** No Closed Won writeback from the HubSpot test deal. (Original line 105.)
+  **Verified in the signed-in local browser with an offline HubSpot provider.** A synthetic SDR handoff showed Won after a worker pass and later Lost after another pass. Live HubSpot and Render evidence for this story is pending. (Original line 105.)
 
 #### R4 Association and ingestion
 

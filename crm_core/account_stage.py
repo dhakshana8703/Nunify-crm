@@ -14,7 +14,8 @@ DISQUALIFICATION_REASONS = {
     "other": "Other",
 }
 MANUAL_STAGES = {"nurture", "disqualified"}
-PROTECTED_STAGES = {"positive", "handed_off", "won"}
+TERMINAL_STAGES = {"won", "lost"}
+PROTECTED_STAGES = {"positive", "handed_off"} | TERMINAL_STAGES
 
 
 class InvalidAccountStage(ValueError):

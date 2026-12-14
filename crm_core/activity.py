@@ -129,7 +129,7 @@ def contact_for_submission(store, account_id, person_key):
 
 
 def _new_stage(stage, outcome, direction):
-    if outcome == "nurture" and stage not in {"positive", "handed_off", "won"}:
+    if outcome == "nurture" and stage not in {"positive", "handed_off", "won", "lost"}:
         return "nurture"
     if (outcome in REPLIES or outcome == "connected") and stage in STAGES_BEFORE_WORKING | {"working"}:
         return "engaged"

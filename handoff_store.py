@@ -291,6 +291,8 @@ class SqlHandoffStore:
         source = """FROM handoffs h JOIN accounts a ON a.id = h.account_id
                     JOIN people p ON p.id = h.person_id JOIN users ae ON ae.id = h.ae_id
                     LEFT JOIN hubspot_deliveries d ON d.handoff_id = h.id
+                    LEFT JOIN handoff_deal_outcomes o ON o.handoff_id = h.id AND o.portal_id = d.portal
+                        AND o.deal_id = h.hubspot_deal_id AND o.deal_id = d.deal_id AND h.hubspot_status = 'pushed'
                     JOIN account_work work ON work.account_id = h.account_id"""
         if clauses:
             source += " WHERE " + " AND ".join(clauses)
@@ -300,7 +302,9 @@ class SqlHandoffStore:
         page = min(pages, max(1, page))
         direction = "ASC" if filters["sort"] == "oldest" else "DESC"
         records = self.connection.execute(
-            "SELECT h.*, a.name AS account_name, p.name AS person_name, ae.name AS ae_name, d.existing_deal "
+            """SELECT h.*, a.name AS account_name, p.name AS person_name, ae.name AS ae_name, d.existing_deal,
+                      o.portal_id AS deal_portal, o.deal_stage, o.amount AS deal_amount, o.currency AS deal_currency,
+                      o.close_date AS deal_close_date, o.outcome AS deal_outcome """
             + source + f" ORDER BY h.id {direction} LIMIT ? OFFSET ?",
             (*params, size, (page - 1) * size),
         ).fetchall()
@@ -310,11 +314,14 @@ class SqlHandoffStore:
         return self.connection.execute("""
             SELECT h.*, a.name AS account_name, ae.name AS ae_name, actor.name AS requester_name,
                    d.handoff_id AS delivery_id, d.existing_deal, d.error_message AS hubspot_error,
-                   d.error_code AS hubspot_error_code
+                   d.error_code AS hubspot_error_code, o.portal_id AS deal_portal, o.deal_stage, o.amount AS deal_amount,
+                   o.currency AS deal_currency, o.close_date AS deal_close_date, o.outcome AS deal_outcome
             FROM handoffs h JOIN accounts a ON a.id = h.account_id
             JOIN people p ON p.id = h.person_id
             JOIN users ae ON ae.id = h.ae_id JOIN users actor ON actor.id = h.requested_by
             LEFT JOIN hubspot_deliveries d ON d.handoff_id = h.id
+            LEFT JOIN handoff_deal_outcomes o ON o.handoff_id = h.id AND o.portal_id = d.portal
+                AND o.deal_id = h.hubspot_deal_id AND o.deal_id = d.deal_id AND h.hubspot_status = 'pushed'
             WHERE h.id = ? AND a.deleted_at IS NULL AND p.deleted_at IS NULL
         """, (handoff_id,)).fetchone()
 

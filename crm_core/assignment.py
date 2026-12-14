@@ -185,7 +185,8 @@ def pool_accounts(accounts, scores):
     return [
         dict(id=row["id"], name=row["name"], relation="Unassigned", organization_type=row["organization_type"],
              platform=row["platform"], next_event=row["next_event"], score=scores.get(row["id"]))
-        for row in accounts if not row["owner_id"] and not row["suppressed"]
+        for row in accounts
+        if not row["owner_id"] and not row["suppressed"] and row["stage"] not in {"handed_off", "won", "lost"}
     ]
 
 
