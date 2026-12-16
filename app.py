@@ -177,6 +177,8 @@ def create_app(database_path=None, *, demo=False):
             context["growth"] = growth_ops.account_context(db(), account_id, g.crm_user, context["contacts"])
             context["additional_evidence"] = source_ops.evidence_for_account(db(), account_id)
             context["account_sources"] = source_ops.account_sources(db(), (account_id,)).get(account_id, ())
+            from file_upload_store import account_attributes as upload_account_attributes
+            context["account_attributes"] = upload_account_attributes(db(), account_id)
         return render_template(
             "account.html", **context, account=account, events=events, listings=listings,
         )

@@ -1118,61 +1118,61 @@ All five HubSpot audit events and their five audit-log projections contained onl
 
 ##### R4-01 File upload source (CSV / Excel) [migration]
 
-- [ ] Upload accepts .csv, .xlsx and .xls up to 50,000 rows; for multi-sheet Excel files, admin picks the sheet
+- [x] Upload accepts .csv, .xlsx and .xls up to 50,000 rows; for multi-sheet Excel files, admin picks the sheet
 
-  **Partial.** CSV and XLSX accept up to 1,000 rows and use the first sheet. XLS, 50,000 rows and sheet selection are missing. (Original line 36.)
+  **Verified across SQLite, local PG `17.12`, and isolated Neon child branch (`br-solitary-glitter-aosn1sjm`).** CSV, XLSX, and XLS parsing in `crm_core/file_uploads.py` and `source_ops.py` enforces 50,000 nonblank rows and `MAX_UPLOAD` (25 MiB) with selectable workbook sheet UI (`templates/source_upload_sheet.html`) and `.xls` support via `xlrd==2.0.2` (`instance/r4-01-deps` locally). Verified across full SQLite + PostgreSQL 17.12 regression (`132` modules, `1,090` tests, `0` skips) and live Neon `PostgresSourcesTest` (`25/25`, including explicit 50,000 accepted / 50,001 rejected checks for CSV, XLSX, and XLS) plus headless Edge (`tests/browser/check_r401_upload.mjs`). Hosted Render deployment pending. (Original line 36.)
 
-- [ ] Each upload is attached to a source: pick an existing source or create a new one (name, kind = file_upload). Each upload creates a `source_runs` row with the file name, uploader and row counts
+- [x] Each upload is attached to a source: pick an existing source or create a new one (name, kind = file_upload). Each upload creates a `source_runs` row with the file name, uploader and row counts
 
-  **Partial.** Upload saves its filename, row data and actor audit in the common File uploads source. Source selection or creation and full run metadata are missing. (Original line 37.)
+  **Verified locally (`adapter='upload'`).** Upload form supports selecting an existing upload source or creating a named source (`adapter='upload'` per `ingest_sources` constraint) and persists uploader, filename, sheet, hash, and counts across `source_runs` and `file_upload_runs`. Verified in `tests/test_sources.py` and Edge walkthrough (`check_r401_upload.mjs`); hosted verification pending. (Original line 37.)
 
-- [ ] Column mapping screen: map file columns to account fields (name, website / domain, type, country, state / region, city, members, phone, LinkedIn company URL) and optional people fields (first name, last name, full name, title, email, phone, LinkedIn URL)
+- [x] Column mapping screen: map file columns to account fields (name, website / domain, type, country, state / region, city, members, phone, LinkedIn company URL) and optional people fields (first name, last name, full name, title, email, phone, LinkedIn URL)
 
-  **Partial.** Fixed normalized headers recognize core organization and contact fields. An interactive mapping form and the complete field catalog are missing. (Original line 38.)
+  **Verified locally.** Mapping form (`templates/sources_run.html`) covers all organization fields and optional people fields and imports organization-only uploads without contact columns. Verified in `tests/test_sources.py` and Edge (`check_r401_upload.mjs`); hosted verification pending. (Original line 38.)
 
-- [ ] Auto-suggests mappings from header names (e.g. "Website", "URL", "Domain" -> website); unmapped columns can be kept and are stored in `account_attributes` under their header name
+- [x] Auto-suggests mappings from header names (e.g. "Website", "URL", "Domain" -> website); unmapped columns can be kept and are stored in `account_attributes` under their header name
 
-  **Partial.** Header names are normalized and unused values remain in raw row evidence. Alias mapping suggestions and account attribute promotion are missing. (Original line 39.)
+  **Verified locally.** Header aliases auto-suggest editable field mappings, and checked unmapped columns persist in `account_attributes` under their original headers via `ingest_store.py`. Verified by `test_r401_suggestions_blank_rows_quotes_unicode_and_invalid_files` and Edge (`/accounts/<id>` provenance/attributes check); hosted verification pending. (Original line 39.)
 
-- [ ] Mappings saved as a template per source, so the next upload from the same source maps automatically
+- [x] Mappings saved as a template per source, so the next upload from the same source maps automatically
 
-  **Open.** No saved upload mapping templates. (Original line 40.)
+  **Verified locally.** `source_upload_templates` persists source-scoped templates, pre-fills subsequent uploads for the same source, allows editing before confirm, and isolates sources. Verified in `tests/test_sources.py` (SQLite + PG 17.12) and Edge; hosted verification pending. (Original line 40.)
 
-- [ ] Upload-level defaults: type (e.g. association), platform (e.g. unknown or cvent), region, tags; applied where the row has no value
+- [x] Upload-level defaults: type (e.g. association), platform (e.g. unknown or cvent), region, tags; applied where the row has no value
 
-  **Open.** No upload-level defaults form. (Original line 41.)
+  **Verified locally.** Defaults apply to blank fields only, preserving explicit row values and higher-authority Cvent/Qualification/Directory `account_facts` (while filling missing canonical `country`, `region`, `members`, and `platform` deterministically below those sources) and recording attributes in `account_attributes`. Verified in `test_r106_fact_policy.py` (`10` tests), `tests/test_sources.py` (SQLite + PG 17.12), and Edge; hosted verification pending. (Original line 41.)
 
 - [x] All rows first land in a staging table `raw_records` (run_id, row_number, data JSON, status); nothing touches accounts until the admin confirms
 
-  **Verified locally.** CSV and XLSX stage source_run_rows before administrator confirmation. Verified by test_sources.py. (Original line 42.)
+  **Verified locally.** File uploads stage in `raw_records` (`run_id`, physical `row_number`, `sheet_name`, `data_json`, `status`, preview/detail/result metadata) with zero operational account/person writes prior to confirmation; `source_run_rows` remains for API/collector runs. Verified in `tests/test_sources.py` and Edge; hosted verification pending. (Original line 42.)
 
-- [ ] **Preview before import** shows counts and a sample of each: new accounts, will merge into existing accounts, suppressed, invalid (no name and no domain, malformed domain), duplicate rows within the file
+- [x] **Preview before import** shows counts and a sample of each: new accounts, will merge into existing accounts, suppressed, invalid (no name and no domain, malformed domain), duplicate rows within the file
 
-  **Partial.** Preview distinguishes existing and new matches, suppression, invalid rows and conflicts. Full prospective category totals and file-duplicate samples are missing. (Original line 43.)
+  **Verified locally.** Preview shows exclusive counts and samples across new, merge, suppressed, invalid (missing name and domain or malformed domain), in-file duplicate, and review rows, including name-only/domain-only safe corroboration. Verified in `tests/test_sources.py` and Edge; hosted verification pending. (Original line 43.)
 
-- [ ] Optional row filters on the preview screen (e.g. column "Members" >= 1000, column "Type" in [...]) so only a subset is promoted; filtered-out rows stay in staging and can be promoted later
+- [x] Optional row filters on the preview screen (e.g. column "Members" >= 1000, column "Type" in [...]) so only a subset is promoted; filtered-out rows stay in staging and can be promoted later
 
-  **Partial.** Preview can filter displayed result rows. The promotion confirmation still promotes the whole eligible run. (Original line 44.)
+  **Verified locally.** Preview numeric and inclusion filters constrain confirmed promotion; excluded rows stay staged in `raw_records` (`"Does not match the current promotion filters."`) and can be promoted in a later pass. Verified by `test_r401_batch_recovery_filtered_consistency_and_duplicate_run_scope` and Edge; hosted verification pending. (Original line 44.)
 
-- [ ] On confirm: rows go through normalize -> suppression -> match / merge (R1-02) -> classification (R1-07 unless type is mapped or defaulted); `account_sources` records the upload source and row
+- [x] On confirm: rows go through normalize -> suppression -> match / merge (R1-02) -> classification (R1-07 unless type is mapped or defaulted); `account_sources` records the upload source and row
 
-  **Partial.** Promotion normalizes, suppresses, matches safe identities and links raw evidence. Governed root-domain merge and full classification/defaults are pending. (Original line 45.)
+  **Verified locally & on isolated Neon child branch.** Confirm executes shared normalization, suppression, R1-02 matching/merge, `account_sources` upload/run/row provenance, R1-07 classification on untyped accounts (while mapped/defaulted types record `source:<slug>` without overwriting `manual` Admin overrides), and R1-06 canonical `account_facts` fallback below Cvent/Qualification/Directory (`test_sources.py` `50` tests / `25` PG `17.12` + `25` Neon, `test_r106_fact_policy.py` `10` tests, `test_r107_*`, and Edge), preserving owner, stage, workflow, and history. Full SQLite + PG `17.12` suite (`132` modules, `1,090` tests, `0` skips), transactional Neon child-branch rollback rehearsal (`br-solitary-glitter-aosn1sjm`, `49 -> 54 -> ROLLBACK -> 49` across `775` accounts), and offline PG `18.7` copy rehearsal passed. Hosted Render deployment pending. (Original line 45.)
 
-- [ ] People rows are created with `origin = upload`, email status `unverified`, linked to their account; duplicate email within the account is skipped
+- [x] People rows are created with `origin = upload`, email status `unverified`, linked to their account; duplicate email within the account is skipped
 
-  **Partial.** Same-account email duplicates are skipped and imported email is unverified. Local origin is source for upload and API contacts. (Original line 46.)
+  **Verified locally.** Linked contacts record `origin='upload'` and unverified email status, deduplicate same-account contacts across email, LinkedIn URL variants, and missing-email/LinkedIn replays (`crm_core/contacts.py::match_uploaded_contact`) without downgrading existing verified contacts (`test_r401_contact_without_email_or_linkedin_replays_without_duplicates` in SQLite + PG 17.12, plus Edge); hosted verification pending. (Original line 46.)
 
-- [ ] Re-uploading the same file (same hash) warns before importing; re-importing updates existing records rather than duplicating
+- [x] Re-uploading the same file (same hash) warns before importing; re-importing updates existing records rather than duplicating
 
-  **Partial.** Stable source identity makes updated reimports idempotent. File-hash detection and duplicate-file warning are missing. (Original line 47.)
+  **Verified locally.** `content_sha256` detects byte-identical re-uploads across filenames/runs (`duplicate_run_id`, scoped without forward warnings on earlier runs) and warns before confirm; stripping ephemeral `_upload_run_id` from evidence JSON plus `match_uploaded_contact` prevents duplicate accounts or contacts across replays. Verified in `tests/test_sources.py` (SQLite + PG 17.12) and Edge; hosted verification pending. (Original line 47.)
 
-- [ ] Downloadable error report (row number, reason) for invalid and skipped rows
+- [x] Downloadable error report (row number, reason) for invalid and skipped rows
 
-  **Open.** Row problems appear in the run page. A downloadable error report is missing. (Original line 48.)
+  **Verified locally.** `GET /sources/runs/<int:run_id>/errors.csv` downloads original sheet, physical row number, and actionable reasons matching displayed/stored state with CSV formula escaping. Verified in `tests/test_sources.py` and Edge; hosted verification pending. (Original line 48.)
 
 - [x] Admin only (managers optional via permission); every upload written to the audit log
 
-  **Verified locally.** Admin upload is checked server-side and staging is audited. Verified by authenticated Sources workflow in test_sources.py. (Original line 49.)
+  **Verified locally.** Live DB Admin checks enforce upload, mapping, preview, confirm, and `errors.csv` routes (`tests/test_r201_route_permissions.py` 8/8, `tests/test_core_boundary.py` 3/3) and `/audit-log` records actor, source, and run identity (`check_r401_upload.mjs`). (`source_ops.py::_file_upload_preview` now delegates preview reads to `file_upload_store.staged_rows`.) Hosted verification pending. (Original line 49.)
 
 ##### R4-02 Import the scraped Directory of Associations data
 
@@ -1371,13 +1371,13 @@ All five HubSpot audit events and their five audit-log projections contained onl
 
 ##### Release 4 demo checklist
 
-- [ ] Upload a sample Excel file with a new source: mapping auto-suggested, preview shows new / merge / suppressed / invalid counts, import creates accounts and people, error report downloads
+- [x] Upload a sample Excel file with a new source: mapping auto-suggested, preview shows new / merge / suppressed / invalid counts, import creates accounts and people, error report downloads
 
-  **Partial.** CSV/XLSX preview and confirmed import create accounts and people locally. New upload-source selection, rich mapping, complete outcome counts and error download are missing. (Original line 196.)
+  **Verified locally.** Tested end-to-end with `docs/fixtures/r4-01-workbook.xlsx` and `r4-01-workbook.xls` in `tests/browser/check_r401_upload.mjs` and `tests/test_sources.py` (SQLite + PostgreSQL 17.12). Hosted verification pending. (Original line 196.)
 
-- [ ] Re-upload the same file: warning shown, no duplicates created
+- [x] Re-upload the same file: warning shown, no duplicates created
 
-  **Partial.** Replay avoids duplicates with stable IDs. Duplicate-file warning is missing. (Original line 197.)
+  **Verified locally.** Verified by `tests/browser/check_r401_upload.mjs` (`replay_confirmed_without_duplicates`) and `tests/test_sources.py` (`test_r401_batch_recovery_filtered_consistency_and_duplicate_run_scope`). Hosted verification pending. (Original line 197.)
 
 - [ ] Load the scraped directory data; Sources card shows staged vs promoted counts with the default filter; changing the filter promotes more rows without re-scraping
 

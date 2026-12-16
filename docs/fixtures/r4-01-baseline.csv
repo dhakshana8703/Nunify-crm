@@ -1,0 +1,5 @@
+source_id,name,domain,organization_type,contact_name,contact_title,contact_email
+r401-harbor,Harbor Library Network,r401-harbor.example,association,Casey Rowan,Program Director,casey@r401-harbor.example
+r401-orchard,Orchard Heritage Council,r401-orchard.example,association,,,
+r401-blocked,Redwood Outreach Circle,r401-blocked.example,association,,,
+r401-invalid,Copper Archive Group,not a domain,association,,,

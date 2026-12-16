@@ -83,6 +83,55 @@ class SourceWorkerStore:
     def saved_run(self, run_id):
         return self.connection.execute("SELECT * FROM saved_export_runs WHERE run_id = ?", (run_id,)).fetchone()
 
+    def file_upload_config(self, run_id):
+        from file_upload_store import run_config
+
+        return run_config(self.connection, run_id)
+
+    def file_upload_statuses(self, run_id, row_numbers):
+        if not row_numbers:
+            return {}
+        placeholders = ",".join("?" for _ in row_numbers)
+        rows = self.connection.execute(
+            f"SELECT row_number, status, detail FROM raw_records WHERE run_id = ? AND row_number IN ({placeholders})",
+            (run_id, *row_numbers),
+        ).fetchall()
+        return {row["row_number"]: (row["status"], row["detail"]) for row in rows}
+
+    def file_upload_rows(self, run_id, *, after=None, limit=None):
+        query = "SELECT row_number, data_json AS payload_json FROM raw_records WHERE run_id = ?"
+        params = (run_id,)
+        if after is not None:
+            query += " AND row_number > ?"
+            params += (after,)
+        query += " ORDER BY row_number"
+        if limit is not None:
+            query += " LIMIT ?"
+            params += (limit,)
+        return self.connection.execute(query, params).fetchall()
+
+    def save_file_upload_results(self, results):
+        self.connection.executemany("""
+            UPDATE raw_records SET status = ?, result = ?, detail = ?
+            WHERE run_id = ? AND row_number = ?
+        """, ((status, result, detail, run_id, row_number)
+              for run_id, row_number, result, detail, status in results))
+        run_ids = {run_id for run_id, *_rest in results}
+        for run_id in run_ids:
+            self.connection.execute("""
+                UPDATE file_upload_runs SET
+                    imported_count = (SELECT COUNT(*) FROM raw_records WHERE run_id = ? AND result IN ('imported', 'unchanged')),
+                    skipped_count = (SELECT COUNT(*) FROM raw_records WHERE run_id = ?
+                                     AND status IN ('filtered', 'duplicate', 'invalid', 'suppressed', 'review')),
+                    updated_at = ? WHERE run_id = ?
+            """, (run_id, run_id, timestamp(), run_id))
+
+    def remember_file_progress(self, run_id, cursor, lease_until):
+        self.connection.execute("UPDATE file_upload_runs SET last_row = ?, updated_at = ? WHERE run_id = ?",
+                                (cursor, timestamp(), run_id))
+        self.connection.execute("UPDATE source_runs SET lease_until = ? WHERE id = ?",
+                                (timestamp(lease_until), run_id))
+
     def has_staged(self, run_id):
         return self.connection.execute("SELECT 1 FROM source_run_rows WHERE run_id = ? LIMIT 1", (run_id,)).fetchone() is not None
 
@@ -109,6 +158,12 @@ class SourceWorkerStore:
     def has_review_results(self, run_id):
         return self.connection.execute("""
             SELECT 1 FROM source_run_rows WHERE run_id = ? AND result IN ('invalid', 'review', 'suppressed') LIMIT 1
+        """, (run_id,)).fetchone() is not None
+
+    def file_upload_has_review_results(self, run_id):
+        return self.connection.execute("""
+            SELECT 1 FROM raw_records WHERE run_id = ?
+                AND status IN ('duplicate', 'invalid', 'review', 'suppressed') LIMIT 1
         """, (run_id,)).fetchone() is not None
 
     def replay(self, source, payload):

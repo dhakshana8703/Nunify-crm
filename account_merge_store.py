@@ -13,6 +13,7 @@ from workflow_store import audit, timestamp
 REPOINT_TABLES = (
     "source_records", "imported_source_evidence", "source_review_decisions", "people", "activities", "tasks",
     "audit_events", "coverages", "handoffs", "credit_jobs", "credit_ledger",
+    "account_sources", "account_attributes",
 )
 HISTORY_TABLES = (*REPOINT_TABLES, "account_work", "qualifications", "qualification_job_accounts")
 
@@ -66,10 +67,13 @@ class SqlAccountMergeStore:
         witness = self.history([winner, *losers])
         for table in REPOINT_TABLES:
             if plan["counts"][table]:
+                if table in {"account_sources", "account_attributes"}:
+                    continue
                 self.connection.execute(
                     f"UPDATE {table} SET account_id = ? WHERE account_id IN (SELECT value FROM json_each(?))",
                     (winner, json.dumps(losers)),
                 )
+        self._repoint_upload_history(winner, losers)
         self._merge_allocations(winner, plan["allocation"])
         if table_exists(self.connection, "assignments"):
             at = timestamp(observed)
@@ -98,6 +102,30 @@ class SqlAccountMergeStore:
             "allocations_before": witness["account_work"], "qualifications_before": witness["qualifications"],
         }, observed)
         return winner
+
+    def _repoint_upload_history(self, winner, losers):
+        ids = json.dumps(losers)
+        if not losers:
+            return
+        if table_exists(self.connection, "account_sources"):
+            self.connection.execute("""
+                INSERT INTO account_sources(account_id, source_slug, source_id, run_id, row_number, sheet_name, observed_at)
+                SELECT ?, source_slug, source_id, run_id, row_number, sheet_name, observed_at
+                FROM account_sources WHERE account_id IN (SELECT value FROM json_each(?))
+                ON CONFLICT DO NOTHING
+            """, (winner, ids))
+            self.connection.execute("DELETE FROM account_sources WHERE account_id IN (SELECT value FROM json_each(?))",
+                                   (ids,))
+        if table_exists(self.connection, "account_attributes"):
+            self.connection.execute("""
+                INSERT INTO account_attributes(account_id, source_slug, source_id, run_id, row_number,
+                                               header, value_json, observed_at)
+                SELECT ?, source_slug, source_id, run_id, row_number, header, value_json, observed_at
+                FROM account_attributes WHERE account_id IN (SELECT value FROM json_each(?))
+                ON CONFLICT DO NOTHING
+            """, (winner, ids))
+            self.connection.execute("DELETE FROM account_attributes WHERE account_id IN (SELECT value FROM json_each(?))",
+                                   (ids,))
 
     def _merge_allocations(self, winner, allocation):
         if allocation is None:

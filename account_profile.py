@@ -22,13 +22,22 @@ def context(connection, account, listings):
     if account.get("facts_as_of"):
         platform = account["platform"]
         confidence = account["platform_confidence"]
-        labels = {"cvent": "Cvent", "other_detected": account["platform_detail"], "none": "None", "unknown": "Unknown"}
+        labels = {
+            "cvent": "Cvent",
+            "other_detected": account["platform_detail"] or "Other detected",
+            "none": "None",
+            "unknown": "Unknown",
+        }
         label = None
         if confidence == "confirmed":
             label = ("Confirmed by event evidence" if cvent else "Confirmed by Cvent company evidence"
                      if platform == "cvent" else "Confirmed")
         elif confidence == "detected":
-            label = "Detected in saved website evidence"
+            has_qual_platform = any(
+                isinstance(item, dict) and str(item.get("label", "")).startswith("Registration platform - ")
+                for item in ((qualification or {}).get("signals") or ())
+            )
+            label = "Detected in saved website evidence" if has_qual_platform else "Detected in saved upload evidence"
         profile.update(platform=labels[platform], platform_confidence=label,
                        cvent_confirmed=cvent or (platform == "cvent" and confidence == "confirmed"),
                        country=account["country"], region=account["region"],

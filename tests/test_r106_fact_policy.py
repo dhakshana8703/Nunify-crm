@@ -8,10 +8,10 @@ TODAY = date(2026, 11, 26)
 
 
 class AccountFactPolicyTest(unittest.TestCase):
-    def facts(self, *, events=(), listings=(), qualification=None, cvent_roster=False, today=TODAY):
+    def facts(self, *, events=(), listings=(), qualification=None, cvent_roster=False, uploaded=(), today=TODAY):
         return derive_account_facts(
             observed_on=today, events=iter(events), listings=iter(listings),
-            qualification=qualification, cvent_roster=cvent_roster,
+            qualification=qualification, cvent_roster=cvent_roster, uploaded=iter(uploaded),
         )
 
     def test_roster_confirms_cvent_without_creating_event_facts(self):
@@ -104,3 +104,39 @@ class AccountFactPolicyTest(unittest.TestCase):
         observed = datetime(2026, 11, 26, 18, 30, tzinfo=timezone.utc)
         self.assertEqual(business_day(observed, "Asia/Kolkata"), date(2026, 11, 27))
         self.assertEqual(business_day(observed, "UTC"), TODAY)
+
+    def test_uploaded_evidence_fills_missing_facts_without_overriding_higher_authority(self):
+        upload_row = {"platform": "Swoogo", "country": "US", "region": "India", "members": "1,800"}
+        only_upload = self.facts(uploaded=[upload_row])
+        self.assertEqual(only_upload, {
+            "platform": "other_detected", "platform_detail": "Swoogo", "platform_confidence": "detected",
+            "next_event_date": None, "events_per_year": None,
+            "members": 1800, "country": "United States", "region": "US",
+        })
+
+        region_only = self.facts(uploaded=[{"region": "Europe", "platform": "None"}])
+        self.assertEqual(region_only["country"], None)
+        self.assertEqual(region_only["region"], "Europe")
+        self.assertEqual((region_only["platform"], region_only["platform_confidence"]), ("none", "detected"))
+
+        cvent_wins = self.facts(events=[("e1", "2026-11-27")], uploaded=[{"platform": "Whova"}])
+        self.assertEqual((cvent_wins["platform"], cvent_wins["platform_confidence"]), ("cvent", "confirmed"))
+
+        qual_wins = self.facts(
+            qualification={"signals": [{"label": "Registration platform - Swoogo"}]},
+            uploaded=[{"platform": "Whova"}],
+        )
+        self.assertEqual((qual_wins["platform"], qual_wins["platform_detail"]), ("other_detected", "Swoogo"))
+
+        dir_wins = self.facts(listings=[{"country": "India", "members": "3000"}], uploaded=[upload_row])
+        self.assertEqual((dir_wins["country"], dir_wins["region"], dir_wins["members"]), ("India", "India", 3000))
+
+        conflicting = self.facts(uploaded=[
+            upload_row,
+            {"platform": "Cvent", "country": "Canada", "region": "Europe", "members": "2,500"},
+        ])
+        self.assertEqual((conflicting["country"], conflicting["region"], conflicting["members"]), (None, None, None))
+        self.assertEqual(
+            (conflicting["platform"], conflicting["platform_detail"], conflicting["platform_confidence"]),
+            ("unknown", None, "unknown"),
+        )

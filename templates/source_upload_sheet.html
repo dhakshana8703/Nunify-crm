@@ -1,0 +1,25 @@
+{% extends 'base.html' %}
+{% from 'workflow_ui.html' import csrf with context %}
+{% block title %}Choose worksheet - Nunify CRM{% endblock %}
+{% block content %}
+<header class="page-header">
+  <a class="text-link" href="{{ url_for('source_ops.index') }}">All sources</a>
+  <h1>Choose a worksheet</h1>
+  <p>{{ filename }} has multiple worksheets. Choose the one containing the organization or contact rows.</p>
+</header>
+<section class="source-panel workflow-section" aria-labelledby="worksheet-heading">
+  <header class="panel-header"><h2 id="worksheet-heading">Worksheets</h2></header>
+  <form class="workflow-form workflow-panel-body" method="post" enctype="multipart/form-data"
+        action="{{ url_for('source_ops.upload') }}">
+    {{ csrf() }}
+    <input type="hidden" name="source_slug" value="{{ source_slug }}">
+    <input type="hidden" name="source_name" value="{{ source_name }}">
+    <label>Worksheet <select name="sheet_name" required>
+      {% for sheet in sheet_names %}<option value="{{ sheet }}">{{ sheet }}</option>{% endfor %}
+    </select></label>
+    <label>Choose the same file again <input type="file" name="source_file" accept=".xlsx,.xls" required></label>
+    <p>The file stays in your browser request and is staged only after you select a worksheet.</p>
+    <button class="button button-primary" type="submit">Stage selected worksheet</button>
+  </form>
+</section>
+{% endblock %}

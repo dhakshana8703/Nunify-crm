@@ -57,6 +57,7 @@ COUNTRIES_BY_REGION = {
 }
 UNKNOWN_VALUES = {"", "na", "none", "unknown", "unspecified", "notspecified", "notavailable", "notapplicable",
                   "notprovided", "other"}
+VALID_REGIONS = {"india": "India", "us": "US", "europe": "Europe", "middleeast": "Middle East", "other": "Other"}
 EXACT_MEMBER_COUNT = re.compile(r"(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)")
 PLATFORM_PREFIX = "Registration platform - "
 
@@ -139,7 +140,33 @@ def _platform(qualification, *, cvent):
     return "other_detected", detail, "detected"
 
 
-def _location(listings):
+def _uploaded_platform(uploaded):
+    platforms = {}
+    for record in uploaded:
+        value = record.get("platform")
+        if not isinstance(value, str):
+            continue
+        key = _key(value)
+        if key in UNKNOWN_VALUES and key != "none":
+            continue
+        if key == "none":
+            platforms["none"] = ("none", None)
+        elif key == "cvent":
+            platforms["cvent"] = ("cvent", None)
+        elif key == "otherdetected":
+            platforms["otherdetected"] = ("other_detected", None)
+        else:
+            existing = platforms.get(key)
+            label = value.strip()
+            detail = min(label, existing[1]) if existing and existing[1] else label
+            platforms[key] = ("other_detected", detail)
+    if len(platforms) != 1:
+        return "unknown", None, "unknown"
+    kind, detail = next(iter(platforms.values()))
+    return kind, detail, "detected"
+
+
+def _location_countries(listings):
     countries = {}
     for listing in listings:
         value = listing.get("country")
@@ -150,10 +177,33 @@ def _location(listings):
             continue
         if (known := COUNTRY_ALIASES.get(key) or _iso_countries().get(key)) is not None:
             countries[_key(known[0])] = known
-    return next(iter(countries.values())) if len(countries) == 1 else (None, None)
+    return countries
 
 
-def _members(listings):
+def _location(listings, uploaded=()):
+    dir_countries = _location_countries(listings)
+    if dir_countries:
+        return next(iter(dir_countries.values())) if len(dir_countries) == 1 else (None, None)
+    upload_countries = {}
+    regions = set()
+    for record in uploaded:
+        row_countries = _location_countries((record,))
+        if len(row_countries) == 1:
+            country, derived_region = next(iter(row_countries.values()))
+            upload_countries[_key(country)] = country
+            regions.add(derived_region)
+        else:
+            raw_region = record.get("region")
+            if isinstance(raw_region, str) and (canonical_region := VALID_REGIONS.get(_key(raw_region))) is not None:
+                regions.add(canonical_region)
+    if len(upload_countries) > 1:
+        return None, None
+    country = next(iter(upload_countries.values())) if len(upload_countries) == 1 else None
+    region = next(iter(regions)) if len(regions) == 1 else None
+    return country, region
+
+
+def _member_counts(listings):
     counts = set()
     for listing in listings:
         value = listing.get("members")
@@ -162,21 +212,32 @@ def _members(listings):
             value = int(digits) if len(digits) <= 10 else None
         if type(value) is int and 0 <= value <= 2_147_483_647:
             counts.add(value)
-    return next(iter(counts)) if len(counts) == 1 else None
+    return counts
 
 
-def derive_account_facts(*, observed_on, events, listings, qualification=None, cvent_roster=False):
+def _members(listings, uploaded=()):
+    dir_counts = _member_counts(listings)
+    if dir_counts:
+        return next(iter(dir_counts)) if len(dir_counts) == 1 else None
+    upload_counts = _member_counts(uploaded)
+    return next(iter(upload_counts)) if len(upload_counts) == 1 else None
+
+
+def derive_account_facts(*, observed_on, events, listings, qualification=None, cvent_roster=False, uploaded=()):
     listings = tuple(listings)
+    uploaded = tuple(uploaded)
     cvent_event, next_event, frequency = _event_facts(events, observed_on)
     platform, detail, confidence = _platform(qualification, cvent=cvent_event or cvent_roster)
-    country, region = _location(listings)
+    if platform == "unknown" and uploaded:
+        platform, detail, confidence = _uploaded_platform(uploaded)
+    country, region = _location(listings, uploaded)
     return {
         "platform": platform,
         "platform_detail": detail,
         "platform_confidence": confidence,
         "next_event_date": next_event.isoformat() if next_event else None,
         "events_per_year": frequency,
-        "members": _members(listings),
+        "members": _members(listings, uploaded),
         "country": country,
         "region": region,
     }

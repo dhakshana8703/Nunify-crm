@@ -24,7 +24,7 @@
           {% elif source.adapter == 'external' %}
             <p>API ID <code>{{ source.slug }}</code> · {{ 'Key active' if source.key_active else 'Key revoked' }}</p>
           {% else %}
-            <p>CSV and XLSX</p>
+            <p>CSV, XLSX and XLS uploads</p>
           {% endif %}
         </div>
         {% if saved_source and source.slug in saved_exports %}
@@ -114,11 +114,17 @@
 
 <section class="source-panel workflow-section" aria-labelledby="sources-upload-heading">
   <header class="panel-header"><h2 id="sources-upload-heading">Upload organizations and contacts</h2></header>
-  <p class="workflow-panel-body">Use CSV or the first sheet of an XLSX file. Include <code>name</code> and <code>domain</code> or <code>website</code>. Add <code>source_id</code> to track a row across uploads. Optional fields include <code>organization_type</code>, <code>source_url</code>, <code>contact_name</code>, <code>contact_title</code>, and <code>contact_email</code>.</p>
+  <p class="workflow-panel-body">Upload CSV, XLSX or XLS files up to 25 MiB with up to 50,000 non-empty data rows per sheet. Excel formulas are read as saved values and are never run. A workbook with more than one sheet asks you to choose one.</p>
+  <p class="workflow-panel-body">The file is staged first. Review or edit the column mapping, then calculate the preview before confirming promotion.</p>
   <form class="workflow-filters" method="post" enctype="multipart/form-data" action="{{ url_for('source_ops.upload') }}">
     {{ csrf() }}
-    <label>Source file <input type="file" name="source_file" accept=".csv,.xlsx" required></label>
-    <button class="button button-primary" type="submit">Preview upload</button>
+    <label>Import source <select name="source_slug">
+      {% for source in upload_sources %}<option value="{{ source.slug }}">{{ source.name }}</option>{% endfor %}
+      <option value="__new__">Create a new file-upload source</option>
+    </select></label>
+    <label>New source name - used only when creating a source <input name="source_name" maxlength="100"></label>
+    <label>Source file <input type="file" name="source_file" accept=".csv,.xlsx,.xls" required></label>
+    <button class="button button-primary" type="submit">Upload and stage file</button>
   </form>
 </section>
 
@@ -150,6 +156,7 @@
         <div class="workflow-item-actions"><span class="workflow-badge{% if run.state == 'failed' %} is-blocked{% endif %}">{{ label(run.state) }}</span>
           <time datetime="{{ run.queued_at }}">{{ run.queued_at[:16]|replace('T', ' ') }} UTC</time>
         </div>
+        {% if run.staged_count is not none %}<p>{{ run.staged_count }} staged · {{ run.selected_count }} selected · {{ run.imported_count }} imported or unchanged · {{ run.skipped_count }} skipped</p>{% endif %}
       </div>
     {% else %}
       <p class="empty-state">No runs match these filters.</p>

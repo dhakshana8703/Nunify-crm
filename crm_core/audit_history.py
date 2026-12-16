@@ -17,6 +17,11 @@ ENTITY_ACTIONS = {
     "source_schedule_changed": ("source", "source"), "source_policy_changed": ("source", "source"),
     "source_key_rotated": ("source", "source"), "source_key_revoked": ("source", "source"),
     "scraper_promotion_changed": ("source", "source"),
+    "source_upload_staged": ("source", "source_slug"),
+    "source_upload_mapping_saved": ("source", "source_slug"),
+    "source_upload_previewed": ("source", "source_slug"),
+    "source_upload_confirmed": ("source", "source_slug"),
+    "source_upload_error_export": ("source", "source_slug"),
     "hubspot_connection_verified": ("config", None), "hubspot_settings_saved": ("config", None),
     "hubspot_properties_checked": ("config", None), "hubspot_default_ae_saved": ("config", None),
     "hubspot_suppression_synced": ("config", None),
@@ -34,6 +39,11 @@ SOURCE_FIELDS = {
     "source_policy_changed": ("min_members", "types", "include_categories", "exclude_categories"),
     "source_key_rotated": ("key_active",), "source_key_revoked": ("key_active",),
     "scraper_promotion_changed": ("promotion",),
+    "source_upload_staged": ("run_id", "source_slug", "filename", "sheet_name", "row_count", "content_sha256"),
+    "source_upload_mapping_saved": ("run_id", "source_slug", "template_name", "mapped_fields", "kept_columns"),
+    "source_upload_previewed": ("run_id", "source_slug", "selected_count", "filtered_count", "preview_counts"),
+    "source_upload_confirmed": ("run_id", "source_slug", "selected_count"),
+    "source_upload_error_export": ("run_id", "source_slug", "row_count"),
 }
 
 HUBSPOT_FIELDS = {
@@ -54,7 +64,7 @@ MERGE_FIELDS = ("from_ids", "allocations_before", "qualifications_before", "to_i
 MERGE_COUNTS = {
     "source_records", "imported_source_evidence", "source_review_decisions", "people", "activities", "tasks",
     "audit_events", "coverages", "handoffs", "credit_jobs", "credit_ledger", "account_work", "qualifications",
-    "qualification_job_accounts",
+    "qualification_job_accounts", "account_sources", "account_attributes",
 }
 MERGE_ROWS = {
     "allocations_before": ("account_id", "owner_id", "stage", "revision", "assigned_at"),
@@ -126,8 +136,15 @@ def _field_value(key, value):
     elif key.endswith("_id") or key in {"rows", "score", "revision", "min_members", "daily_auto_budget",
                                         "interval_days", "daily_unlock_quota", "deleted_by",
                                         "added", "updated", "removed", "matched",
-                                        "total", "skipped_manual", "preserved_source", "pending_review"}:
+                                        "total", "skipped_manual", "preserved_source", "pending_review",
+                                        "run_id", "row_count", "selected_count", "filtered_count",
+                                        "kept_columns", "mapped_fields"}:
         if type(value) is int:
+            return value
+    elif key == "preview_counts":
+        allowed = {"new", "merge", "suppressed", "invalid", "duplicate", "review"}
+        if isinstance(value, dict) and all(name in allowed and type(count) is int and count >= 0
+                                           for name, count in value.items()):
             return value
     elif isinstance(value, (str, int, bool)):
         return value

@@ -44,14 +44,16 @@ def _evidence(connection, account_ids):
         SELECT r.account_id, r.source AS kind, r.source_id, r.details_json AS payload
         FROM source_records r JOIN selected ON selected.id = r.account_id
         UNION ALL
-        SELECT e.account_id, 'cvent_roster', e.external_id, NULL
+        SELECT e.account_id,
+               CASE WHEN e.source_slug = 'cvent' AND e.external_id LIKE ? THEN 'cvent_roster' ELSE 'upload' END,
+               e.external_id,
+               e.payload_json
         FROM imported_source_evidence e JOIN selected ON selected.id = e.account_id
-        WHERE e.source_slug = 'cvent' AND e.external_id LIKE ?
         UNION ALL
         SELECT q.account_id, 'qualification', NULL, q.signals
         FROM qualifications q JOIN selected ON selected.id = q.account_id
     """, (json.dumps(account_ids), "company:%"))
-    events, listings, qualifications = defaultdict(list), defaultdict(list), {}
+    events, listings, qualifications, uploaded = defaultdict(list), defaultdict(list), {}, defaultdict(list)
     roster = set()
     for record in records:
         account_id, kind = record["account_id"], record["kind"]
@@ -62,9 +64,13 @@ def _evidence(connection, account_ids):
             listings[account_id].append(_decode(record["payload"], {}))
         elif kind == "cvent_roster":
             roster.add(account_id)
+        elif kind == "upload":
+            payload = _decode(record["payload"], {})
+            if payload.get("_file_upload") is True:
+                uploaded[account_id].append(payload)
         else:
             qualifications[account_id] = {"signals": _decode(record["payload"], [])}
-    return events, listings, qualifications, roster
+    return events, listings, qualifications, roster, uploaded
 
 
 def _save_facts(connection, updates):
@@ -100,7 +106,7 @@ def _refresh(connection, day, account_ids):
     """, params).fetchall()
     if not accounts:
         return 0
-    events, listings, qualifications, roster = _evidence(connection, [row["id"] for row in accounts])
+    events, listings, qualifications, roster, uploaded = _evidence(connection, [row["id"] for row in accounts])
     updates = []
     for account in accounts:
         account_id = account["id"]
@@ -109,6 +115,7 @@ def _refresh(connection, day, account_ids):
         values = derive_account_facts(
             observed_on=as_of, events=events[account_id], listings=listings[account_id],
             qualification=qualifications.get(account_id), cvent_roster=account_id in roster,
+            uploaded=uploaded[account_id],
         )
         values["facts_as_of"] = as_of.isoformat()
         if any(account[name] != values[name] for name in FACT_COLUMNS):

@@ -6,6 +6,7 @@ from datetime import timedelta
 from typing import Callable, Protocol
 
 from crm_core.ingest import SourceRepository, evaluate_intake, evaluate_saved
+from crm_core.file_uploads import map_row, matches_filters, validation_reason
 from source_schedule import next_calendar_run
 
 
@@ -39,6 +40,8 @@ class WorkerRepository(Protocol):
     def retry(self, run_id, retry_after, message): ...
     def finish(self, run_id, state, observed, *, error=None): ...
     def saved_run(self, run_id): ...
+    def file_upload_rows(self, run_id, *, after=None, limit=None): ...
+    def file_upload_has_review_results(self, run_id): ...
     def has_staged(self, run_id): ...
     def stage(self, run_id, rows): ...
     def rows(self, run_id, *, after=None, limit=None): ...
@@ -149,6 +152,58 @@ def _process_intake(store: WorkerRepository, run, clock):
         store.finish(run["id"], state, clock())
 
 
+def _process_file_upload(store: WorkerRepository, run, config, clock, batch_size):
+    """Promote a confirmed upload in bounded, replay-safe batches via the shared intake use case."""
+    run_id = run["id"]
+    if not config["confirmed"] or not config["configured"]:
+        raise ValueError("Save the upload mapping and confirm its preview before promotion.")
+    cursor = int(config["last_row"] or 0)
+    filters = config["filters"]
+    terminal = {"imported", "unchanged"}
+    while True:
+        with store.transaction():
+            if not store.owns(run):
+                return
+            rows = store.file_upload_rows(run_id, after=cursor, limit=batch_size)
+            if not rows:
+                state = "partial" if store.file_upload_has_review_results(run_id) else "complete"
+                store.finish(run_id, state, clock())
+                return
+            statuses = store.file_upload_statuses(run_id, [row["row_number"] for row in rows])
+            changes = []
+            for row in rows:
+                row_number = row["row_number"]
+                raw = json.loads(row["payload_json"])
+                state_info = statuses.get(row_number, "staged")
+                if isinstance(state_info, tuple):
+                    status, existing_detail = state_info
+                else:
+                    status, existing_detail = state_info, ""
+                if status in terminal:
+                    continue
+                payload = map_row(raw, config["mapping"], config["defaults"], config["keep_columns"],
+                                  run_id=run_id, row_number=row_number, source_slug=run["source_slug"],
+                                  content_sha256=config["content_sha256"], sheet_name=config["sheet_name"])
+                invalid = validation_reason(payload)
+                if invalid:
+                    changes.append((run_id, row_number, "invalid", invalid, "invalid"))
+                    continue
+                if status == "duplicate":
+                    changes.append((run_id, row_number, "review",
+                                    existing_detail or "Duplicate organization row in this file.", "duplicate"))
+                    continue
+                if not matches_filters(raw, filters):
+                    if status not in {"suppressed", "review"}:
+                        changes.append((run_id, row_number, "staged", "Does not match the current promotion filters.", "filtered"))
+                    continue
+                result, detail = evaluate_intake(store.intake, run["source_slug"], payload)
+                changes.append((run_id, row_number, result, detail, result))
+            if changes:
+                store.save_file_upload_results(changes)
+            cursor = rows[-1]["row_number"]
+            store.remember_file_progress(run_id, cursor, clock() + LEASE_DURATION)
+
+
 def process_next(store: WorkerRepository, readers, clock, *, saved_evaluator=evaluate_saved,
                  batch_size=SAVED_EXPORT_BATCH_SIZE, storage_errors=()):
     run = _claim(store, readers, clock())
@@ -157,7 +212,10 @@ def process_next(store: WorkerRepository, readers, clock, *, saved_evaluator=eva
     retryable = (OSError, RuntimeError, *storage_errors)
     try:
         reader = readers.get(run["source_slug"])
-        if reader is None:
+        upload_config = getattr(store, "file_upload_config", lambda _run_id: None)(run["id"])
+        if upload_config is not None:
+            _process_file_upload(store, run, upload_config, clock, batch_size)
+        elif reader is None:
             _process_intake(store, run, clock)
         else:
             config = store.saved_run(run["id"])

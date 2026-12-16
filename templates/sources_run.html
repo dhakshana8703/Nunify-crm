@@ -16,6 +16,119 @@
     <p><a class="text-link" href="{{ url_for('source_review.index', run_id=run.id) }}">Review unresolved records</a></p>
   {% endif %}
 </header>
+{% if upload_config %}
+  <section class="source-panel workflow-section" aria-labelledby="upload-summary-heading">
+    <header class="panel-header"><h2 id="upload-summary-heading">File upload preview</h2></header>
+    <div class="workflow-panel-body">
+      <p>Uploaded by <strong>{{ upload_config.uploader_name or ('User #' ~ upload_config.uploader_id) }}</strong> · Worksheet: <strong>{{ upload_config.sheet_name or 'CSV file' }}</strong> · {{ upload_config.staged_count }} non-empty data rows · SHA-256 recorded.</p>
+      {% if upload_duplicate %}
+        <p class="workflow-notice is-error" role="alert">This file has the same contents as <a href="{{ url_for('source_ops.run_detail', run_id=upload_duplicate.run_id) }}">run #{{ upload_duplicate.run_id }}</a> ({{ upload_duplicate.input_name }}). Review the previous run and explicitly confirm before promoting this replay.</p>
+      {% endif %}
+      {% if upload_config.preview_counts %}
+        <h3>Preview counts</h3>
+        <ul>
+          {% for category, count in upload_config.preview_counts|dictsort if category != 'filtered' %}
+            <li>{{ category|replace('_', ' ')|title }}: {{ count }}</li>
+          {% endfor %}
+          <li>Filtered out by current rules: {{ upload_config.preview_counts.get('filtered', 0) }}</li>
+          <li>Selected for this promotion: {{ upload_config.selected_count }}</li>
+        </ul>
+        {% for category, samples in upload_config.preview_samples|dictsort %}
+          <details><summary>{{ category|replace('_', ' ')|title }} sample</summary>
+            <ul>{% for sample in samples %}<li>Row {{ sample.row_number }}{% if sample.name %} - {{ sample.name }}{% endif %}: {{ sample.detail }}{% if sample.selected is defined and not sample.selected %} (filtered out){% endif %}</li>{% endfor %}</ul>
+          </details>
+        {% endfor %}
+      {% elif run.state == 'ready' %}
+        <p>Staging is complete. Review the suggested columns and save the mapping to calculate the preview.</p>
+      {% endif %}
+    </div>
+  </section>
+
+  {% if run.state not in ('queued', 'running') %}
+    {% if run.state == 'ready' and not upload_config.confirmed %}
+      <section class="source-panel workflow-section" aria-labelledby="upload-mapping-heading">
+        <header class="panel-header"><h2 id="upload-mapping-heading">Map columns</h2></header>
+        <form class="workflow-form workflow-panel-body" method="post" action="{{ url_for('source_ops.save_upload_mapping', run_id=run.id) }}">
+          {{ csrf() }}
+          <p>Suggestions are based on familiar headers. Check each selection. Organization name or website/domain is required; people columns are optional.</p>
+          {% for field, label_text in upload_field_labels %}
+            <label>{{ label_text }}
+              <select name="mapping_{{ field }}">
+                <option value="">Do not map</option>
+                {% for header in upload_config.headers %}<option value="{{ header }}"{% if upload_config.mapping.get(field) == header %} selected{% endif %}>{{ header }}</option>{% endfor %}
+              </select>
+            </label>
+          {% endfor %}
+          {% set mapped_headers = upload_config.mapping.values()|list %}
+          <fieldset><legend>Keep extra account columns</legend>
+            <p>Selected values are stored under their exact original header and linked to this source row.</p>
+            {% for header in upload_config.headers if header not in mapped_headers %}
+              <label class="workflow-checkbox"><input type="checkbox" name="keep_columns" value="{{ header }}"{% if header in upload_config.keep_columns %} checked{% endif %}> {{ header }}</label>
+            {% endfor %}
+          </fieldset>
+          <fieldset><legend>Defaults - fill blank row values only</legend>
+            <label>Organization type <select name="default_organization_type"><option value="">No default</option>
+              {% for kind in organization_types %}<option value="{{ kind }}"{% if upload_config.defaults.get('organization_type') == kind %} selected{% endif %}>{{ kind }}</option>{% endfor %}
+            </select></label>
+            <label>Event platform <select name="default_platform"><option value="">No default</option>
+              {% for platform in ('cvent', 'other_detected', 'none', 'unknown') %}<option value="{{ platform }}"{% if upload_config.defaults.get('platform') == platform %} selected{% endif %}>{{ platform|replace('_', ' ')|title }}</option>{% endfor %}
+            </select></label>
+            <label>Sales region <select name="default_region"><option value="">No default</option>
+              {% for region in ('India', 'US', 'Europe', 'Middle East', 'Other') %}<option value="{{ region }}"{% if upload_config.defaults.get('region') == region %} selected{% endif %}>{{ region }}</option>{% endfor %}
+            </select></label>
+            <label>Tags, comma separated <input name="default_tags" maxlength="500" value="{{ upload_config.defaults.get('tags', [])|join(', ') }}"></label>
+          </fieldset>
+          <fieldset><legend>Save a reusable source template</legend>
+            <label class="workflow-checkbox"><input type="checkbox" name="save_template" value="yes"> Save this mapping for later uploads from this source</label>
+            <label>Template name <input name="template_name" maxlength="80"></label>
+            {% if upload_templates %}<p>Saved templates for this source: {% for template in upload_templates %}<strong>{{ template.template_name }}</strong>{% if not loop.last %}, {% endif %}{% endfor %}</p>{% endif %}
+          </fieldset>
+          <button class="button button-primary" type="submit">Save mapping and preview</button>
+        </form>
+      </section>
+    {% endif %}
+
+    {% if upload_config.configured %}
+      <section class="source-panel workflow-section" aria-labelledby="upload-filters-heading">
+        <header class="panel-header"><h2 id="upload-filters-heading">Promotion filters</h2></header>
+        <form class="workflow-form workflow-panel-body" method="post" action="{{ url_for('source_ops.preview_upload', run_id=run.id) }}">
+          {{ csrf() }}
+          <p>Filters control which rows the worker promotes. Other rows remain in staging and can be selected later.</p>
+          {% for index in (1, 2) %}
+            {% set current_filter = upload_config.filters[index - 1] if upload_config.filters|length >= index else {} %}
+            <fieldset><legend>Filter {{ index }} - optional</legend>
+              <label>Column <select name="filter_{{ index }}_column"><option value="">No filter</option>
+                {% for header in upload_config.headers %}<option value="{{ header }}"{% if current_filter.get('column') == header %} selected{% endif %}>{{ header }}</option>{% endfor %}
+              </select></label>
+              <label>Rule <select name="filter_{{ index }}_operator">
+                <option value="gte"{% if current_filter.get('operator') == 'gte' %} selected{% endif %}>Numeric minimum - at least</option>
+                <option value="in"{% if current_filter.get('operator') == 'in' %} selected{% endif %}>Value is in this list</option>
+              </select></label>
+              <label>Minimum value <input name="filter_{{ index }}_value" value="{{ current_filter.get('value', '') if current_filter.get('operator') == 'gte' else '' }}"></label>
+              <label>Allowed values, comma separated <input name="filter_{{ index }}_values" value="{{ current_filter.get('values', [])|join(', ') if current_filter.get('operator') == 'in' else '' }}"></label>
+            </fieldset>
+          {% endfor %}
+          <button class="button" type="submit">Recalculate preview</button>
+        </form>
+      </section>
+    {% endif %}
+
+    {% if upload_config.configured and run.state in ('ready', 'failed', 'complete', 'partial') %}
+      <section class="source-panel workflow-section" aria-labelledby="upload-confirm-heading">
+        <header class="panel-header"><h2 id="upload-confirm-heading">Confirm promotion</h2></header>
+        <form class="workflow-form workflow-panel-body" method="post" action="{{ url_for('source_ops.queue_run', run_id=run.id) }}">
+          {{ csrf() }}
+          {% if upload_duplicate %}<label class="workflow-checkbox"><input type="checkbox" name="allow_duplicate_file" value="yes" required> I reviewed the earlier run and want to process this same file again.</label>{% endif %}
+          <p>The worker rechecks current suppression and account matching. New accounts and contacts are not written until you confirm here.</p>
+          <button class="button button-primary" type="submit">{% if upload_config.confirmed %}Retry or promote selected rows{% else %}Confirm and promote selected rows{% endif %}</button>
+        </form>
+      </section>
+    {% endif %}
+  {% endif %}
+  {% if run.state in ('ready', 'complete', 'partial', 'failed') %}
+    <p class="workflow-panel-body"><a class="text-link" href="{{ url_for('source_ops.upload_errors', run_id=run.id) }}">Download error and skipped-row CSV</a></p>
+  {% endif %}
+{% endif %}
 <section class="source-panel" aria-labelledby="source-run-heading">
   <header class="panel-header"><h2 id="source-run-heading">Run #{{ run.id }}</h2></header>
   {% if not connector_available or run.error or run.state in ('ready', 'failed', 'queued', 'running') %}
@@ -28,12 +141,12 @@
         {% elif run.state in ('ready', 'failed') %}
           <p>Reconnect the connector to queue this run.</p>
         {% endif %}
-      {% elif run.state in ('ready', 'failed') %}
+      {% elif run.state in ('ready', 'failed') and not upload_config %}
         <form method="post" action="{{ url_for('source_ops.queue_run', run_id=run.id) }}">
           {{ csrf() }}
           <button class="button button-primary" type="submit">{{ 'Retry run' if run.state == 'failed' else ('Promote eligible ' ~ ('listings' if run.adapter == 'directory' else 'events') if full_import else 'Queue import') }}</button>
         </form>
-      {% else %}
+      {% elif run.state in ('queued', 'running') %}
         <p data-source-run-status="{{ url_for('source_ops.run_status', run_id=run.id) }}"
            data-state="{{ run.state }}" data-attempts="{{ run.attempts }}">
           <span role="status">
@@ -57,6 +170,7 @@
   {% endif %}
   {% if counts %}
     <p class="workflow-panel-body">{{ counts.values()|sum }} {{ 'listings' if run.adapter == 'directory' else 'records' }} · {% for result, number in counts|dictsort %}{{ number }} {{ row_label(result)|lower }}{% if not loop.last %} · {% endif %}{% endfor %}</p>
+    {% if upload_config %}<p class="workflow-panel-body">Staged counts non-empty rows; selected counts rows matching active promotion filters; skipped includes filtered, duplicate, invalid, suppressed, and review rows.</p>{% endif %}
     <form class="workflow-filters" method="get" action="{{ url_for('source_ops.run_detail', run_id=run.id) }}" data-source-run-filters>
       <label>Search records <input type="search" name="search" value="{{ search }}"></label>
       <label>Result <select name="result">

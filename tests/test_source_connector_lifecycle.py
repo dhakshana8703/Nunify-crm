@@ -78,6 +78,14 @@ class SourceConnectorLifecycleTest(unittest.TestCase):
         self.assertTrue(response.location.startswith("/sources/runs/"))
         return response.location
 
+    def prepare_file_upload(self, client, run_path):
+        """Exercise the R4-01 map and preview gates before confirming a file."""
+        mapped = self.post(client, run_path + "/mapping", mapping_name="name", mapping_domain="domain",
+                           mapping_source_id="source_id")
+        self.assertEqual(mapped.status_code, 303)
+        previewed = self.post(client, run_path + "/preview")
+        self.assertEqual(previewed.status_code, 303)
+
     def query(self, statement, *params):
         with closing(connect(self.database, read_only=True)) as db:
             return [tuple(row) for row in db.execute(statement, params)]
@@ -209,6 +217,7 @@ class SourceConnectorLifecycleTest(unittest.TestCase):
         self.assertEqual(self.post(admin, preview + "/queue").status_code, 409)
         csv = io.BytesIO(b"source_id,name,domain\nupload-1,Uploaded Company,uploaded.example\n")
         uploaded = self.run_path(self.post(admin, "/sources/upload", source_file=(csv, "companies.csv")))
+        self.prepare_file_upload(admin, uploaded)
         self.run_path(self.post(admin, uploaded + "/queue"))
         self.assert_worked("none", uploaded)
 

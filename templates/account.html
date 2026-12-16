@@ -35,6 +35,17 @@
         {% if profile.type_rule_label %}<div><dt>Classification</dt><dd>{{ profile.type_rule_label }} <small>({{ profile.type_confidence }}{% if profile.type_review_status == 'pending' %} - needs review{% endif %})</small></dd></div>{% endif %}
         {% if profile.apollo_industry %}<div><dt>Apollo industry</dt><dd>{{ profile.apollo_industry }}</dd></div>{% endif %}
       </dl>
+      {% if account_attributes %}
+        <details class="event-details">
+          <summary>Uploaded source attributes ({{ account_attributes|length }})</summary>
+          <dl class="evidence-list">
+            {% for attribute in account_attributes %}
+              <dt>{{ attribute.header }}</dt>
+              <dd>{{ attribute.value }} <small>Source {{ attribute.source_slug }}, row {{ attribute.row_number }}</small></dd>
+            {% endfor %}
+          </dl>
+        </details>
+      {% endif %}
       {% if current_user.role == 'admin' %}
         {% if profile.type_review_status == 'pending' %}
           <form class="workflow-inline" method="post" action="{{ url_for('account_classification.confirm_account', account_id=account.id) }}">

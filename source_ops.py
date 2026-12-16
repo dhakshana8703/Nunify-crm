@@ -5,10 +5,12 @@ import csv
 import hashlib
 import hmac
 import io
+import itertools
 import json
 import re
 import secrets
 import time
+from datetime import date, datetime
 from contextlib import closing
 from pathlib import Path
 from xml.parsers import expat
@@ -24,73 +26,154 @@ from crm_core.ingest import evaluate_intake, evaluate_saved
 from crm_core.source_worker import SAVED_EXPORT_BATCH_SIZE
 from crm_core.source_runs import MAX_COLUMNS, MAX_ROWS
 from crm_store import configured_database, connect, initialize as initialize_crm
-from ingest_store import SourceStore, account_sources, evidence_for_account
+from ingest_store import FileUploadPreviewStore, SourceStore, account_sources, evidence_for_account
 from source_connectors import CVENT_DIR, DIRECTORY_DIR, SAVED_EXPORT_MODULES, configured_saved_exports
 from source_run_store import _new_run as _new_run
 from source_run_store import SqlSourceRuns, _saved_source_policy, initialize
 from source_worker_service import work_one as work_source_run
 from source_worker_store import SourceWorkerStore
-from workflow_store import transaction, utcnow
+from workflow_store import timestamp, transaction, utcnow
+from file_upload_store import (
+    account_attributes as read_upload_attributes, error_rows as upload_error_rows, matching_content,
+    queue_confirmed_run, register_source as register_upload_source, row_states as upload_row_states,
+    run_config as file_upload_config, run_summary as file_upload_summary, save_mapping as persist_upload_mapping,
+    save_filters as persist_upload_filters, save_template as persist_upload_template, staged_rows,
+    templates as list_upload_templates, mark_preview as persist_upload_preview, confirm as confirm_file_upload,
+    upload_source as read_upload_source,
+)
+from crm_core.file_uploads import (
+    FIELD_LABELS, MAX_FILE_COLUMNS, MAX_FILE_ROWS, map_row, matches_filters, preview_rows,
+    suggest_mapping, validate_defaults, validate_filters, validate_mapping,
+)
+from crm_core.account_profile import ORGANIZATION_TYPES
 
 
 bp = Blueprint("source_ops", __name__)
-MAX_UPLOAD = 2 * 1024 * 1024
+MAX_UPLOAD = 25 * 1024 * 1024
+MAX_API_REQUEST = 2 * 1024 * 1024
+
+
+@bp.before_request
+def limit_upload_request_size():
+    # Keep the larger multipart limit scoped to the file endpoint.
+    if request.endpoint == "source_ops.upload":
+        request.max_content_length = MAX_UPLOAD + 2 * 1024 * 1024
 
 
 def _cell(value):
     return "" if value is None else str(value).strip()
 
 
-def _header(value):
-    return re.sub(r"[^a-z0-9]+", "_", _cell(value).casefold()).strip("_")
-
-
 def _file_rows(matrix):
-    headers = [_header(item) for item in next(matrix, [])]
-    while headers and not headers[-1]:
+    headers = [_cell(item) for item in next(matrix, [])]
+    while headers and not headers[-1].strip():
         headers.pop()
-    if len(headers) > MAX_COLUMNS or "name" not in headers or not all(headers) or len(headers) != len(set(headers)):
-        raise ValueError("Use unique column names, including name, with no more than 64 columns.")
-    if not set(headers) & {"domain", "website"}:
-        raise ValueError("Include a domain or website column.")
+    folded = [header.casefold() for header in headers]
+    if (not headers or len(headers) > MAX_FILE_COLUMNS or not all(header.strip() for header in headers)
+            or len(folded) != len(set(folded))):
+        raise ValueError(f"Use unique, non-empty headers with no more than {MAX_FILE_COLUMNS} columns.")
 
     rows = []
     for row_number, values in enumerate(matrix, 2):
-        if row_number > MAX_ROWS + 1:
-            raise ValueError(f"Use no more than {MAX_ROWS} data rows per file.")
         if not any(_cell(value) for value in values):
             continue
         if any(_cell(value) for value in values[len(headers):]):
             raise ValueError(f"Row {row_number} contains data beyond the headers.")
+        if len(rows) >= MAX_FILE_ROWS:
+            raise ValueError(f"Use no more than {MAX_FILE_ROWS:,} non-empty data rows per sheet.")
         rows.append((row_number, dict(zip(headers, values))))
     if not rows:
         raise ValueError("The file has no data rows.")
     return rows
 
 
-def _uploaded_rows(upload):
+def _upload_content(upload):
     filename = Path(upload.filename).name
     content = upload.stream.read(MAX_UPLOAD + 1)
     if len(content) > MAX_UPLOAD:
-        raise ValueError("Use a CSV or XLSX file smaller than 2 MiB.")
+        raise ValueError("Use a CSV or Excel file no larger than 25 MiB.")
+    return filename, content
+
+
+def _workbook_sheets(filename, content):
     suffix = Path(filename).suffix.lower()
-    if suffix == ".csv":
-        return filename, _file_rows(csv.reader(io.StringIO(content.decode("utf-8-sig"))))
     if suffix == ".xlsx":
         data = io.BytesIO(content)
         with ZipFile(data) as zipped:
             _verify_workbook_xml(zipped)
         data.seek(0)
-        workbook = load_workbook(data, read_only=True, keep_links=False)
+        workbook = load_workbook(data, read_only=True, keep_links=False, data_only=True)
         try:
-            sheet = workbook.worksheets[0]
-            if (sheet.max_column or 0) > MAX_COLUMNS or (sheet.max_row or 0) > MAX_ROWS + 1:
-                raise ValueError(f"Use at most {MAX_COLUMNS} columns and {MAX_ROWS} data rows.")
-            sheet.reset_dimensions()
-            return filename, _file_rows(sheet.iter_rows(max_col=MAX_COLUMNS + 1, values_only=True))
+            return workbook.sheetnames
         finally:
             workbook.close()
-    raise ValueError("Choose a .csv or .xlsx file.")
+    if suffix == ".xls":
+        import xlrd
+
+        try:
+            workbook = xlrd.open_workbook(file_contents=content, on_demand=True, formatting_info=True)
+        except (xlrd.XLRDError, OSError, ValueError, EOFError):
+            raise ValueError("Could not read this legacy .xls workbook.") from None
+        try:
+            return workbook.sheet_names()
+        finally:
+            workbook.release_resources()
+    return []
+
+
+def _uploaded_rows(upload, selected_sheet=None):
+    filename, content = _upload_content(upload)
+    digest = hashlib.sha256(content).hexdigest()
+    suffix = Path(filename).suffix.lower()
+    if suffix == ".csv":
+        rows = _file_rows(csv.reader(io.StringIO(content.decode("utf-8-sig"))))
+        return filename, "", list(rows[0][1]), rows, digest
+    sheets = _workbook_sheets(filename, content)
+    if not sheets:
+        raise ValueError("Choose a .csv, .xlsx or .xls file.")
+    if selected_sheet not in sheets:
+        if len(sheets) == 1:
+            selected_sheet = sheets[0]
+        else:
+            return filename, None, sheets, None, digest
+    if suffix == ".xlsx":
+        data = io.BytesIO(content)
+        workbook = load_workbook(data, read_only=True, keep_links=False, data_only=True)
+        try:
+            sheet = workbook[selected_sheet]
+            sheet.reset_dimensions()
+            matrix = ([ _spreadsheet_cell(cell) for cell in row ]
+                      for row in sheet.iter_rows(max_col=MAX_FILE_COLUMNS + 1, values_only=False))
+            headers = [_cell(item) for item in next(matrix, [])]
+            rows = _file_rows(itertools.chain((headers,), matrix))
+            return filename, selected_sheet, list(rows[0][1]), rows, digest
+        finally:
+            workbook.close()
+    if suffix == ".xls":
+        import xlrd
+
+        try:
+            workbook = xlrd.open_workbook(file_contents=content, on_demand=True, formatting_info=True)
+        except (xlrd.XLRDError, OSError, ValueError, EOFError):
+            raise ValueError("Could not read this legacy .xls workbook.") from None
+        try:
+            sheet = workbook.sheet_by_name(selected_sheet)
+            if sheet.ncols > MAX_FILE_COLUMNS + 1:
+                raise ValueError(f"Use no more than {MAX_FILE_COLUMNS} columns.")
+            def read_rows():
+                for row_index in range(sheet.nrows):
+                    values = []
+                    for cell in sheet.row(row_index):
+                        values.append(_legacy_xls_cell(cell, workbook, xlrd))
+                    yield values
+            matrix = read_rows()
+            header_values = next(matrix, [])
+            headers = [_cell(item) for item in header_values]
+            rows = _file_rows(itertools.chain((headers,), matrix))
+            return filename, selected_sheet, list(rows[0][1]), rows, digest
+        finally:
+            workbook.release_resources()
+    raise ValueError("Choose a .csv, .xlsx or .xls file.")
 
 
 def _verify_workbook_xml(zipped):
@@ -98,7 +181,7 @@ def _verify_workbook_xml(zipped):
         raise ValueError("Excel uploads cannot contain a document type declaration.")
 
     members = zipped.infolist()
-    if sum(member.file_size for member in members) > 24 * 1024 * 1024:
+    if sum(member.file_size for member in members) > 100 * 1024 * 1024:
         raise ValueError("The workbook is too large after opening.")
     for member in members:
         if member.filename.lower().endswith((".xml", ".rels", ".vml")):
@@ -106,6 +189,46 @@ def _verify_workbook_xml(zipped):
             parser.StartDoctypeDeclHandler = reject_doctype
             with zipped.open(member) as contents:
                 parser.ParseFile(contents)
+
+
+def _spreadsheet_cell(cell):
+    """Read cached workbook values without executing formulas."""
+    value = cell.value
+    if value is None:
+        return ""
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    number_format = str(getattr(cell, "number_format", "") or "")
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if re.fullmatch(r"0+", number_format) and float(value).is_integer():
+            return f"{int(value):0{len(number_format)}d}"
+        if float(value).is_integer():
+            return int(value)
+    return value
+
+
+def _legacy_xls_cell(cell, workbook, xlrd):
+    """Read cached XLS values and preserve simple display formats such as phone padding."""
+    value = cell.value
+    if cell.ctype == xlrd.XL_CELL_DATE:
+        try:
+            return xlrd.xldate.xldate_as_datetime(value, workbook.datemode).isoformat()
+        except (ValueError, OverflowError):
+            return ""
+    if cell.ctype == xlrd.XL_CELL_ERROR:
+        return ""
+    if cell.ctype == xlrd.XL_CELL_NUMBER and not isinstance(value, bool):
+        format_string = ""
+        try:
+            format_key = workbook.xf_list[cell.xf_index].format_key
+            format_string = workbook.format_map[format_key].format_str
+        except (AttributeError, IndexError, KeyError, TypeError):
+            pass
+        if re.fullmatch(r"0+", str(format_string)) and float(value).is_integer():
+            return f"{int(value):0{len(format_string)}d}"
+        if float(value).is_integer():
+            return int(value)
+    return value
 
 
 def work_one(connection, *, cvent_dir=CVENT_DIR, directory_dir=DIRECTORY_DIR, connectors=None):
@@ -154,6 +277,27 @@ def _history_page_size():
     return size if size in {25, 50, 100} else 25
 
 
+def _file_upload_preview(connection, run_id, filters=None):
+    config = file_upload_config(connection, run_id)
+    if config is None:
+        raise ValueError("This is not a file upload run.")
+    run = _run_details(connection, run_id)
+    filters = validate_filters(config["filters"] if filters is None else filters, config["headers"])
+    repository = FileUploadPreviewStore(connection)
+
+    result = preview_rows(
+        staged_rows(connection, run_id), config["mapping"], config["defaults"], config["keep_columns"], filters,
+        lambda payload: evaluate_intake(repository, run["source_slug"], payload, preview=True),
+        run_id=run_id, source_slug=run["source_slug"],
+        content_sha256=config["content_sha256"], sheet_name=config["sheet_name"],
+    )
+    source_slug = run["source_slug"]
+    counts = dict(result["counts"])
+    counts["filtered"] = result["filtered"]
+    persist_upload_preview(connection, run_id, result["rows"], counts, result["samples"], filters)
+    return result, config, source_slug
+
+
 @bp.get("/sources")
 def index():
     from scraper_ingest import get_promotion
@@ -175,7 +319,10 @@ def index():
     return render_template("sources.html", sources=sources, runs=runs, search=search, source_filter=source,
                            state=state, order="ASC" if oldest else "DESC", directory_defaults=defaults,
                            saved_exports=connectors, health_events=store.health_events(), promotion_modes=promotion_modes,
-                           pagination=pagination)
+                           pagination=pagination,
+                           upload_sources=[item for item in sources if item["adapter"] in {"upload", "external"}],
+                           upload_templates={item["slug"]: list_upload_templates(connection, item["slug"])
+                                             for item in sources if item["adapter"] in {"upload", "external"}})
 
 
 @bp.get("/sources/runs/<int:run_id>")
@@ -184,6 +331,7 @@ def run_detail(run_id):
     store = SqlSourceRuns(connection)
     run = _run_details(connection, run_id)
     full_import = _saved_export_run(connection, run_id)
+    upload_config = file_upload_config(connection, run_id)
     counts = store.row_counts(run_id)
     result_filter = request.args.get("result", "")
     if result_filter not in counts:
@@ -192,10 +340,25 @@ def run_detail(run_id):
     newest = request.args.get("order") == "desc"
     rows, pagination = store.rows(run_id, result=result_filter, search=search, newest=newest,
                                   size=_history_page_size(), page=request.args.get("page", 1, type=int))
+    upload_states = upload_row_states(connection, run_id, [row["row_number"] for row in rows]) if upload_config and rows else {}
     rendered_rows = []
     for row in rows:
         raw = json.loads(row["payload_json"])
         result, detail = row["result"], row["detail"]
+        if upload_config:
+            state = upload_states.get(row["row_number"])
+            if state:
+                raw = json.loads(state["data_json"])
+                if state["status"] == "filtered":
+                    result = "filtered"
+                elif row["result"] != "staged":
+                    result = row["result"]
+                else:
+                    result = state["preview_category"] or state["status"]
+                detail = row["detail"] or state["detail"]
+            rendered_rows.append(dict(row, record=raw, result=result, detail=detail,
+                                      upload_status=state["status"] if state else "staged"))
+            continue
         if run["state"] == "ready" and not full_import:
             result, detail = evaluate_intake(SourceStore(connection), run["source_slug"], raw, preview=True)
         if run["adapter"] in {"cvent", "directory"}:
@@ -205,7 +368,12 @@ def run_detail(run_id):
                            full_import=full_import, search=search, result_filter=result_filter,
                            order="DESC" if newest else "ASC", connector_available=_connector_available(run),
                            directory_policy=json.loads(full_import["policy_json"]) if full_import else None,
-                           pagination=pagination)
+                           pagination=pagination, upload_config=upload_config,
+                           upload_templates=list_upload_templates(connection, run["source_slug"]) if upload_config else [],
+                           upload_field_labels=FIELD_LABELS,
+                           organization_types=ORGANIZATION_TYPES,
+                           upload_duplicate=file_upload_summary(connection, upload_config["duplicate_run_id"])
+                           if upload_config and upload_config["duplicate_run_id"] else None)
 
 
 @bp.get("/sources/runs/<int:run_id>/status")
@@ -214,21 +382,170 @@ def run_status(run_id):
     return jsonify(state=run["state"], attempts=run["attempts"])
 
 
+@bp.get("/sources/runs/<int:run_id>/errors.csv")
+def upload_errors(run_id):
+    connection = _admin_db()
+    run = _run_details(connection, run_id)
+    config = file_upload_config(connection, run_id)
+    if config is None:
+        abort(404)
+    rows = upload_error_rows(connection, run_id)
+
+    def safe(value):
+        text_value = "" if value is None else str(value)
+        if text_value.lstrip(" \t\r\n")[:1] in {"=", "+", "-", "@"}:
+            return "'" + text_value
+        return text_value
+
+    output = io.StringIO(newline="")
+    writer = csv.writer(output)
+    writer.writerow([safe(value) for value in ("sheet", "row_number", "status", "reason", *config["headers"])])
+    for row in rows:
+        original = json.loads(row["data_json"])
+        status = row["status"]
+        reason = row["detail"] or ("Pending preview or worker processing." if status == "staged" else "")
+        writer.writerow([safe(row["sheet_name"]), safe(row["row_number"]), safe(status), safe(reason),
+                         *(safe(original.get(header)) for header in config["headers"])])
+    with transaction(connection):
+        _admin_db(connection)
+        SqlSourceRuns(connection).record(g.crm_user["id"], "source_upload_error_export", {
+            "run_id": run_id, "source_slug": run["source_slug"], "row_count": len(rows),
+        })
+    response = current_app.response_class(output.getvalue(), mimetype="text/csv; charset=utf-8")
+    response.headers["Content-Disposition"] = f'attachment; filename="upload-{run_id}-errors.csv"'
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 @bp.post("/sources/upload")
 def upload():
     connection = _admin_db()
+    _admin_db(connection)
     try:
         incoming = request.files.get("source_file")
         if not incoming or not incoming.filename:
-            raise ValueError("Choose a CSV or XLSX file.")
-        filename, rows = _uploaded_rows(incoming)
+            raise ValueError("Choose a CSV, XLSX or XLS file.")
+        filename, sheet_name, headers, rows, digest = _uploaded_rows(incoming, request.form.get("sheet_name"))
     except (BadZipFile, InvalidFileException, UnicodeError, csv.Error, ValueError, ParseError, expat.ExpatError,
             OSError, KeyError, IndexError, RuntimeError) as exc:
-        flash(str(exc) if type(exc) is ValueError else "Could not read this CSV or XLSX file.", "error")
+        flash(str(exc) if type(exc) is ValueError else "Could not read this CSV or Excel file.", "error")
         return redirect(url_for("source_ops.index"), code=303)
-    with transaction(connection):
-        _admin_db(connection)
-        run_id = source_runs.stage_upload(SqlSourceRuns(connection), filename, rows, g.crm_user["id"])
+    except ImportError:
+        flash("Legacy .xls support is unavailable on this server. Install the configured xlrd dependency.", "error")
+        return redirect(url_for("source_ops.index"), code=303)
+    if rows is None:
+        return render_template("source_upload_sheet.html", filename=filename, sheet_names=headers,
+                               source_slug=request.form.get("source_slug", "upload"),
+                               source_name=request.form.get("source_name", "")), 200
+
+    source_choice = request.form.get("source_slug", "upload") or "upload"
+    try:
+        with transaction(connection):
+            _admin_db(connection)
+            if source_choice == "__new__":
+                source_slug = register_upload_source(connection, request.form.get("source_name", ""))
+            else:
+                source = read_upload_source(connection, source_choice)
+                if source is None or source["adapter"] not in {"upload", "external"}:
+                    abort(400, "Choose an upload source or create a new file-upload source.")
+                source_slug = source["slug"]
+            saved_templates = list_upload_templates(connection, source_slug)
+            template_name = request.form.get("template_name", "")
+            template = next((item for item in saved_templates if item["template_name"] == template_name), None)
+            if template is None and saved_templates and not template_name:
+                template = saved_templates[0]
+            mapping = suggest_mapping(headers, template["mapping"] if template else None)
+            defaults = validate_defaults(template["defaults"] if template else {})
+            keep_columns = template["keep_columns"] if template else []
+            duplicate = matching_content(connection, digest)
+            run_id = SqlSourceRuns(connection).stage_file_upload(
+                source_slug, filename, rows, actor_id=g.crm_user["id"], digest=digest, sheet_name=sheet_name,
+                headers=headers, mapping=mapping, defaults=defaults, keep_columns=keep_columns,
+                duplicate_run_id=duplicate["run_id"] if duplicate else None,
+            )
+            SqlSourceRuns(connection).record(g.crm_user["id"], "source_upload_staged", {
+                "run_id": run_id, "source_slug": source_slug, "filename": filename, "sheet_name": sheet_name or "",
+                "row_count": len(rows), "content_sha256": digest,
+            })
+    except ValueError as error:
+        flash(str(error), "error")
+        return redirect(url_for("source_ops.index"), code=303)
+    return redirect(url_for("source_ops.run_detail", run_id=run_id), code=303)
+
+
+@bp.post("/sources/runs/<int:run_id>/mapping")
+def save_upload_mapping(run_id):
+    connection = _admin_db()
+    try:
+        with transaction(connection):
+            _admin_db(connection)
+            run = _run_details(connection, run_id)
+            config = file_upload_config(connection, run_id)
+            if config is None or run["state"] != "ready" or config["confirmed"]:
+                abort(409, "The upload mapping is no longer editable.")
+            mapping = validate_mapping(config["headers"], {
+                field: request.form.get(f"mapping_{field}", "") for field, _label in FIELD_LABELS
+            })
+            defaults = validate_defaults({
+                "organization_type": request.form.get("default_organization_type", ""),
+                "platform": request.form.get("default_platform", ""),
+                "region": request.form.get("default_region", ""),
+                "tags": request.form.get("default_tags", ""),
+            })
+            keep_columns = request.form.getlist("keep_columns")
+            if len(keep_columns) > MAX_FILE_COLUMNS or any(header not in config["headers"] for header in keep_columns):
+                raise ValueError("Choose only columns present in this upload.")
+            persist_upload_mapping(connection, run_id, mapping, defaults, keep_columns, g.crm_user["id"])
+            template_name = request.form.get("template_name", "").strip()
+            if request.form.get("save_template") == "yes":
+                if not template_name:
+                    raise ValueError("Enter a name for the mapping template.")
+                persist_upload_template(connection, run["source_slug"], template_name, mapping, defaults,
+                                        keep_columns, g.crm_user["id"])
+            SqlSourceRuns(connection).record(g.crm_user["id"], "source_upload_mapping_saved", {
+                "run_id": run_id, "source_slug": run["source_slug"],
+                "template_name": template_name if request.form.get("save_template") == "yes" else "",
+                "mapped_fields": len(mapping), "kept_columns": len(keep_columns),
+            })
+            _file_upload_preview(connection, run_id, config["filters"])
+    except ValueError as error:
+        flash(str(error), "error")
+        return redirect(url_for("source_ops.run_detail", run_id=run_id), code=303)
+    return redirect(url_for("source_ops.run_detail", run_id=run_id), code=303)
+
+
+@bp.post("/sources/runs/<int:run_id>/preview")
+def preview_upload(run_id):
+    connection = _admin_db()
+    try:
+        with transaction(connection):
+            _admin_db(connection)
+            run = _run_details(connection, run_id)
+            config = file_upload_config(connection, run_id)
+            if config is None or run["state"] in {"queued", "running"}:
+                abort(409, "This upload cannot be previewed while its worker is active.")
+            filters = []
+            for index in (1, 2):
+                column = request.form.get(f"filter_{index}_column", "")
+                if not column:
+                    continue
+                operator = request.form.get(f"filter_{index}_operator", "")
+                if operator == "gte":
+                    filters.append({"column": column, "operator": operator,
+                                    "value": request.form.get(f"filter_{index}_value", "")})
+                elif operator == "in":
+                    filters.append({"column": column, "operator": operator,
+                                    "values": request.form.get(f"filter_{index}_values", "")})
+            filters = validate_filters(filters, config["headers"])
+            persist_upload_filters(connection, run_id, filters)
+            preview, config, source_slug = _file_upload_preview(connection, run_id, filters)
+            SqlSourceRuns(connection).record(g.crm_user["id"], "source_upload_previewed", {
+                "run_id": run_id, "source_slug": source_slug,
+                "selected_count": sum(1 for _row, (_category, _detail, selected) in preview["rows"].items() if selected),
+                "filtered_count": preview["filtered"], "preview_counts": preview["counts"],
+            })
+    except ValueError as error:
+        flash(str(error), "error")
     return redirect(url_for("source_ops.run_detail", run_id=run_id), code=303)
 
 
@@ -267,15 +584,46 @@ def _queue_saved_export(connection, source, connector, policy, *, save_policy=Fa
 @bp.post("/sources/runs/<int:run_id>/queue")
 def queue_run(run_id):
     connection = _admin_db()
+    warning = None
+    message = None
     try:
         with transaction(connection):
             _admin_db(connection)
             run = _run_details(connection, run_id)
-            message = source_runs.queue_run_again(SqlSourceRuns(connection), run, current_app.config["SOURCE_CONNECTORS"],
-                                                  g.crm_user["id"], utcnow())
+            config = file_upload_config(connection, run_id)
+            if config is None:
+                message = source_runs.queue_run_again(
+                    SqlSourceRuns(connection), run, current_app.config["SOURCE_CONNECTORS"],
+                    g.crm_user["id"], utcnow(),
+                )
+            else:
+                if run["state"] not in {"ready", "failed", "complete", "partial"}:
+                    abort(409, "This file upload is already queued or running.")
+                if not config["configured"]:
+                    abort(409, "Save a valid column mapping before promoting this upload.")
+                validate_mapping(config["headers"], config["mapping"])
+                preview, config, source_slug = _file_upload_preview(connection, run_id, config["filters"])
+                selected_count = sum(1 for _row, (_category, _detail, selected) in preview["rows"].items() if selected)
+                active = SqlSourceRuns(connection).active(source_slug)
+                if active and active["id"] != run_id:
+                    abort(409, "Another run for this source is queued or in progress.")
+                if config["duplicate_run_id"] and request.form.get("allow_duplicate_file") != "yes":
+                    warning = f"This file has the same contents as run #{config['duplicate_run_id']}. Review the warning and confirm again to continue."
+                else:
+                    if confirm_file_upload(connection, run_id, config["filters"]):
+                        if not queue_confirmed_run(connection, run_id, timestamp(utcnow())):
+                            abort(409, "This upload has already been queued or processed.")
+                        SqlSourceRuns(connection).record(g.crm_user["id"], "source_upload_confirmed", {
+                            "run_id": run_id, "source_slug": source_slug,
+                            "selected_count": selected_count,
+                        })
+                    else:
+                        abort(409, "Save a valid column mapping before promoting this upload.")
     except source_runs.SourceRunConflict as error:
         abort(409, str(error))
-    if message:
+    if warning:
+        flash(warning, "error")
+    elif message:
         flash(message, "error")
     return redirect(url_for("source_ops.run_detail", run_id=run_id), code=303)
 
@@ -340,8 +688,8 @@ def ingest(slug):
     key_hash = hashlib.sha256(token.encode()).hexdigest()
     if scheme.casefold() != "bearer" or not token or not hmac.compare_digest(store.key_digest(slug) or "", key_hash):
         return jsonify(error="Source key is missing or invalid."), 401
-    raw = request.stream.read(MAX_UPLOAD + 1)
-    if len(raw) > MAX_UPLOAD:
+    raw = request.stream.read(MAX_API_REQUEST + 1)
+    if len(raw) > MAX_API_REQUEST:
         return jsonify(error="The request is larger than 2 MiB."), 413
     try:
         body = json.loads(raw)

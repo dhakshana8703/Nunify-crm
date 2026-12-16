@@ -7,6 +7,7 @@ from account_classification_store import SqlAccountClassificationStore, has_clas
 from account_facts_store import refresh_account_facts
 from account_redirects import account_identity_rows
 from crm_core.account_profile import organization_type_or_unknown
+from crm_core.contacts import canonical_uploaded_linkedin, match_uploaded_contact
 from crm_core.suppression import matches_organization_domain, matching_rule
 from organization_identity import root_domain
 from suppression_projection import refresh_account_suppression
@@ -109,15 +110,16 @@ class SourceStore:
             ON CONFLICT (source_slug, external_id) DO UPDATE SET
                 source_url = excluded.source_url, observed_at = excluded.observed_at, payload_json = excluded.payload_json
         """, (source, source_id, account_id, source_url, timestamp(), raw))
-        if source == "cvent" and source_id.startswith("company:"):
+        try:
+            decoded = json.loads(raw) if isinstance(raw, str) else {}
+        except ValueError:
+            decoded = {}
+        is_upload = isinstance(decoded, dict) and decoded.get("_file_upload") is True
+        if (source == "cvent" and source_id.startswith("company:")) or is_upload:
             refresh_account_facts(self.connection, (account_id,))
         if account_id is not None and has_classification_columns(self.connection):
             classifier = SqlAccountClassificationStore(self.connection)
             classifier.finalize_initial_source(account_id, source)
-            try:
-                decoded = json.loads(raw) if isinstance(raw, str) else {}
-            except ValueError:
-                decoded = {}
             industry = decoded.get("apollo_industry") or decoded.get("industry") if isinstance(decoded, dict) else ""
             if isinstance(industry, str) and industry.strip():
                 classifier.update_apollo_industry(account_id, industry.strip())
@@ -129,6 +131,86 @@ class SourceStore:
             INSERT INTO people (account_id, name, title, email, origin)
             VALUES (?, ?, ?, ?, 'source') ON CONFLICT DO NOTHING
         """, (account_id, *contact))
+
+    def save_uploaded_contact(self, account_id, contact):
+        existing = self.connection.execute("""
+            SELECT id, name, title, email, phone, linkedin_url, origin, unlocked, email_verified
+            FROM people
+            WHERE account_id = ? AND deleted_at IS NULL
+            ORDER BY id
+        """, (account_id,)).fetchall()
+        matched_id, updates = match_uploaded_contact(existing, contact)
+        normalized_linkedin = canonical_uploaded_linkedin(contact.get("linkedin_url", ""))
+        if matched_id is not None:
+            if updates:
+                assignments = ", ".join(f"{field} = ?" for field in updates)
+                self.connection.execute(
+                    f"UPDATE people SET {assignments}, details_revision = details_revision + 1 WHERE id = ? AND deleted_at IS NULL",
+                    (*updates.values(), matched_id),
+                )
+            return
+        self.connection.execute("""
+            INSERT INTO people (account_id, name, title, email, phone, linkedin_url, origin, email_verified)
+            VALUES (?, ?, ?, ?, ?, ?, 'upload', 0) ON CONFLICT DO NOTHING
+        """, (account_id, contact["name"], contact["title"], contact["email"],
+              contact["phone"], normalized_linkedin))
+
+    def save_file_upload(self, account_id, payload):
+        from file_upload_store import compact
+
+        run_id = payload.get("_upload_run_id")
+        row_number = payload.get("_upload_row_number")
+        source_slug = payload.get("_upload_source_slug") or "upload"
+        source_id = payload.get("source_id")
+        if type(run_id) is not int or type(row_number) is not int or not source_id:
+            raise ValueError("The file row is missing its source provenance.")
+        sheet_name = payload.get("_upload_sheet_name") or ""
+        observed = timestamp()
+        self.connection.execute("""
+            INSERT INTO account_sources(account_id, source_slug, source_id, run_id, row_number, sheet_name, observed_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(source_slug, run_id, row_number) DO UPDATE SET
+                account_id = excluded.account_id, source_id = excluded.source_id,
+                sheet_name = excluded.sheet_name, observed_at = excluded.observed_at
+        """, (account_id, source_slug, source_id, run_id, row_number, sheet_name, observed))
+
+        mapping = payload.get("_upload_mapping", {})
+        attributes = dict(payload.get("_upload_attributes") or {})
+        for field in ("organization_type", "country", "region", "city", "members", "account_phone",
+                      "linkedin_company_url", "platform"):
+            header = mapping.get(field)
+            value = payload.get(field)
+            if value not in (None, "") and (header or field in {"region", "platform"}):
+                attributes[header or field] = value
+        if payload.get("tags"):
+            tag_header = mapping.get("tags")
+            attributes[tag_header or "tags"] = payload["tags"]
+        for header, value in attributes.items():
+            self.connection.execute("""
+                INSERT INTO account_attributes(account_id, source_slug, source_id, run_id, row_number,
+                                               header, value_json, observed_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(account_id, source_slug, source_id, header) DO UPDATE SET
+                    run_id = excluded.run_id, row_number = excluded.row_number,
+                    value_json = excluded.value_json, observed_at = excluded.observed_at
+            """, (account_id, source_slug, source_id, run_id, row_number, str(header), compact(value), observed))
+        refresh_account_facts(self.connection, (account_id,))
+
+
+class FileUploadPreviewStore(SourceStore):
+    """Read adapter that uses one suppression snapshot for a large preview."""
+
+    def __init__(self, connection):
+        super().__init__(connection)
+        self._preview_suppression_rules = suppression_rules(connection)
+
+    def organization_blocked(self, domain):
+        return any(rule["kind"] == "domain" and matches_organization_domain(domain, rule["value"])
+                   for rule in self._preview_suppression_rules)
+
+    def address_blocked(self, address):
+        rules = (rule for rule in self._preview_suppression_rules if rule["kind"] != "account")
+        return matching_rule(rules, None, None, (address,)) is not None
 
 
 def account_sources(connection, account_ids=None):
@@ -146,6 +228,8 @@ def account_sources(connection, account_ids=None):
             SELECT account_id, source AS slug FROM source_records WHERE account_id IS NOT NULL
             UNION
             SELECT account_id, source_slug FROM imported_source_evidence
+            UNION
+            SELECT account_id, source_slug FROM account_sources
         )
         SELECT evidence.account_id, source.slug, source.name
         FROM linked_sources evidence

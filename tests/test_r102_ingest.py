@@ -241,6 +241,13 @@ class RootDomainIngestTest(unittest.TestCase):
                 token = session["csrf"]
             return admin.post(path, data={"csrf_token": token, **data})
 
+        def prepare_file_upload(run_path):
+            mapped = post(run_path + "/mapping", mapping_name="name", mapping_domain="domain",
+                          mapping_source_id="source_id")
+            self.assertEqual(mapped.status_code, 303)
+            previewed = post(run_path + "/preview")
+            self.assertEqual(previewed.status_code, 303)
+
         signed_in = post("/login", email="admin@example.test", password=DEMO_PASSWORD)
         self.assertEqual(signed_in.status_code, 303)
         self.assertEqual(admin.get(signed_in.location).status_code, 200)
@@ -255,6 +262,7 @@ class RootDomainIngestTest(unittest.TestCase):
                 self.assertEqual(work_one(connection, connectors=connectors), run_id)
             staged = post("/sources/upload", source_file=(upload, "companies.csv"))
             self.assertEqual(staged.status_code, 303)
+            prepare_file_upload(staged.location)
             self.assertEqual(post(staged.location + "/queue").status_code, 303)
             self.assertEqual(work_one(connection, connectors=connectors), int(staged.location.rsplit("/", 1)[1]))
 

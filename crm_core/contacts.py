@@ -208,3 +208,68 @@ def contact_history(store, account_id, person_id, blocked):
         return [], [], []
     return (store.contact_timeline(account_id, person_id), store.contact_tasks(account_id, person_id),
             store.contact_evidence(account_id, person_id))
+
+
+def _norm_space(value):
+    return " ".join((value or "").casefold().split())
+
+
+def _norm_phone(value):
+    return "".join(ch for ch in (value or "").casefold() if ch.isalnum())
+
+
+def _linkedin_identity(value):
+    text = (value or "").strip()
+    if not text:
+        return ""
+    return normalized_linkedin_profile(text) or text.casefold()
+
+
+def canonical_uploaded_linkedin(value):
+    text = (value or "").strip()
+    if not text:
+        return ""
+    return normalized_linkedin_profile(text) or text
+
+
+def match_uploaded_contact(existing, contact):
+    """Find an existing active contact matching an uploaded contact without duplicating blank-channel rows."""
+    email_key = _email_identity(contact.get("email") or "")
+    linkedin_key = _linkedin_identity(contact.get("linkedin_url") or "")
+    matched = None
+
+    if email_key:
+        matched = next((row for row in existing if _email_identity(row["email"]) == email_key), None)
+    if matched is None and linkedin_key:
+        matched = next((
+            row for row in existing
+            if _linkedin_identity(row["linkedin_url"]) == linkedin_key
+            and (not email_key or not _email_identity(row["email"]))
+        ), None)
+    elif not email_key and not linkedin_key:
+        name_key = _norm_space(contact.get("name"))
+        title_key = _norm_space(contact.get("title"))
+        phone_key = _norm_phone(contact.get("phone"))
+        for row in existing:
+            if _email_identity(row["email"]) or _linkedin_identity(row["linkedin_url"]):
+                continue
+            if _norm_space(row["name"]) != name_key:
+                continue
+            row_title = _norm_space(row["title"])
+            row_phone = _norm_phone(row["phone"])
+            if (not title_key or not row_title or title_key == row_title) and (
+                not phone_key or not row_phone or phone_key == row_phone
+            ):
+                matched = row
+                break
+
+    if matched is None:
+        return None, {}
+
+    updates = {}
+    if matched["origin"] == "upload" and not matched["unlocked"] and not matched["email_verified"]:
+        for field in ("title", "phone"):
+            incoming = (contact.get(field) or "").strip()
+            if incoming and not (matched[field] or "").strip():
+                updates[field] = incoming
+    return matched["id"], updates

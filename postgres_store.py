@@ -96,9 +96,10 @@ class PostgresConnection:
 
     def __init__(self, dsn, *, read_only=False):
         import psycopg2
-        from psycopg2.extras import DictCursor
+        from psycopg2.extras import DictCursor, execute_batch
 
         self._driver = psycopg2
+        self._execute_batch = execute_batch
         self._read_only = read_only
         self._transaction = False
         try:
@@ -114,7 +115,7 @@ class PostgresConnection:
         cursor = self._connection.cursor()
         try:
             if many:
-                cursor.executemany(statement, params)
+                self._execute_batch(cursor, statement, params, page_size=1000)
             elif params is None:
                 cursor.execute(statement)
             else:

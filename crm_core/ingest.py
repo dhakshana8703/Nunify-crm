@@ -7,6 +7,7 @@ from typing import Protocol
 
 from crm_core.account_identity import corroborated_account
 from crm_core.account_profile import organization_type_or_unknown
+from crm_core.file_uploads import validation_reason as upload_validation_reason
 from organization_identity import (
     is_platform_domain, normalize_dns_hostname, normalized_words, organization_host, root_domain,
 )
@@ -219,14 +220,46 @@ def _contact(repository, payload):
     return (name, _cell(payload.get("contact_title"))[:200], address), ""
 
 
+def _uploaded_contact(repository, payload):
+    """Validate optional upload contact fields; work email is allowed to be blank."""
+    name = _cell(payload.get("contact_name"))[:200]
+    original = _cell(payload.get("contact_email"))
+    title = _cell(payload.get("contact_title"))[:200]
+    phone = _cell(payload.get("contact_phone"))[:100]
+    linkedin = _cell(payload.get("contact_linkedin_url"))[:500]
+    if not (name or original or phone or linkedin):
+        return None, ""
+    if not name:
+        return None, "The uploaded contact has details but no name."
+    address = ""
+    if original:
+        local, _, original_host = original.rpartition("@")
+        host = normalize_dns_hostname(original_host)
+        address = f"{local.casefold()}@{host}"
+        if (len(address) > 254 or not local or any(char in local for char in " @\t\r\n")
+                or organization_host(host) != host or not host):
+            return None, "The uploaded contact email is malformed."
+        if repository.address_blocked(address):
+            return None, "The contact matches an outreach restriction."
+    return {"name": name, "title": title, "email": address, "phone": phone,
+            "linkedin_url": linkedin}, ""
+
+
 def evaluate_intake(repository: SourceRepository, source, payload, *, preview=False):
     """Preview or promote a flat record from a file upload or a registered source."""
     name = _cell(payload.get("name"))
     domain = organization_host(_cell(payload.get("domain") or payload.get("website")))
     source_id = _cell(payload.get("source_id"))
-    if not name or len(name) > 200 or not root_domain(domain) or len(source_id) > 200:
+    file_upload = payload.get("_file_upload") is True
+    if file_upload:
+        reason = upload_validation_reason(payload)
+        if reason:
+            return "invalid", reason
+        if len(name) > 200 or len(source_id) > 200:
+            return "invalid", "Organization name or source row ID is too long."
+    elif not name or len(name) > 200 or not root_domain(domain) or len(source_id) > 200:
         return "invalid", "Provide an organization name and valid public website or domain."
-    if repository.organization_blocked(domain):
+    if domain and repository.organization_blocked(domain):
         return "suppressed", "Domain is on the suppression list."
     if not source_id:
         source_id = hashlib.sha256((domain + "\0" + normalized_words(name)).encode()).hexdigest()
@@ -238,22 +271,40 @@ def evaluate_intake(repository: SourceRepository, source, payload, *, preview=Fa
             return "review", "This source ID already belongs to a different account."
         account_id = evidence["account_id"]
     else:
-        account, review = _match_account(repository, domain, name)
-        if review:
-            return "review", review
-        account_id = account["id"] if account else None
+        if file_upload and not domain:
+            account, review = _match_account(repository, "", name)
+            if review:
+                return "review", review
+            account_id = account["id"] if account else None
+        elif file_upload and not name:
+            candidates = repository.account_candidates(root_domain(domain))
+            if len(candidates) != 1:
+                return "review", "The website/domain does not identify one unambiguous saved account."
+            account_id = candidates[0].get("canonical_id", candidates[0]["id"])
+        else:
+            account, review = _match_account(repository, domain, name)
+            if review:
+                return "review", review
+            account_id = account["id"] if account else None
     if account_id is not None and repository.account_blocked(account_id):
         return "suppressed", "Account is on the suppression list."
 
-    raw = json.dumps(payload, ensure_ascii=True, sort_keys=True, default=str)
+    evidence_payload = {key: value for key, value in payload.items() if key != "_upload_run_id"} if file_upload else payload
+    raw = json.dumps(evidence_payload, ensure_ascii=True, sort_keys=True, default=str)
     if evidence is not None and evidence["raw"] == raw:
+        if file_upload and not preview:
+            save_upload = getattr(repository, "save_file_upload", None)
+            if save_upload:
+                save_upload(account_id, payload)
         return "unchanged", "Source record already imported."
-    contact, contact_note = _contact(repository, payload)
+    contact, contact_note = _uploaded_contact(repository, payload) if file_upload else _contact(repository, payload)
     if preview:
         action = "Matches an existing account." if account_id else "Would create an account."
         return "staged", " ".join(part for part in (action, contact_note) if part)
 
     if account_id is None:
+        if not name or not root_domain(domain):
+            return "review", "This row needs both an organization name and a verified domain before a new account can be created."
         kind = organization_type_or_unknown(payload.get("organization_type"))
         account_id = repository.create_account(name, domain, kind)
         if account_id is None:
@@ -262,7 +313,15 @@ def evaluate_intake(repository: SourceRepository, source, payload, *, preview=Fa
     if not source_url.startswith(("https://", "http://")) or not organization_host(source_url):
         source_url = ""
     repository.save_imported_record(source, source_id, source_url, account_id, raw)
-    if contact:
+    if file_upload:
+        save_upload = getattr(repository, "save_file_upload", None)
+        if save_upload:
+            save_upload(account_id, payload)
+        if contact:
+            save_contact = getattr(repository, "save_uploaded_contact", None)
+            if save_contact:
+                save_contact(account_id, contact)
+    elif contact:
         repository.save_contact(account_id, contact)
     if contact_note:
         return "review", "Account evidence linked. " + contact_note

@@ -87,6 +87,7 @@ INSERT OR IGNORE INTO ingest_sources (slug, name, adapter) VALUES
 
 
 def initialize(connection):
+    from file_upload_store import initialize as initialize_file_upload
     from source_review_store import initialize as initialize_review
 
     if getattr(connection, "dialect", "sqlite") == "sqlite":
@@ -103,6 +104,7 @@ def initialize(connection):
         if "retry_after" not in columns:
             connection.execute("ALTER TABLE source_runs ADD COLUMN retry_after TEXT")
     initialize_review(connection)
+    initialize_file_upload(connection)
 
 
 
@@ -164,6 +166,18 @@ class SqlSourceRuns:
 
     def stage(self, source, input_name, trigger, state="queued", **options):
         return _new_run(self.connection, source, input_name, trigger, state, **options)
+
+    def stage_file_upload(self, source, input_name, rows, *, actor_id, digest, sheet_name, headers,
+                          mapping, defaults, keep_columns, duplicate_run_id):
+        from file_upload_store import create_run
+
+        # File rows have their own raw_records store. Avoid duplicating up to
+        # 50,000 full rows into the generic worker table.
+        run_id = _new_run(self.connection, source, input_name, "upload", "ready")
+        create_run(self.connection, run_id, actor_id=actor_id, digest=digest, sheet_name=sheet_name,
+                   headers=headers, mapping=mapping, defaults=defaults, keep_columns=keep_columns,
+                   duplicate_run_id=duplicate_run_id, rows=rows)
+        return run_id
 
     def stage_saved(self, source, file_name, policy, trigger):
         return _stage_saved(self.connection, source, file_name, policy, trigger)
@@ -271,11 +285,14 @@ class SqlSourceRuns:
         if state:
             clauses.append("r.state = ?")
             params.append(state)
-        query = " FROM source_runs r JOIN ingest_sources s ON s.slug = r.source_slug WHERE " + " AND ".join(clauses)
+        query = (" FROM source_runs r JOIN ingest_sources s ON s.slug = r.source_slug "
+                 "LEFT JOIN file_upload_runs f ON f.run_id = r.id WHERE " + " AND ".join(clauses))
         total = self.connection.execute("SELECT count(*)" + query, params).fetchone()[0]
         pagination = _page(total, size, page)
         order = "ASC" if oldest else "DESC"
-        runs = self.connection.execute("SELECT r.*, s.name AS source_name" + query + f" ORDER BY r.id {order} LIMIT ? OFFSET ?",
+        runs = self.connection.execute("""SELECT r.*, s.name AS source_name, f.staged_count,
+                                       f.selected_count, f.imported_count, f.skipped_count""" + query +
+                                       f" ORDER BY r.id {order} LIMIT ? OFFSET ?",
                                        (*params, size, (pagination["page"] - 1) * size)).fetchall()
         return runs, pagination
 
@@ -286,11 +303,27 @@ class SqlSourceRuns:
         """).fetchall()
 
     def row_counts(self, run_id):
+        if self.connection.execute("SELECT 1 FROM file_upload_runs WHERE run_id = ?", (run_id,)).fetchone():
+            return dict(self.connection.execute(
+                "SELECT status, count(*) FROM raw_records WHERE run_id = ? GROUP BY status", (run_id,)
+            ).fetchall())
         return dict(self.connection.execute("""
             SELECT result, count(*) FROM source_run_rows WHERE run_id = ? GROUP BY result
         """, (run_id,)).fetchall())
 
     def rows(self, run_id, *, result, search, newest, size, page):
+        if self.connection.execute("SELECT 1 FROM file_upload_runs WHERE run_id = ?", (run_id,)).fetchone():
+            where = "WHERE run_id = ? AND (? = '' OR status = ?) AND (? = '' OR instr(lower(data_json), lower(?)) > 0)"
+            params = (run_id, result, result, search, search)
+            total = self.connection.execute("SELECT COUNT(*) FROM raw_records " + where, params).fetchone()[0]
+            pagination = _page(total, size, page)
+            order = "DESC" if newest else "ASC"
+            rows = self.connection.execute("""
+                SELECT run_id, row_number, data_json AS payload_json, result, detail
+                FROM raw_records """ + where + f" ORDER BY row_number {order} LIMIT ? OFFSET ?",
+                (*params, size, (pagination["page"] - 1) * size),
+            ).fetchall()
+            return rows, pagination
         where = """
             WHERE run_id = ? AND (? = '' OR result = ?) AND (
                 ? = '' OR instr(lower(COALESCE(json_extract(payload_json, '$.raw.name'),
