@@ -66,6 +66,9 @@ ROUTE_POLICIES = {
         "POST /suppression",
         "POST /suppression/<int:rule_id>/remove",
         "POST /suppression/hubspot-sync",
+        "POST /account-classification/settings",
+        "POST /account-classification/rerun",
+        "POST /account-classification/<int:account_id>/confirm",
     ),
     "staff": (
         "GET /review",
@@ -82,6 +85,7 @@ ROUTE_POLICIES = {
         "POST /account-names/record-provenance",
         "POST /accounts/<int:account_id>/name",
         "POST /accounts/<int:account_id>/organization-type",
+        "GET /account-classification",
         "GET /account-merges",
         "POST /account-merges/preview",
         "POST /account-merges/confirm",

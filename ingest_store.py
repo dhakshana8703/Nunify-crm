@@ -3,6 +3,7 @@
 import hashlib
 import json
 
+from account_classification_store import SqlAccountClassificationStore, has_classification_columns
 from account_facts_store import refresh_account_facts
 from account_redirects import account_identity_rows
 from crm_core.account_profile import organization_type_or_unknown
@@ -64,8 +65,18 @@ class SourceStore:
             VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING
         """, (identity, name, domain, organization_type_or_unknown(organization_type), root))
         if result.rowcount:
-            refresh_account_suppression(self.connection, (result.lastrowid,))
-            return result.lastrowid
+            account_id = result.lastrowid
+            if has_classification_columns(self.connection):
+                if organization_type_or_unknown(organization_type) != "Unknown":
+                    self.connection.execute("""
+                        UPDATE accounts
+                        SET type_rule = 'source:imported', type_confidence = 'high', type_review_status = 'confirmed'
+                        WHERE id = ? AND type_rule = ''
+                    """, (account_id,))
+                else:
+                    SqlAccountClassificationStore(self.connection).classify_and_store_account(account_id)
+            refresh_account_suppression(self.connection, (account_id,))
+            return account_id
         return None
 
     def save_record(self, source, row, account_id, details):
@@ -85,6 +96,10 @@ class SourceStore:
               json.dumps(row["raw"], sort_keys=True, ensure_ascii=False)))
         if changed.rowcount and account_id is not None:
             refresh_account_facts(self.connection, (account_id,))
+        if account_id is not None and has_classification_columns(self.connection):
+            classifier = SqlAccountClassificationStore(self.connection)
+            classifier.finalize_initial_source(account_id, source)
+            classifier.classify_and_store_account(account_id)
         return bool(changed.rowcount)
 
     def save_imported_record(self, source, source_id, source_url, account_id, raw):
@@ -96,6 +111,18 @@ class SourceStore:
         """, (source, source_id, account_id, source_url, timestamp(), raw))
         if source == "cvent" and source_id.startswith("company:"):
             refresh_account_facts(self.connection, (account_id,))
+        if account_id is not None and has_classification_columns(self.connection):
+            classifier = SqlAccountClassificationStore(self.connection)
+            classifier.finalize_initial_source(account_id, source)
+            try:
+                decoded = json.loads(raw) if isinstance(raw, str) else {}
+            except ValueError:
+                decoded = {}
+            industry = decoded.get("apollo_industry") or decoded.get("industry") if isinstance(decoded, dict) else ""
+            if isinstance(industry, str) and industry.strip():
+                classifier.update_apollo_industry(account_id, industry.strip())
+            else:
+                classifier.classify_and_store_account(account_id)
 
     def save_contact(self, account_id, contact):
         self.connection.execute("""

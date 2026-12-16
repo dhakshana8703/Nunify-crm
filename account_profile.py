@@ -2,7 +2,9 @@
 
 from flask import Blueprint, abort, flash, redirect, request, url_for
 
+from account_classification_store import SqlAccountClassificationStore, has_classification_columns
 from account_store import SqlAccountProfile
+from crm_core.account_classification import rule_label
 from crm_core.account_profile import OrganizationTypeConflict, describe_profile, set_organization_type, validate_organization_type
 from organization_identity import normalize_dns_hostname
 from workflow_store import transaction
@@ -31,6 +33,18 @@ def context(connection, account, listings):
                        cvent_confirmed=cvent or (platform == "cvent" and confidence == "confirmed"),
                        country=account["country"], region=account["region"],
                        members=account["members"], events_per_year=account["events_per_year"])
+    classification = SqlAccountClassificationStore(connection).account(account["id"]) if has_classification_columns(connection) else None
+    if classification:
+        profile.update(
+            type_rule=classification["type_rule"],
+            type_rule_label=rule_label(classification["type_rule"]),
+            type_confidence=classification["type_confidence"],
+            type_review_status=classification["type_review_status"],
+            apollo_industry=classification["apollo_industry"],
+        )
+    else:
+        profile.update(type_rule="", type_rule_label="", type_confidence="unknown",
+                       type_review_status="none", apollo_industry="")
     return profile
 
 

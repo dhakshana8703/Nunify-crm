@@ -11,6 +11,7 @@ from pathlib import Path
 
 from werkzeug.security import check_password_hash
 
+from account_classification_store import SqlAccountClassificationStore
 from account_store import SqlAccountNames, user_for_login
 from crm_core.account_names import clean_name
 from crm_core.apollo_organization_names import (
@@ -48,13 +49,17 @@ def _cache_evidence(row):
     if (primary and not primary_host) or (website and not site_host):
         return None
 
+    payload = {"provider_org_id": org_id, "name": name, "lookup_domain": lookup,
+               "primary_domain": primary_host, "website_host": site_host}
+    industry = text_value(organization.get("industry"))
+    if industry:
+        payload["industry"] = industry
     observed = cached_at.replace(tzinfo=timezone.utc) if cached_at.tzinfo is None else cached_at.astimezone(timezone.utc)
     return {
         "external_id": org_id,
         "source_url": f"{parsed_site.scheme}://{site_host}" if site_host else "",
         "observed_at": observed.isoformat(timespec="microseconds"),
-        "payload": {"provider_org_id": org_id, "name": name, "lookup_domain": lookup,
-                    "primary_domain": primary_host, "website_host": site_host},
+        "payload": payload,
     }
 
 
@@ -95,6 +100,9 @@ def import_saved_apollo_names(connection, cache_path, *, apply=False, admin=None
                                    (APOLLO_SOURCE_SLUG, APOLLO_SOURCE_NAME))
             for evidence in additions:
                 _save_evidence(connection, evidence)
+                industry = evidence["payload"].get("industry")
+                if industry:
+                    SqlAccountClassificationStore(connection).update_apollo_industry(evidence["account_id"], industry)
     return counts
 
 

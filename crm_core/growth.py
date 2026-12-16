@@ -534,7 +534,16 @@ def enrich_next(store: GrowthStore, provider: EnrichmentProvider, *, clock, job_
     return job_id
 
 
+def _record_organization_industry(store, account_id, result):
+    if not isinstance(result, dict):
+        return
+    industry = result.get("organization_industry")
+    if isinstance(industry, str) and industry.strip() and hasattr(store, "save_apollo_industry"):
+        store.save_apollo_industry(account_id, industry.strip())
+
+
 def _save_unlock(store, account_id, person_id, result, *, live):
+    _record_organization_industry(store, account_id, result)
     verified = not live or result.get("email_verified") is True
     if live and (not verified or not result.get("email")):
         return "Apollo returned no verified company email."
@@ -550,6 +559,7 @@ def _save_unlock(store, account_id, person_id, result, *, live):
 
 def _save_search(store, account_id, result, *, live):
     # A page from Apollo, or a single candidate from an existing provider adapter.
+    _record_organization_industry(store, account_id, result)
     candidates = result.get("candidates")
     if candidates is None:
         candidates = [result] if not live or result.get("apollo_person_id") else []

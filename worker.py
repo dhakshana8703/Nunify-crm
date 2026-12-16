@@ -12,6 +12,7 @@ from pathlib import Path
 import worker_status
 import workflow_store
 from account_facts_store import initialize_account_facts, refresh_daily_account_facts
+from account_classification_store import initialize_classification
 from crm_core.growth import QUALIFICATION_BATCH_SIZE, enrich_next, run_qualification_batch, score_qualification
 from crm_core.handoffs import deliver_pending_handoff
 from crm_core.hubspot_delivery import SafeHubSpotFailure
@@ -150,6 +151,7 @@ def main():
         initialize_hubspot_sync(connection)
         initialize_hubspot_outcomes(connection)
         initialize_account_facts(connection)
+        initialize_classification(connection)
         next_status_update = 0
         while True:
             try:

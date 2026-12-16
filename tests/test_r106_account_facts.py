@@ -69,7 +69,8 @@ class AccountFactsTest(unittest.TestCase):
                 self.promote(store, self.record("past", self.today - timedelta(days=2)))
                 self.promote(store, self.record("invalid", "9999-02-31"))
                 organization = self.account(connection)
-                self.assertEqual(organization["organization_type"], "Unknown")
+                # Under R1-07 creation-time classification, untyped "Example Trade Association" classifies as Association.
+                self.assertEqual(organization["organization_type"], "Association")
                 self.assertEqual(organization["next_event_date"], self.today.isoformat())
                 self.assertEqual(organization["events_per_year"], 2)
                 self.assertIsNone(organization["country"])

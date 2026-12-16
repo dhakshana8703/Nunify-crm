@@ -87,9 +87,14 @@ class ApolloProvider:
         if not isinstance(people, list):
             raise ApolloResponseError("Apollo did not return a candidate list.")
         candidates = {}
+        organization_industry = ""
+        if isinstance(result.get("organization"), dict):
+            organization_industry = text_value(result["organization"].get("industry"))
         for person in people:
             if not isinstance(person, dict) or not _organization_matches(person, domain):
                 continue
+            if not organization_industry and isinstance(person.get("organization"), dict):
+                organization_industry = text_value(person["organization"].get("industry"))
             person_id = text_value(person.get("id"))
             name = text_value(person.get("name")) or " ".join(filter(None, (
                 text_value(person.get("first_name")), text_value(person.get("last_name_obfuscated")),
@@ -98,7 +103,10 @@ class ApolloProvider:
                 fallback_title = titles[0] if len(titles) == 1 else ""
                 candidates[person_id] = {"apollo_person_id": person_id, "name": name,
                                          "title": text_value(person.get("title")) or fallback_title}
-        return {"credits": 0, "candidates": list(candidates.values())}
+        response = {"credits": 0, "candidates": list(candidates.values())}
+        if organization_industry:
+            response["organization_industry"] = organization_industry
+        return response
 
     def _unlock(self, domain, person_id):
         if not person_id:
@@ -120,6 +128,10 @@ class ApolloProvider:
                     and EMAIL_WITH_DOMAIN.fullmatch(email) and "\x00" not in email
                     and root_domain(email) == domain and _organization_matches(person, domain)):
                 confirmed.update(email=email, email_verified=True)
+                if isinstance(person.get("organization"), dict):
+                    industry = text_value(person["organization"].get("industry"))
+                    if industry:
+                        confirmed["organization_industry"] = industry
                 first, last = text_value(person.get("first_name")), text_value(person.get("last_name"))
                 for name in (text_value(person.get("name")), f"{first} {last}" if first and last else ""):
                     if 1 < len(name.split()) and len(name) <= 180 and "*" not in name and name.isprintable():

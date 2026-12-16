@@ -133,7 +133,16 @@ class SqlAccountProfile:
         return qualification, cvent is not None
 
     def save_type(self, account_id, actor_id, previous, selected, observed):
-        self.connection.execute("UPDATE accounts SET organization_type = ? WHERE id = ?", (selected, account_id))
+        columns = {row[1] for row in self.connection.execute("PRAGMA table_info(accounts)")}
+        if "type_rule" in columns:
+            self.connection.execute(
+                """UPDATE accounts
+                   SET organization_type = ?, type_rule = 'manual', type_confidence = 'high', type_review_status = 'confirmed'
+                   WHERE id = ?""",
+                (selected, account_id),
+            )
+        else:
+            self.connection.execute("UPDATE accounts SET organization_type = ? WHERE id = ?", (selected, account_id))
         audit(self.connection, actor_id, account_id, "organization_type_changed",
               {"previous": previous, "type": selected}, observed)
 

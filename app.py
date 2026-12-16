@@ -14,6 +14,7 @@ import account_export_ops
 import account_export_store
 import account_merges_web
 import account_names
+import account_classification_web
 import account_profile
 import audit_log_web
 import campaigns
@@ -33,6 +34,7 @@ import team_web
 import workflow_store
 import workflow_web
 from account_facts_store import initialize_account_facts
+from account_classification_store import initialize_classification
 from crm_store import (
     configured_database, connect, directory_listings, has_accounts, initialize, record_evidence, unlinked_source_count,
 )
@@ -74,6 +76,7 @@ def create_app(database_path=None, *, demo=False):
         growth_ops.initialize(connection)
         campaigns.initialize(connection)
         initialize_account_facts(connection)
+        initialize_classification(connection)
         if demo:
             workflow_store.seed_demo_users(connection)
     app.register_blueprint(workflow_web.bp)
@@ -84,6 +87,7 @@ def create_app(database_path=None, *, demo=False):
     app.register_blueprint(account_merges_web.bp)
     app.register_blueprint(account_names.bp)
     app.register_blueprint(account_profile.bp)
+    app.register_blueprint(account_classification_web.bp)
     app.register_blueprint(audit_log_web.bp)
     app.register_blueprint(sales_extensions.bp)
     app.register_blueprint(source_ops.bp)

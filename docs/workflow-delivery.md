@@ -728,7 +728,7 @@ See the [2 December Release 2 acceptance audit](../RELEASE_2_ACCEPTANCE_AUDIT.md
 
 ##### R1-07 Type classification backfill
 
-- [ ] Rule-based classifier (no LLM), applied in this order; first match wins:
+- [x] Rule-based classifier (no LLM), applied in this order; first match wins:
   1. Manual override set by an admin (never overwritten)
   2. Domain lists: known agency domains, known trade show organizer domains (seed lists in config, admin-editable)
   3. TLD: `.edu` / `.ac.*` -> university; `.gov` / `.gov.*` / `.mil` -> government
@@ -738,31 +738,31 @@ See the [2 December Release 2 acceptance audit](../RELEASE_2_ACCEPTANCE_AUDIT.md
   7. `.org` domain with no keyword match -> association (low confidence)
   8. Everything else -> corporate (low confidence if no Apollo industry data)
 
-  **Partial.** Cvent seed typing and the admin override are deterministic and preserve manual data. The requested complete ordered classifier is missing. (Original line 76.)
+  **Done (local worktree).** Implemented in `crm_core/account_classification.py` (`classify_account`), preserving existing `manual` overrides and explicit `source:directory`/`source:*` types. Verified locally in `test_r107_classification_core` (`3` tests) and full SQLite + PG `17.12` regression (`132` modules, `1,047` tests, `0` skips). (Original line 76.)
 
-- [ ] Apollo organization industry used as a tie-breaker when available (e.g. "nonprofit organization management" -> association; "events services" -> agency)
+- [x] Apollo organization industry used as a tie-breaker when available (e.g. "nonprofit organization management" -> association; "events services" -> agency)
 
-  **Open.** Verified Apollo industry is not used in the current type classifier. (Original line 85.)
+  **Done (local worktree).** `apollo_provider.py`, `crm_core/growth.py`, `growth_store.py`, and `apollo_name_import.py` capture and store `apollo_industry` without extra paid requests, driving `industry:tie_breaker` in `classify_account` (`test_r107_creation_and_apollo`, `test_apollo_name_import`). (Original line 85.)
 
-- [ ] Each classification stores `type_rule` (which rule matched) and confidence (high for rules 1-4, medium for 5-6, low for 7-8)
+- [x] Each classification stores `type_rule` (which rule matched) and confidence (high for rules 1-4, medium for 5-6, low for 7-8)
 
-  **Open.** Full type-rule and confidence provenance is absent. (Original line 86.)
+  **Done (local worktree).** `account_classification_store.py` (`initialize_classification`) additively adds `type_rule`, `type_confidence`, `type_review_status`, and `apollo_industry` to `accounts`; verified idempotent on SQLite, PG `17.12`, and restored PG `18.7` copy (`775` pre-existing accounts). (Original line 86.)
 
-- [ ] Low-confidence classifications go to the Review queue (R1-04) for a quick admin confirm
+- [x] Low-confidence classifications go to the Review queue (R1-04) for a quick admin confirm
 
-  **Open.** Source review handles identity evidence. An explicit low-confidence type review flow is absent. (Original line 87.)
+  **Done (local worktree).** Pending `low` classifications appear in `/account-classification` and `/accounts/<id>` (`account_classification_web.py`, `account_profile.py`) with Admin Confirm and Override actions and `classification_confirmed` / `organization_type_changed` audits (`test_r107_classification`, `check_r107_classification.mjs`). (Original line 87.)
 
-- [ ] Keyword lists and domain lists stored in config, editable by admin, with a "re-run classification" button
+- [x] Keyword lists and domain lists stored in config, editable by admin, with a "re-run classification" button
 
-  **Partial.** Outreach qualification has editable growth rules. Agency and organizer classification settings and a rerun action are open. (Original line 88.)
+  **Done (local worktree).** Rules persist in `workflow_settings` (`account_classification`); Managers view read-only while Admin-only mutations save config (`classification_settings_saved`) and re-run (`classification_backfill_run`), verified in `test_r201_route_permissions`, `test_r107_classification`, and Edge CDP walkthrough. (Original line 88.)
 
-- [ ] Run on all existing accounts; summary count by type shown to admin after the run
+- [x] Run on all existing accounts; summary count by type shown to admin after the run
 
-  **Open.** A complete type reclassification run and type-count summary are missing. (Original line 89.)
+  **Done (local worktree).** Re-run UI flash and `backfill_account_types.py` (`--dry-run` / `--apply --expect --admin-email`) report per-type summary counts while locking `manual` edits; PG `18.7` copy rehearsal verified dry-run across `771` active demo accounts (`721` preserved, `50` updates, `44` pending review). Hosted Neon child-branch rehearsal awaits approval. (Original line 89.)
 
-- [ ] New accounts classified automatically on creation
+- [x] New accounts classified automatically on creation
 
-  **Partial.** Current importers assign or infer initial types. A shared comprehensive creation-time classifier is missing. (Original line 90.)
+  **Done (local worktree).** `ingest_store.py` (`SourceStore`) and `growth_store.py` classify untyped creations automatically while preserving `source:directory`, explicit source types, and `manual` edits across replays (`test_r107_creation_and_apollo`, `test_r106_account_facts`, `test_r102_ingest`). (Original line 90.)
 
 ##### R1-09 Sources model and provenance [migration]
 

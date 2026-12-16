@@ -58,14 +58,24 @@ for module in pkgutil.walk_packages(crm_core.__path__, 'crm_core.'):
     def test_hb05_flask_endpoints_do_not_execute_sql(self):
         violations = []
         for path in sorted(ROOT.glob("*.py")):
-            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-                if not isinstance(node, ast.FunctionDef) or not any(
-                    isinstance(item, ast.Call) and isinstance(item.func, ast.Attribute)
-                    and item.func.attr in {"get", "post", "route"} for item in node.decorator_list
-                ):
-                    continue
-                for operation in ast.walk(node):
-                    if (isinstance(operation, ast.Call) and isinstance(operation.func, ast.Attribute)
-                            and operation.func.attr in {"execute", "executemany", "executescript"}):
-                        violations.append(f"{path.name}:{operation.lineno} ({node.name})")
-        self.assertEqual(violations, [], "Direct SQL in Flask endpoints: " + ", ".join(violations))
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            imports_flask = any(
+                (isinstance(node, ast.ImportFrom) and node.module and node.module.split(".")[0] == "flask")
+                or (isinstance(node, ast.Import) and any(alias.name.split(".")[0] == "flask" for alias in node.names))
+                for node in ast.walk(tree)
+            )
+            if not imports_flask:
+                continue
+            parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
+            for operation in ast.walk(tree):
+                if (isinstance(operation, ast.Call) and isinstance(operation.func, ast.Attribute)
+                        and operation.func.attr in {"execute", "executemany", "executescript"}):
+                    cursor = operation
+                    scope = "module"
+                    while cursor in parents:
+                        cursor = parents[cursor]
+                        if isinstance(cursor, ast.FunctionDef):
+                            scope = cursor.name
+                            break
+                    violations.append(f"{path.name}:{operation.lineno} ({scope})")
+        self.assertEqual(violations, [], "Direct SQL in Flask modules: " + ", ".join(violations))

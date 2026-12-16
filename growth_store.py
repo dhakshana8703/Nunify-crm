@@ -3,6 +3,7 @@
 import json
 from decimal import Decimal
 
+from account_classification_store import SqlAccountClassificationStore
 from account_facts_store import refresh_account_facts
 from credit_ledger_store import initialize_credit_ledger
 from account_export_store import ACTIVE_SDR_TEAM
@@ -121,6 +122,7 @@ class SqlGrowthStore:
                 signals = excluded.signals, observed_at = excluded.observed_at
         """, (account_id, score, json.dumps(signals), timestamp(observed)))
         refresh_account_facts(self.connection, (account_id,))
+        SqlAccountClassificationStore(self.connection).classify_and_store_account(account_id)
 
     def work_state(self, account_id):
         return self.connection.execute("SELECT owner_id, stage, revision FROM account_work WHERE account_id = ?",
@@ -374,6 +376,9 @@ class SqlGrowthStore:
             UPDATE people SET email = ?, unlocked = 1, email_verified = ?, name = COALESCE(?, name),
                               details_revision = details_revision + 1 WHERE id = ? AND deleted_at IS NULL
         """, (email, int(verified), name, person_id))
+
+    def save_apollo_industry(self, account_id, industry):
+        SqlAccountClassificationStore(self.connection).update_apollo_industry(account_id, industry)
 
     def save_enriched_contact(self, account_id, name, title, *, apollo_person_id=None):
         if apollo_person_id:

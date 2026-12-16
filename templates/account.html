@@ -32,8 +32,17 @@
         <div><dt>Next event</dt><dd>{% if work.next_event %}<time datetime="{{ work.next_event }}">{{ work.next_event }}</time>{% else %}No upcoming date recorded{% endif %}</dd></div>
         {% if profile.events_per_year is not none %}<div><dt>Events recorded in the past 12 months</dt><dd>{{ profile.events_per_year }}</dd></div>{% endif %}
         <div><dt>Fit score</dt><dd>{{ profile.fit_score if profile.fit_score is not none else 'Not scored' }}</dd></div>
+        {% if profile.type_rule_label %}<div><dt>Classification</dt><dd>{{ profile.type_rule_label }} <small>({{ profile.type_confidence }}{% if profile.type_review_status == 'pending' %} - needs review{% endif %})</small></dd></div>{% endif %}
+        {% if profile.apollo_industry %}<div><dt>Apollo industry</dt><dd>{{ profile.apollo_industry }}</dd></div>{% endif %}
       </dl>
       {% if current_user.role == 'admin' %}
+        {% if profile.type_review_status == 'pending' %}
+          <form class="workflow-inline" method="post" action="{{ url_for('account_classification.confirm_account', account_id=account.id) }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <input type="hidden" name="next" value="account">
+            <button class="button button-small" type="submit">Confirm {{ account.organization_type }}</button>
+          </form>
+        {% endif %}
         <details class="event-details">
           <summary>Edit organization type</summary>
           <form class="workflow-form" method="post" action="{{ url_for('account_profile.update_type', account_id=account.id) }}">

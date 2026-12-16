@@ -28,6 +28,10 @@ FALLBACK = {
     "hubspot_properties_checked": "Checked HubSpot company and deal properties.",
     "hubspot_default_ae_saved": "Saved the HubSpot default AE.",
     "hubspot_suppression_synced": "Synced HubSpot suppression rules.",
+    "classification_settings_saved": "Saved the account classification rules.",
+    "classification_backfill_run": "Ran account type classification.",
+    "classification_confirmed": "Confirmed the account organization type classification.",
+    "organization_type_changed": "Updated the organization type.",
 }
 
 SETTING_NAMES = {
@@ -181,4 +185,13 @@ def summarize_audit_entry(item, user_labels):
             return "Activated a source API key."
         if before.get("key_active") in (True, 1):
             return "Replaced the active source API key."
+    if action == "classification_backfill_run" and _count(after.get("updated")):
+        count = after["updated"]
+        return f"Classified {count} account{'' if count == 1 else 's'}."
+    if action == "classification_confirmed" and isinstance(after.get("organization_type"), str):
+        return f"Confirmed organization type as {after['organization_type']}."
+    if action == "organization_type_changed" and isinstance(after.get("organization_type"), str):
+        if isinstance(before.get("organization_type"), str):
+            return f"Changed organization type from {before['organization_type']} to {after['organization_type']}."
+        return f"Set organization type to {after['organization_type']}."
     return FALLBACK.get(action, "Change details are unavailable.")

@@ -20,6 +20,10 @@ ENTITY_ACTIONS = {
     "hubspot_connection_verified": ("config", None), "hubspot_settings_saved": ("config", None),
     "hubspot_properties_checked": ("config", None), "hubspot_default_ae_saved": ("config", None),
     "hubspot_suppression_synced": ("config", None),
+    "classification_settings_saved": ("config", None),
+    "classification_backfill_run": ("config", None),
+    "classification_confirmed": ("account", None),
+    "organization_type_changed": ("account", None),
 }
 QUALIFICATION_FIELDS = ("conference_terms", "platform_domains", "daily_auto_budget", "auto_enabled")
 SUPPRESSION_FIELDS = ("kind", "value", "reason", "source", "removed_at")
@@ -39,6 +43,13 @@ HUBSPOT_FIELDS = {
     "hubspot_suppression_synced": ("added", "updated", "removed", "matched"),
 }
 
+CLASSIFICATION_SETTINGS_FIELDS = (
+    "agency_domains", "organizer_domains", "association_keywords", "agency_keywords", "organizer_keywords",
+    "industry_rules",
+)
+CLASSIFICATION_RUN_FIELDS = ("updated", "total", "skipped_manual", "preserved_source", "pending_review", "type_counts")
+CLASSIFICATION_CONFIRMED_FIELDS = ("organization_type", "type_rule", "type_review_status")
+ORG_TYPE_CHANGED_FIELDS = ("organization_type", "type_rule")
 MERGE_FIELDS = ("from_ids", "allocations_before", "qualifications_before", "to_id", "counts")
 MERGE_COUNTS = {
     "source_records", "imported_source_evidence", "source_review_decisions", "people", "activities", "tasks",
@@ -60,6 +71,10 @@ SNAPSHOT_FIELDS = {
     **SOURCE_FIELDS,
     "handoff_rerouted": ("ae_id", "method"),
     **HUBSPOT_FIELDS,
+    "classification_settings_saved": CLASSIFICATION_SETTINGS_FIELDS,
+    "classification_backfill_run": CLASSIFICATION_RUN_FIELDS,
+    "classification_confirmed": CLASSIFICATION_CONFIRMED_FIELDS,
+    "organization_type_changed": ORG_TYPE_CHANGED_FIELDS,
 }
 
 
@@ -90,21 +105,28 @@ def _field_value(key, value):
     elif key in {"from_ids", "sdr_ids"}:
         if isinstance(value, list) and all(type(item) is int for item in value):
             return value
-    elif key in {"types", "conference_terms", "include_categories", "exclude_categories"}:
+    elif key in {"types", "conference_terms", "include_categories", "exclude_categories",
+                 "agency_domains", "organizer_domains", "association_keywords", "agency_keywords",
+                 "organizer_keywords"}:
         if isinstance(value, list) and all(isinstance(item, str) for item in value):
             return value
     elif key == "calendar":
         if isinstance(value, dict):
             return _fields(value, ("cadence", "timezone", "local_time", "schedule_day"))
-    elif key == "platform_domains":
+    elif key in {"platform_domains", "industry_rules"}:
         if isinstance(value, dict):
             return {domain: label for domain, label in value.items() if isinstance(label, str)}
+    elif key == "type_counts":
+        if isinstance(value, dict):
+            return {kind: count for kind, count in value.items()
+                    if isinstance(kind, str) and type(count) is int and count >= 0}
     elif key in {"auto_enabled", "key_active"}:
         if isinstance(value, (bool, int)) and value in (0, 1):
             return value
     elif key.endswith("_id") or key in {"rows", "score", "revision", "min_members", "daily_auto_budget",
                                         "interval_days", "daily_unlock_quota", "deleted_by",
-                                        "added", "updated", "removed", "matched"}:
+                                        "added", "updated", "removed", "matched",
+                                        "total", "skipped_manual", "preserved_source", "pending_review"}:
         if type(value) is int:
             return value
     elif isinstance(value, (str, int, bool)):
@@ -181,5 +203,33 @@ def project_event(action, account_id, details, actor_id, at):
         names = SOURCE_FIELDS[action]
         before = _fields(details.get("before"), names)
         after = _fields(details.get("after"), names) or _fields(details, names)
+    elif action == "classification_settings_saved":
+        entity_id = "account_classification"
+        before, after = (_fields(details.get(key), CLASSIFICATION_SETTINGS_FIELDS) for key in ("before", "after"))
+    elif action == "classification_backfill_run":
+        entity_id = "account_classification"
+        summary = details.get("summary") if isinstance(details.get("summary"), dict) else {}
+        after = _fields({
+            "updated": details.get("updated"),
+            "total": summary.get("total"),
+            "skipped_manual": summary.get("skipped_manual"),
+            "preserved_source": summary.get("preserved_source"),
+            "pending_review": summary.get("pending_review"),
+            "type_counts": summary.get("counts"),
+        }, CLASSIFICATION_RUN_FIELDS)
+    elif action == "classification_confirmed":
+        before = _fields({
+            "organization_type": details.get("type"),
+            "type_rule": details.get("type_rule"),
+            "type_review_status": details.get("previous_status"),
+        }, CLASSIFICATION_CONFIRMED_FIELDS)
+        after = _fields({
+            "organization_type": details.get("type"),
+            "type_rule": details.get("type_rule"),
+            "type_review_status": "confirmed",
+        }, CLASSIFICATION_CONFIRMED_FIELDS)
+    elif action == "organization_type_changed":
+        before = _fields({"organization_type": details.get("previous")}, ORG_TYPE_CHANGED_FIELDS)
+        after = _fields({"organization_type": details.get("type"), "type_rule": "manual"}, ORG_TYPE_CHANGED_FIELDS)
     recorded_id = str(entity_id) if type(entity_id) in (int, str) else None
     return entity, recorded_id, clean_snapshot(action, before), clean_snapshot(action, after)
