@@ -8,12 +8,35 @@ import re
 from collections import Counter, defaultdict
 
 from crm_core.account_profile import ORGANIZATION_TYPES
+from crm_core.directory_fields import (
+    directory_attributes, directory_listing_identity, resolve_directory_location,
+)
 from organization_identity import normalized_words, organization_host, root_domain
+from source_identity import directory_listing_key
 
 
 MAX_FILE_ROWS = 50_000
 MAX_FILE_COLUMNS = 64
 MAX_FILTERS = 2
+DIRECTORY_TEMPLATE_NAME = "Directory of Associations export"
+DIRECTORY_KEEP_COLUMNS = (
+    "type", "category", "state_code", "address", "last_updated", "conventions_events",
+    "contact_person", "contact_title", "fax", "year_founded", "staff_count",
+    "budget_range", "description", "publications", "has_events", "has_contact",
+)
+DIRECTORY_DEFAULT_TEMPLATE = {
+    "template_name": DIRECTORY_TEMPLATE_NAME,
+    "mapping": {
+        "name": "name",
+        "domain": "website",
+        "country": "country",
+        "members": "member_count",
+        "account_phone": "phone",
+        "source_id": "source_url",
+    },
+    "defaults": {"organization_type": "Association"},
+    "keep_columns": list(DIRECTORY_KEEP_COLUMNS),
+}
 
 FIELD_LABELS = (
     ("name", "Organization name"),
@@ -77,13 +100,13 @@ def _blank(value):
     return value is None or (isinstance(value, str) and not value.strip())
 
 
-def suggest_mapping(headers, template=None):
+def suggest_mapping(headers, template=None, *, keep_columns=()):
     """Suggest one-to-one header assignments, preferring a source template."""
     headers = list(headers)
     header_set = set(headers)
     template = template if isinstance(template, dict) else {}
     mapping = {}
-    used = set()
+    used = {header for header in keep_columns if isinstance(header, str) and header in header_set}
     for field, _label in FIELD_LABELS:
         prior = template.get(field)
         if isinstance(prior, str) and prior in header_set and prior not in used:
@@ -197,23 +220,51 @@ def validate_filters(filters, headers):
     return result
 
 
+def _directory_source_id(raw_value, *, source_slug, mapped_header, raw_listing_url=""):
+    """Extract the stable Directory listing GUID when mapping Directory rows or source_url."""
+    if source_slug == "directory":
+        listing_id, error = directory_listing_identity(raw_value, raw_listing_url)
+        return listing_id, error
+    if mapped_header == "source_url":
+        listing_id = directory_listing_key(raw_value)
+        return listing_id, ""
+    return raw_value, ""
+
+
 def map_row(raw, mapping, defaults=None, keep_columns=(), *, run_id=None, row_number=None,
             source_slug="upload", content_sha256="", sheet_name=""):
     """Build only allow-listed intake fields; unknown input never mass-assigns SQL."""
     defaults = validate_defaults(defaults)
     values = {field: raw.get(header) for field, header in mapping.items()}
+    raw_source_id = _text(values.get("source_id"))
+    raw_listing_url = _text(raw.get("source_url"))
+    source_id, listing_error = _directory_source_id(
+        raw_source_id, source_slug=source_slug, mapped_header=mapping.get("source_id"),
+        raw_listing_url=raw_listing_url,
+    )
+    country = _text(values.get("country"))
+    region = _text(values.get("region")) or defaults.get("region", "")
+    city = _text(values.get("city"))
+    if source_slug == "directory":
+        location = resolve_directory_location(
+            raw, mapped_country=country, mapped_region=region, mapped_city=city,
+        )
+        country = location["country"]
+        region = location["region"] or defaults.get("region", "")
+        city = location["city"]
+
     payload = {
         "name": _text(values.get("name")),
         "domain": _text(values.get("domain")),
         "organization_type": _text(values.get("organization_type")) or defaults.get("organization_type", ""),
-        "country": _text(values.get("country")),
-        "region": _text(values.get("region")) or defaults.get("region", ""),
-        "city": _text(values.get("city")),
+        "country": country,
+        "region": region,
+        "city": city,
         "members": _text(values.get("members")),
         "account_phone": _text(values.get("account_phone")),
         "linkedin_company_url": _text(values.get("linkedin_company_url")),
         "platform": _text(values.get("platform")) or defaults.get("platform", ""),
-        "source_id": _text(values.get("source_id")),
+        "source_id": source_id,
         "contact_title": _text(values.get("person_title")),
         "contact_email": _text(values.get("person_email")),
         "contact_phone": _text(values.get("person_phone")),
@@ -225,19 +276,29 @@ def map_row(raw, mapping, defaults=None, keep_columns=(), *, run_id=None, row_nu
     row_tags = _text(values.get("tags"))
     payload["tags"] = (list(dict.fromkeys(tag.strip() for tag in row_tags.split(",") if tag.strip()))
                        if row_tags else defaults.get("tags", []))
-    payload["_upload_attributes"] = {
+    upload_attrs = {
         header: raw.get(header) for header in keep_columns if header in raw and not _blank(raw.get(header))
     }
+    if source_slug == "directory":
+        listing_url = raw_listing_url or (raw_source_id if raw_source_id.startswith(("https://", "http://")) else "")
+        upload_attrs.update(directory_attributes(raw, members=payload["members"], listing_url=listing_url))
+        if listing_error:
+            payload["_directory_listing_error"] = listing_error
+    else:
+        listing_url = ""
+    payload["_upload_attributes"] = upload_attrs
     payload["_upload_mapping"] = dict(mapping)
     payload["_upload_run_id"] = run_id
     payload["_upload_row_number"] = row_number
     payload["_upload_sheet_name"] = sheet_name
     payload["_upload_source_slug"] = source_slug
-    if not payload["source_id"] and content_sha256 and row_number is not None:
+    if not payload["source_id"] and not listing_error and content_sha256 and row_number is not None:
         stable = "\0".join((source_slug, content_sha256, sheet_name, str(row_number)))
         payload["source_id"] = hashlib.sha256(stable.encode("utf-8")).hexdigest()
     payload["_file_upload"] = True
-    if payload["domain"]:
+    if source_slug == "directory" and listing_url.startswith(("https://", "http://")):
+        payload["source_url"] = listing_url
+    elif payload["domain"]:
         payload["source_url"] = payload["domain"] if payload["domain"].startswith(("https://", "http://")) else ""
     return payload
 
@@ -260,6 +321,10 @@ def matches_filters(raw, filters):
 def validation_reason(payload):
     name = _text(payload.get("name"))
     raw_domain = _text(payload.get("domain") or payload.get("website"))
+    if payload.get("_directory_listing_error"):
+        return payload["_directory_listing_error"]
+    if payload.get("_upload_source_slug") == "directory" and not name:
+        return "Directory listing requires an organization name."
     if not name and not raw_domain:
         return "Provide an organization name or a website/domain."
     if raw_domain and not root_domain(organization_host(raw_domain)):
@@ -279,12 +344,14 @@ def duplicate_key(payload):
 
 
 def preview_rows(rows, mapping, defaults, keep_columns, filters, evaluator, *, run_id=None,
-                 source_slug="upload", content_sha256="", sheet_name=""):
+                 source_slug="upload", content_sha256="", sheet_name="", policy_reason=None, domain_blocked=None):
     """Return exclusive preview counts and per-row outcomes without writes."""
     counts = Counter()
     samples = defaultdict(list)
     annotated = {}
     first_by_identity = {}
+    first_by_source_id = {}
+    has_directory_source_id = source_slug == "directory" and bool(mapping.get("source_id"))
     filtered = 0
     total = 0
     for row_number, raw in rows:
@@ -293,28 +360,66 @@ def preview_rows(rows, mapping, defaults, keep_columns, filters, evaluator, *, r
                           source_slug=source_slug, content_sha256=content_sha256, sheet_name=sheet_name)
         reason = validation_reason(payload)
         identity = duplicate_key(payload) if not reason else None
+        explicit_id = payload.get("source_id") if (has_directory_source_id and not reason) else ""
         duplicate_of = first_by_identity.get(identity) if identity else None
-        if identity and duplicate_of is None:
+        duplicate_reason = f"Duplicates organization identity on row {duplicate_of}." if duplicate_of is not None else ""
+        if duplicate_of is None and explicit_id:
+            duplicate_of = first_by_source_id.get(explicit_id)
+            if duplicate_of is not None:
+                duplicate_reason = f"Duplicates listing ID on row {duplicate_of}."
+        if identity and identity not in first_by_identity:
             first_by_identity[identity] = row_number
-        selected = matches_filters(raw, filters)
-        if reason:
-            category, detail = "invalid", reason
-        elif duplicate_of is not None:
-            category, detail = "duplicate", f"Duplicates organization identity on row {duplicate_of}."
-        else:
-            result, detail = evaluator(payload)
-            if result == "suppressed":
-                category = "suppressed"
-            elif result in {"invalid", "review"}:
-                category = result
-            elif result == "unchanged" or "Matches an existing account" in detail:
-                category = "merge"
+        if explicit_id and explicit_id not in first_by_source_id:
+            first_by_source_id[explicit_id] = row_number
+        column_match = matches_filters(raw, filters)
+        if policy_reason is None:
+            selected = column_match
+            if reason:
+                category, detail = "invalid", reason
+            elif duplicate_of is not None:
+                category, detail = "duplicate", duplicate_reason
             else:
-                category = "new"
+                result, detail = evaluator(payload)
+                if result == "suppressed":
+                    category = "suppressed"
+                elif result in {"invalid", "review"}:
+                    category = result
+                elif result == "unchanged" or "Matches an existing account" in detail:
+                    category = "merge"
+                else:
+                    category = "new"
+            if not selected:
+                filtered += 1
+        else:
+            if reason:
+                category, detail, selected = "invalid", reason, False
+            elif duplicate_of is not None:
+                category, detail, selected = "duplicate", duplicate_reason, False
+            else:
+                domain = organization_host(_text(payload.get("domain") or payload.get("website")))
+                if domain and domain_blocked and domain_blocked(domain):
+                    category, detail, selected = "suppressed", "Domain is on the suppression list.", False
+                else:
+                    policy_detail = policy_reason(raw, payload)
+                    if policy_detail or not column_match:
+                        category = "filtered"
+                        detail = policy_detail or "Does not match the current promotion filters."
+                        selected = False
+                        filtered += 1
+                    else:
+                        result, detail = evaluator(payload)
+                        selected = result not in {"suppressed", "invalid", "review"}
+                        if result == "suppressed":
+                            category = "suppressed"
+                        elif result in {"invalid", "review"}:
+                            category = result
+                        elif result == "unchanged" or "Matches an existing account" in detail:
+                            category = "merge"
+                        else:
+                            category = "new"
         annotated[row_number] = (category, detail, selected)
-        counts[category] += 1
-        if not selected:
-            filtered += 1
+        if category != "filtered":
+            counts[category] += 1
         if len(samples[category]) < 3:
             samples[category].append({"row_number": row_number, "name": payload["name"],
                                       "detail": detail, "selected": selected})

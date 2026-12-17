@@ -5,8 +5,10 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Callable, Protocol
 
+from crm_core.directory_fields import DEFAULT_DIRECTORY_POLICY, directory_upload_policy_reason
 from crm_core.ingest import SourceRepository, evaluate_intake, evaluate_saved
 from crm_core.file_uploads import map_row, matches_filters, validation_reason
+from organization_identity import organization_host, text_value as _text
 from source_schedule import next_calendar_run
 
 
@@ -152,6 +154,15 @@ def _process_intake(store: WorkerRepository, run, clock):
         store.finish(run["id"], state, clock())
 
 
+def upload_outcome(status, result, detail):
+    """Return a single mutually exclusive persisted outcome for one staged file row."""
+    if result == "imported":
+        return "created" if str(detail or "").startswith("Created") else "merged"
+    if result == "unchanged":
+        return "unchanged"
+    return status
+
+
 def _process_file_upload(store: WorkerRepository, run, config, clock, batch_size):
     """Promote a confirmed upload in bounded, replay-safe batches via the shared intake use case."""
     run_id = run["id"]
@@ -159,6 +170,10 @@ def _process_file_upload(store: WorkerRepository, run, config, clock, batch_size
         raise ValueError("Save the upload mapping and confirm its preview before promotion.")
     cursor = int(config["last_row"] or 0)
     filters = config["filters"]
+    read_policy = getattr(store, "saved_policy", None)
+    directory_policy = (
+        read_policy("directory", DEFAULT_DIRECTORY_POLICY) if callable(read_policy) else DEFAULT_DIRECTORY_POLICY
+    ) if run["source_slug"] == "directory" else None
     terminal = {"imported", "unchanged"}
     while True:
         with store.transaction():
@@ -186,18 +201,28 @@ def _process_file_upload(store: WorkerRepository, run, config, clock, batch_size
                                   content_sha256=config["content_sha256"], sheet_name=config["sheet_name"])
                 invalid = validation_reason(payload)
                 if invalid:
-                    changes.append((run_id, row_number, "invalid", invalid, "invalid"))
+                    changes.append((run_id, row_number, "invalid", invalid, "invalid", "invalid"))
                     continue
                 if status == "duplicate":
                     changes.append((run_id, row_number, "review",
-                                    existing_detail or "Duplicate organization row in this file.", "duplicate"))
+                                    existing_detail or "Duplicate organization row in this file.",
+                                    "duplicate", "duplicate"))
                     continue
-                if not matches_filters(raw, filters):
+                if directory_policy is not None:
+                    domain = organization_host(_text(payload.get("domain") or payload.get("website")))
+                    if domain and store.intake.organization_blocked(domain):
+                        changes.append((run_id, row_number, "suppressed",
+                                        "Domain is on the suppression list.", "suppressed", "suppressed"))
+                        continue
+                policy_detail = directory_upload_policy_reason(raw, payload, directory_policy) if directory_policy is not None else ""
+                if policy_detail or not matches_filters(raw, filters):
                     if status not in {"suppressed", "review"}:
-                        changes.append((run_id, row_number, "staged", "Does not match the current promotion filters.", "filtered"))
+                        changes.append((run_id, row_number, "staged",
+                                        policy_detail or "Does not match the current promotion filters.",
+                                        "filtered", "filtered"))
                     continue
                 result, detail = evaluate_intake(store.intake, run["source_slug"], payload)
-                changes.append((run_id, row_number, result, detail, result))
+                changes.append((run_id, row_number, result, detail, result, upload_outcome(result, result, detail)))
             if changes:
                 store.save_file_upload_results(changes)
             cursor = rows[-1]["row_number"]

@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from crm_core.directory_fields import resolve_directory_location
 from source_identity import directory_listing_id as _listing_id
 
 
@@ -86,15 +87,6 @@ RAW_FIELDS = (
     "source_url",
     *RESEARCH_FIELDS,
 )
-POSTAL_LOCATION = re.compile(
-    r",\s*(?P<city>[^,]+),\s*(?P<state>[A-Z]{2})\s*"
-    r"(?:\d{5}(?:-\d{4})?|[A-Z]\d[A-Z]\s*\d[A-Z]\d)"
-    r"\s*,\s*(?P<country>US|CA)\s*$",
-    re.IGNORECASE,
-)
-COUNTRY_NAMES = {"US": "United States", "CA": "Canada"}
-
-
 def listing_research(row: dict) -> dict[str, str]:
     return {
         field: value.strip() for field in RESEARCH_FIELDS
@@ -103,17 +95,12 @@ def listing_research(row: dict) -> dict[str, str]:
 
 
 def _location(row: dict) -> tuple[str | None, str | None, str | None]:
-    city = row.get("city")
-    state = row.get("state_code") or row.get("state")
-    country = row.get("country")
-    address_match = POSTAL_LOCATION.search(row.get("address") or "")
-    if address_match:
-        address_state = address_match["state"].upper()
-        if not state or state.upper() == address_state:
-            city = city or address_match["city"].strip()
-            state = state or address_state
-            country = country or address_match["country"]
-    return city, state, COUNTRY_NAMES.get((country or "").upper(), country)
+    resolved = resolve_directory_location(row)
+    return (
+        resolved["city"] or None,
+        resolved["state"] or None,
+        resolved["country"] or None,
+    )
 
 
 def _make_record(selection: ListingSelection, row: dict) -> dict:

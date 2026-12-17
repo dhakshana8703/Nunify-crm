@@ -11,6 +11,7 @@ from account_identity_schema import initialize_account_identity
 from account_redirects import account_identity_rows
 from crm_core.account_identity import corroborated_account
 from crm_core.account_profile import organization_type_or_unknown
+from crm_core.directory_fields import directory_upload_listing_details
 from organization_identity import root_domain
 from suppression_projection import account_projection_available, refresh_account_suppression
 
@@ -166,18 +167,41 @@ def record_evidence(connection, source, source_id):
                details_json, raw_json
         FROM source_records WHERE source = ? AND source_id = ?
     """, (source, source_id)).fetchone()
-    if row is None:
-        return None
-    return {
-        "source": source,
-        "source_id": row["source_id"],
-        "source_url": row["source_url"],
-        "source_file": row["source_file"],
-        "account_id": row["account_id"],
-        "review_reason": row["review_reason"],
-        "details": json.loads(row["details_json"]),
-        "raw": json.loads(row["raw_json"]),
-    }
+    if row is not None:
+        return {
+            "source": source,
+            "source_id": row["source_id"],
+            "source_url": row["source_url"],
+            "source_file": row["source_file"],
+            "account_id": row["account_id"],
+            "review_reason": row["review_reason"],
+            "details": json.loads(row["details_json"]),
+            "raw": json.loads(row["raw_json"]),
+        }
+    if source == "directory" and table_exists(connection, "imported_source_evidence"):
+        uploaded = connection.execute("""
+            SELECT external_id, source_url, account_id, observed_at, payload_json
+            FROM imported_source_evidence
+            WHERE source_slug = 'directory' AND external_id = ?
+        """, (source_id,)).fetchone()
+        if uploaded is not None:
+            raw = json.loads(uploaded["payload_json"])
+            return {
+                "source": "directory",
+                "source_id": uploaded["external_id"],
+                "source_url": uploaded["source_url"],
+                "source_file": "directory-upload",
+                "account_id": uploaded["account_id"],
+                "review_reason": None,
+                "details": directory_upload_listing_details(
+                    raw,
+                    external_id=uploaded["external_id"],
+                    source_url=uploaded["source_url"],
+                    observed_at=uploaded["observed_at"],
+                ),
+                "raw": raw,
+            }
+    return None
 
 
 def directory_listings(connection, account_id):
@@ -185,8 +209,41 @@ def directory_listings(connection, account_id):
         SELECT details_json, review_reason FROM source_records
         WHERE source = 'directory' AND account_id IS ?
         ORDER BY source_id
-    """, (account_id,))
-    return [dict(json.loads(row["details_json"]), reason=row["review_reason"]) for row in rows]
+    """, (account_id,)).fetchall()
+    by_id = {}
+    ordered = []
+    for row in rows:
+        item = dict(json.loads(row["details_json"]), reason=row["review_reason"])
+        key = str(item.get("id") or "").upper()
+        if key:
+            by_id[key] = item
+        ordered.append(item)
+    if account_id is not None and table_exists(connection, "imported_source_evidence"):
+        uploaded_rows = connection.execute("""
+            SELECT external_id, source_url, observed_at, payload_json
+            FROM imported_source_evidence
+            WHERE source_slug = 'directory' AND account_id = ?
+            ORDER BY observed_at, external_id
+        """, (account_id,)).fetchall()
+        for row in uploaded_rows:
+            raw = json.loads(row["payload_json"])
+            item = directory_upload_listing_details(
+                raw,
+                external_id=row["external_id"],
+                source_url=row["source_url"],
+                observed_at=row["observed_at"],
+            )
+            key = item["id"]
+            if key and key in by_id:
+                existing = by_id[key]
+                for field, value in item.items():
+                    if field != "reason" and value not in (None, ""):
+                        existing[field] = value
+            else:
+                if key:
+                    by_id[key] = item
+                ordered.append(item)
+    return ordered
 
 
 class SqlSeedSnapshot:

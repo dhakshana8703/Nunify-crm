@@ -17,11 +17,12 @@ from xml.parsers import expat
 from xml.etree.ElementTree import ParseError
 from zipfile import BadZipFile, ZipFile
 
-from flask import Blueprint, abort, current_app, flash, g, jsonify, redirect, render_template, request, url_for
+from flask import Blueprint, abort, current_app, flash, g, jsonify, redirect, render_template, request, session, url_for
 from openpyxl import load_workbook
 from openpyxl.utils.exceptions import InvalidFileException
 
 from crm_core import source_runs
+from crm_core.directory_fields import DEFAULT_DIRECTORY_POLICY, directory_upload_policy_reason
 from crm_core.ingest import evaluate_intake, evaluate_saved
 from crm_core.source_worker import SAVED_EXPORT_BATCH_SIZE
 from crm_core.source_runs import MAX_COLUMNS, MAX_ROWS
@@ -29,13 +30,14 @@ from crm_store import configured_database, connect, initialize as initialize_crm
 from ingest_store import FileUploadPreviewStore, SourceStore, account_sources, evidence_for_account
 from source_connectors import CVENT_DIR, DIRECTORY_DIR, SAVED_EXPORT_MODULES, configured_saved_exports
 from source_run_store import _new_run as _new_run
-from source_run_store import SqlSourceRuns, _saved_source_policy, initialize
+from source_run_store import SqlSourceRuns, _saved_source_policy, initialize, saved_source_policy
 from source_worker_service import work_one as work_source_run
 from source_worker_store import SourceWorkerStore
 from workflow_store import timestamp, transaction, utcnow
 from file_upload_store import (
-    account_attributes as read_upload_attributes, error_rows as upload_error_rows, matching_content,
-    queue_confirmed_run, register_source as register_upload_source, row_states as upload_row_states,
+    account_attributes as read_upload_attributes, configured_upload_run_ids, ensure_directory_template,
+    error_rows as upload_error_rows, matching_content, queue_confirmed_run,
+    register_source as register_upload_source, row_states as upload_row_states,
     run_config as file_upload_config, run_summary as file_upload_summary, save_mapping as persist_upload_mapping,
     save_filters as persist_upload_filters, save_template as persist_upload_template, staged_rows,
     templates as list_upload_templates, mark_preview as persist_upload_preview, confirm as confirm_file_upload,
@@ -49,14 +51,14 @@ from crm_core.account_profile import ORGANIZATION_TYPES
 
 
 bp = Blueprint("source_ops", __name__)
-MAX_UPLOAD = 25 * 1024 * 1024
+MAX_UPLOAD = 50 * 1024 * 1024
 MAX_API_REQUEST = 2 * 1024 * 1024
 
 
-@bp.before_request
+@bp.before_app_request
 def limit_upload_request_size():
-    # Keep the larger multipart limit scoped to the file endpoint.
-    if request.endpoint == "source_ops.upload":
+    # Run before app-level CSRF form parsing while keeping non-upload and anonymous requests capped at 12 MiB.
+    if request.endpoint == "source_ops.upload" and session.get("user_id"):
         request.max_content_length = MAX_UPLOAD + 2 * 1024 * 1024
 
 
@@ -91,8 +93,49 @@ def _upload_content(upload):
     filename = Path(upload.filename).name
     content = upload.stream.read(MAX_UPLOAD + 1)
     if len(content) > MAX_UPLOAD:
-        raise ValueError("Use a CSV or Excel file no larger than 25 MiB.")
+        raise ValueError("Use a CSV, Excel or JSON file no larger than 50 MiB.")
     return filename, content
+
+
+def _json_rows(content):
+    try:
+        text = content.decode("utf-8-sig")
+        del content
+        data = json.loads(text)
+        del text
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        raise ValueError("Could not read this JSON file.") from None
+    if not isinstance(data, list) or not data:
+        raise ValueError("The JSON file must contain a non-empty list of record objects.")
+    header_folds = {}
+    rows = []
+    for row_number, record in enumerate(data, 1):
+        if not isinstance(record, dict):
+            raise ValueError(f"Record {row_number} in the JSON file must be an object.")
+        if not any(_cell(value) for value in record.values()):
+            continue
+        if len(rows) >= MAX_FILE_ROWS:
+            raise ValueError(f"Use no more than {MAX_FILE_ROWS:,} non-empty data rows.")
+        normalized_row = {}
+        for raw_key, value in record.items():
+            header = _cell(raw_key)
+            if not header:
+                raise ValueError(f"Use unique, non-empty headers with no more than {MAX_FILE_COLUMNS} columns.")
+            folded = header.casefold()
+            existing = header_folds.get(folded)
+            if existing is None:
+                if len(header_folds) >= MAX_FILE_COLUMNS:
+                    raise ValueError(f"Use unique, non-empty headers with no more than {MAX_FILE_COLUMNS} columns.")
+                header_folds[folded] = header
+            elif existing != header:
+                raise ValueError(f"Use unique, non-empty headers with no more than {MAX_FILE_COLUMNS} columns.")
+            if isinstance(value, (dict, list)):
+                raise ValueError(f"Row {row_number} contains nested objects or arrays; flatten columns first.")
+            normalized_row[header] = value
+        rows.append((row_number, normalized_row))
+    if not rows or not header_folds:
+        raise ValueError("The file has no data rows.")
+    return list(header_folds.values()), rows
 
 
 def _workbook_sheets(filename, content):
@@ -128,9 +171,12 @@ def _uploaded_rows(upload, selected_sheet=None):
     if suffix == ".csv":
         rows = _file_rows(csv.reader(io.StringIO(content.decode("utf-8-sig"))))
         return filename, "", list(rows[0][1]), rows, digest
+    if suffix == ".json":
+        headers, rows = _json_rows(content)
+        return filename, "", headers, rows, digest
     sheets = _workbook_sheets(filename, content)
     if not sheets:
-        raise ValueError("Choose a .csv, .xlsx or .xls file.")
+        raise ValueError("Choose a .csv, .xlsx, .xls or .json file.")
     if selected_sheet not in sheets:
         if len(sheets) == 1:
             selected_sheet = sheets[0]
@@ -173,7 +219,7 @@ def _uploaded_rows(upload, selected_sheet=None):
             return filename, selected_sheet, list(rows[0][1]), rows, digest
         finally:
             workbook.release_resources()
-    raise ValueError("Choose a .csv, .xlsx or .xls file.")
+    raise ValueError("Choose a .csv, .xlsx, .xls or .json file.")
 
 
 def _verify_workbook_xml(zipped):
@@ -277,6 +323,29 @@ def _history_page_size():
     return size if size in {25, 50, 100} else 25
 
 
+def _saved_directory_policy(connection):
+    return saved_source_policy(connection, "directory", DEFAULT_DIRECTORY_POLICY)
+
+
+def _save_directory_policy_form(connection, form):
+    store = SqlSourceRuns(connection)
+    defaults = _saved_directory_policy(connection)
+    policy = source_runs.listing_policy(
+        defaults,
+        form.get("min_members", defaults["min_members"]),
+        {field: form.get(field) for field in ("types", "include", "exclude")},
+    )
+    before = store.saved_policy("directory")
+    changed = before != policy
+    if changed or before is None:
+        store.save_policy("directory", policy)
+    if changed:
+        store.record(g.crm_user["id"], "source_policy_changed", {
+            "source": "directory", "before": before, "after": policy,
+        })
+    return policy
+
+
 def _file_upload_preview(connection, run_id, filters=None):
     config = file_upload_config(connection, run_id)
     if config is None:
@@ -284,12 +353,16 @@ def _file_upload_preview(connection, run_id, filters=None):
     run = _run_details(connection, run_id)
     filters = validate_filters(config["filters"] if filters is None else filters, config["headers"])
     repository = FileUploadPreviewStore(connection)
+    directory_policy = _saved_directory_policy(connection) if run["source_slug"] == "directory" else None
 
     result = preview_rows(
         staged_rows(connection, run_id), config["mapping"], config["defaults"], config["keep_columns"], filters,
         lambda payload: evaluate_intake(repository, run["source_slug"], payload, preview=True),
         run_id=run_id, source_slug=run["source_slug"],
         content_sha256=config["content_sha256"], sheet_name=config["sheet_name"],
+        policy_reason=(lambda raw, payload: directory_upload_policy_reason(raw, payload, directory_policy))
+        if directory_policy is not None else None,
+        domain_blocked=repository.organization_blocked if directory_policy is not None else None,
     )
     source_slug = run["source_slug"]
     counts = dict(result["counts"])
@@ -314,15 +387,16 @@ def index():
                                       size=_history_page_size(), page=request.args.get("page", 1, type=int))
     promotion_modes = {item["slug"]: get_promotion(connection, item["slug"])
                        for item in sources if item["adapter"] == "external"}
-    directory = connectors.get("directory")
-    defaults = _saved_source_policy(connection, "directory", directory) if directory is not None else None
+    defaults = _saved_directory_policy(connection)
+    directory_latest = store.latest_source_run_summary("directory")
     return render_template("sources.html", sources=sources, runs=runs, search=search, source_filter=source,
                            state=state, order="ASC" if oldest else "DESC", directory_defaults=defaults,
+                           directory_latest=directory_latest,
                            saved_exports=connectors, health_events=store.health_events(), promotion_modes=promotion_modes,
                            pagination=pagination,
-                           upload_sources=[item for item in sources if item["adapter"] in {"upload", "external"}],
+                           upload_sources=[item for item in sources if item["adapter"] in {"upload", "external", "directory"}],
                            upload_templates={item["slug"]: list_upload_templates(connection, item["slug"])
-                                             for item in sources if item["adapter"] in {"upload", "external"}})
+                                             for item in sources if item["adapter"] in {"upload", "external", "directory"}})
 
 
 @bp.get("/sources/runs/<int:run_id>")
@@ -367,7 +441,9 @@ def run_detail(run_id):
     return render_template("sources_run.html", run=run, rows=rendered_rows, counts=counts,
                            full_import=full_import, search=search, result_filter=result_filter,
                            order="DESC" if newest else "ASC", connector_available=_connector_available(run),
-                           directory_policy=json.loads(full_import["policy_json"]) if full_import else None,
+                           directory_policy=json.loads(full_import["policy_json"]) if full_import else (
+                               _saved_directory_policy(connection) if upload_config and run["source_slug"] == "directory" else None
+                           ),
                            pagination=pagination, upload_config=upload_config,
                            upload_templates=list_upload_templates(connection, run["source_slug"]) if upload_config else [],
                            upload_field_labels=FIELD_LABELS,
@@ -424,11 +500,11 @@ def upload():
     try:
         incoming = request.files.get("source_file")
         if not incoming or not incoming.filename:
-            raise ValueError("Choose a CSV, XLSX or XLS file.")
+            raise ValueError("Choose a CSV, XLSX, XLS or JSON file.")
         filename, sheet_name, headers, rows, digest = _uploaded_rows(incoming, request.form.get("sheet_name"))
     except (BadZipFile, InvalidFileException, UnicodeError, csv.Error, ValueError, ParseError, expat.ExpatError,
             OSError, KeyError, IndexError, RuntimeError) as exc:
-        flash(str(exc) if type(exc) is ValueError else "Could not read this CSV or Excel file.", "error")
+        flash(str(exc) if type(exc) is ValueError else "Could not read this CSV, Excel or JSON file.", "error")
         return redirect(url_for("source_ops.index"), code=303)
     except ImportError:
         flash("Legacy .xls support is unavailable on this server. Install the configured xlrd dependency.", "error")
@@ -446,17 +522,21 @@ def upload():
                 source_slug = register_upload_source(connection, request.form.get("source_name", ""))
             else:
                 source = read_upload_source(connection, source_choice)
-                if source is None or source["adapter"] not in {"upload", "external"}:
+                if source is None or source["adapter"] not in {"upload", "external", "directory"}:
                     abort(400, "Choose an upload source or create a new file-upload source.")
                 source_slug = source["slug"]
+            if source_slug == "directory":
+                ensure_directory_template(connection, g.crm_user["id"])
             saved_templates = list_upload_templates(connection, source_slug)
             template_name = request.form.get("template_name", "")
             template = next((item for item in saved_templates if item["template_name"] == template_name), None)
             if template is None and saved_templates and not template_name:
                 template = saved_templates[0]
-            mapping = suggest_mapping(headers, template["mapping"] if template else None)
+            candidate_keep = [header for header in (template["keep_columns"] if template else []) if header in headers]
+            mapping = suggest_mapping(headers, template["mapping"] if template else None, keep_columns=candidate_keep)
             defaults = validate_defaults(template["defaults"] if template else {})
-            keep_columns = template["keep_columns"] if template else []
+            mapped_headers = set(mapping.values())
+            keep_columns = [header for header in candidate_keep if header not in mapped_headers]
             duplicate = matching_content(connection, digest)
             run_id = SqlSourceRuns(connection).stage_file_upload(
                 source_slug, filename, rows, actor_id=g.crm_user["id"], digest=digest, sheet_name=sheet_name,
@@ -524,6 +604,10 @@ def preview_upload(run_id):
             config = file_upload_config(connection, run_id)
             if config is None or run["state"] in {"queued", "running"}:
                 abort(409, "This upload cannot be previewed while its worker is active.")
+            if run["source_slug"] == "directory" and any(
+                field in request.form for field in ("types", "min_members", "include", "exclude")
+            ):
+                _save_directory_policy_form(connection, request.form)
             filters = []
             for index in (1, 2):
                 column = request.form.get(f"filter_{index}_column", "")
@@ -547,6 +631,32 @@ def preview_upload(run_id):
     except ValueError as error:
         flash(str(error), "error")
     return redirect(url_for("source_ops.run_detail", run_id=run_id), code=303)
+
+
+@bp.post("/sources/directory/policy")
+def save_directory_policy():
+    connection = _admin_db()
+    try:
+        with transaction(connection):
+            _admin_db(connection)
+            _save_directory_policy_form(connection, request.form)
+            run_ids = configured_upload_run_ids(connection, "directory")
+            store = SqlSourceRuns(connection)
+            for run_id in run_ids:
+                preview, _config, source_slug = _file_upload_preview(connection, run_id)
+                store.record(g.crm_user["id"], "source_upload_previewed", {
+                    "run_id": run_id, "source_slug": source_slug,
+                    "selected_count": sum(1 for _row, (_category, _detail, selected) in preview["rows"].items() if selected),
+                    "filtered_count": preview["filtered"], "preview_counts": preview["counts"],
+                })
+    except ValueError as error:
+        flash(str(error), "error")
+        return redirect(url_for("source_ops.index"), code=303)
+    if run_ids:
+        flash(f"Directory promotion filter saved. Re-evaluated {len(run_ids)} staged run(s) ready for confirmation.", "success")
+    else:
+        flash("Directory promotion filter saved.", "success")
+    return redirect(url_for("source_ops.index"), code=303)
 
 
 @bp.post("/sources/<slug>/queue")

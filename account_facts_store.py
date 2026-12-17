@@ -45,7 +45,9 @@ def _evidence(connection, account_ids):
         FROM source_records r JOIN selected ON selected.id = r.account_id
         UNION ALL
         SELECT e.account_id,
-               CASE WHEN e.source_slug = 'cvent' AND e.external_id LIKE ? THEN 'cvent_roster' ELSE 'upload' END,
+               CASE WHEN e.source_slug = 'cvent' AND e.external_id LIKE ? THEN 'cvent_roster'
+                    WHEN e.source_slug = 'directory' THEN 'directory'
+                    ELSE 'upload' END,
                e.external_id,
                e.payload_json
         FROM imported_source_evidence e JOIN selected ON selected.id = e.account_id

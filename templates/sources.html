@@ -24,7 +24,10 @@
           {% elif source.adapter == 'external' %}
             <p>API ID <code>{{ source.slug }}</code> · {{ 'Key active' if source.key_active else 'Key revoked' }}</p>
           {% else %}
-            <p>CSV, XLSX and XLS uploads</p>
+            <p>CSV, XLSX, XLS and JSON uploads</p>
+          {% endif %}
+          {% if source.slug == 'directory' and directory_latest %}
+            <p class="directory-latest-counts">Latest run #{{ directory_latest.run_id }} ({{ directory_latest.input_name }} - {{ label(directory_latest.state) }}): {{ directory_latest.staged }} staged · {{ directory_latest.created }} promoted · {{ directory_latest.merged }} merged with existing · {% if directory_latest.unchanged %}{{ directory_latest.unchanged }} unchanged · {% endif %}{{ directory_latest.suppressed }} suppressed · {{ directory_latest.not_promoted }} not promoted{% if directory_latest.filtered or directory_latest.duplicate or directory_latest.invalid or directory_latest.review or directory_latest.awaiting %} ({{ directory_latest.filtered }} filtered, {{ directory_latest.duplicate }} duplicate, {{ directory_latest.invalid }} invalid, {{ directory_latest.review }} review{% if directory_latest.awaiting %}, {{ directory_latest.awaiting }} awaiting confirmation{% endif %}){% endif %}</p>
           {% endif %}
         </div>
         {% if saved_source and source.slug in saved_exports %}
@@ -112,18 +115,33 @@
 </section>
 {% endif %}
 
+{% if directory_defaults %}
+<section class="source-panel workflow-section" aria-labelledby="directory-policy-heading">
+  <header class="panel-header"><h2 id="directory-policy-heading">Directory of Associations promotion filter</h2></header>
+  <form class="workflow-form workflow-panel-body" method="post" action="{{ url_for('source_ops.save_directory_policy') }}">
+    {{ csrf() }}
+    <p>Control which Directory listings qualify for promotion. Excluded categories always take priority over included categories, and non-qualifying rows stay in staging so you can re-evaluate them after updating these rules.</p>
+    <label>Listing types, separated by commas <input name="types" value="{{ directory_defaults.types|join(', ') }}"></label>
+    <label>Minimum members <input type="number" name="min_members" min="1" max="100000000" value="{{ directory_defaults.min_members }}" required></label>
+    <label>Include category terms <input name="include" value="{{ directory_defaults.include|join(', ') }}"></label>
+    <label>Exclude category terms <input name="exclude" value="{{ directory_defaults.exclude|join(', ') }}"></label>
+    <div><button class="button" type="submit">Save filter and re-evaluate staged runs</button></div>
+  </form>
+</section>
+{% endif %}
+
 <section class="source-panel workflow-section" aria-labelledby="sources-upload-heading">
   <header class="panel-header"><h2 id="sources-upload-heading">Upload organizations and contacts</h2></header>
-  <p class="workflow-panel-body">Upload CSV, XLSX or XLS files up to 25 MiB with up to 50,000 non-empty data rows per sheet. Excel formulas are read as saved values and are never run. A workbook with more than one sheet asks you to choose one.</p>
+  <p class="workflow-panel-body">Upload CSV, XLSX, XLS or JSON files up to 50 MiB with up to 50,000 non-empty data rows per sheet. Excel formulas are read as saved values and are never run. A workbook with more than one sheet asks you to choose one.</p>
   <p class="workflow-panel-body">The file is staged first. Review or edit the column mapping, then calculate the preview before confirming promotion.</p>
   <form class="workflow-filters" method="post" enctype="multipart/form-data" action="{{ url_for('source_ops.upload') }}">
     {{ csrf() }}
     <label>Import source <select name="source_slug">
-      {% for source in upload_sources %}<option value="{{ source.slug }}">{{ source.name }}</option>{% endfor %}
+      {% for source in upload_sources %}<option value="{{ source.slug }}"{% if source.slug == 'upload' %} selected{% endif %}>{{ source.name }}</option>{% endfor %}
       <option value="__new__">Create a new file-upload source</option>
     </select></label>
     <label>New source name - used only when creating a source <input name="source_name" maxlength="100"></label>
-    <label>Source file <input type="file" name="source_file" accept=".csv,.xlsx,.xls" required></label>
+    <label>Source file <input type="file" name="source_file" accept=".csv,.xlsx,.xls,.json" required></label>
     <button class="button button-primary" type="submit">Upload and stage file</button>
   </form>
 </section>
@@ -156,7 +174,7 @@
         <div class="workflow-item-actions"><span class="workflow-badge{% if run.state == 'failed' %} is-blocked{% endif %}">{{ label(run.state) }}</span>
           <time datetime="{{ run.queued_at }}">{{ run.queued_at[:16]|replace('T', ' ') }} UTC</time>
         </div>
-        {% if run.staged_count is not none %}<p>{{ run.staged_count }} staged · {{ run.selected_count }} selected · {{ run.imported_count }} imported or unchanged · {{ run.skipped_count }} skipped</p>{% endif %}
+        {% if run.staged_count is not none %}<p>{{ run.staged_count }} staged · {{ run.selected_count }} selected · {{ run.created_count }} created · {{ run.merged_count }} merged · {{ run.imported_count }} imported or unchanged · {{ run.skipped_count }} skipped</p>{% endif %}
       </div>
     {% else %}
       <p class="empty-state">No runs match these filters.</p>

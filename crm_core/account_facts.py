@@ -59,6 +59,11 @@ UNKNOWN_VALUES = {"", "na", "none", "unknown", "unspecified", "notspecified", "n
                   "notprovided", "other"}
 VALID_REGIONS = {"india": "India", "us": "US", "europe": "Europe", "middleeast": "Middle East", "other": "Other"}
 EXACT_MEMBER_COUNT = re.compile(r"(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)")
+MEMBER_RANGE = re.compile(
+    r"^\s*(?P<low>\d{1,3}(?:,\d{3})+|\d+)\s*"
+    r"(?:\+|(?:-|–|—|\bto\b)\s*(?P<high>\d{1,3}(?:,\d{3})+|\d+))?\s*$",
+    re.IGNORECASE,
+)
 PLATFORM_PREFIX = "Registration platform - "
 
 
@@ -89,6 +94,29 @@ def _iso_countries():
 
 def business_day(observed, timezone_name):
     return observed.astimezone(ZoneInfo(timezone_name)).date()
+
+
+def parse_member_lower_bound(value):
+    """Return the non-negative lower bound for an exact count or range, or None when unusable."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if 0 <= value <= 100_000_000_000 else None
+    text = "" if value is None else str(value).strip()
+    if not text:
+        return None
+    match = MEMBER_RANGE.fullmatch(text)
+    if not match:
+        return None
+    low_digits = match["low"].replace(",", "")
+    if len(low_digits) > 12:
+        return None
+    low = int(low_digits)
+    if match["high"]:
+        high_digits = match["high"].replace(",", "")
+        if len(high_digits) > 12 or int(high_digits) < low:
+            return None
+    return low
 
 
 def verified_event_date(value):
@@ -215,12 +243,29 @@ def _member_counts(listings):
     return counts
 
 
+def _member_lower_bounds(records):
+    """Extract lower bounds only from uploaded R4-02 Directory records when no exact count exists."""
+    bounds = set()
+    for record in records:
+        if record.get("_file_upload") is not True or record.get("_upload_source_slug") != "directory":
+            continue
+        value = record.get("members")
+        bound = parse_member_lower_bound(value)
+        if type(bound) is int and 0 <= bound <= 2_147_483_647:
+            bounds.add(bound)
+    return bounds
+
+
 def _members(listings, uploaded=()):
     dir_counts = _member_counts(listings)
     if dir_counts:
         return next(iter(dir_counts)) if len(dir_counts) == 1 else None
     upload_counts = _member_counts(uploaded)
-    return next(iter(upload_counts)) if len(upload_counts) == 1 else None
+    if upload_counts:
+        return next(iter(upload_counts)) if len(upload_counts) == 1 else None
+    # Fall back to uploaded Directory member-band lower bounds only when no exact member figure exists.
+    dir_bounds = _member_lower_bounds(listings)
+    return next(iter(dir_bounds)) if len(dir_bounds) == 1 else None
 
 
 def derive_account_facts(*, observed_on, events, listings, qualification=None, cvent_roster=False, uploaded=()):

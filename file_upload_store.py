@@ -31,6 +31,8 @@ CREATE TABLE IF NOT EXISTS file_upload_runs (
     staged_count INTEGER NOT NULL DEFAULT 0,
     selected_count INTEGER NOT NULL DEFAULT 0,
     imported_count INTEGER NOT NULL DEFAULT 0,
+    created_count INTEGER NOT NULL DEFAULT 0,
+    merged_count INTEGER NOT NULL DEFAULT 0,
     skipped_count INTEGER NOT NULL DEFAULT 0,
     updated_at TEXT NOT NULL
 );
@@ -43,6 +45,7 @@ CREATE TABLE IF NOT EXISTS raw_records (
     preview_category TEXT NOT NULL DEFAULT '',
     detail TEXT NOT NULL DEFAULT '',
     result TEXT NOT NULL DEFAULT 'staged',
+    outcome TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (run_id, row_number)
 );
 CREATE INDEX IF NOT EXISTS raw_records_status ON raw_records(run_id, status, row_number);
@@ -90,6 +93,16 @@ def migrate_file_upload(connection):
     columns = {row[1] for row in connection.execute("PRAGMA table_info(raw_records)")}
     if "preview_category" not in columns:
         connection.execute("ALTER TABLE raw_records ADD COLUMN preview_category TEXT NOT NULL DEFAULT ''")
+    if "outcome" not in columns:
+        connection.execute("ALTER TABLE raw_records ADD COLUMN outcome TEXT NOT NULL DEFAULT ''")
+    upload_columns = {row[1] for row in connection.execute("PRAGMA table_info(file_upload_runs)")}
+    if "created_count" not in upload_columns:
+        connection.execute("ALTER TABLE file_upload_runs ADD COLUMN created_count INTEGER NOT NULL DEFAULT 0")
+    if "merged_count" not in upload_columns:
+        connection.execute("ALTER TABLE file_upload_runs ADD COLUMN merged_count INTEGER NOT NULL DEFAULT 0")
+    admin = connection.execute("SELECT id FROM users WHERE role = 'admin' AND active = 1 ORDER BY id LIMIT 1").fetchone()
+    if admin is not None:
+        ensure_directory_template(connection, admin["id"])
 
 
 def initialize(connection):
@@ -191,6 +204,29 @@ def save_template(connection, source_slug, template_name, mapping, defaults, kee
           actor_id, timestamp()))
 
 
+def ensure_directory_template(connection, actor_id):
+    """Idempotently seed the starter Directory upload template without overwriting Admin edits."""
+    from crm_core.file_uploads import DIRECTORY_DEFAULT_TEMPLATE, DIRECTORY_TEMPLATE_NAME
+
+    if not actor_id:
+        return
+    if not connection.execute("SELECT 1 FROM ingest_sources WHERE slug = 'directory'").fetchone():
+        return
+    connection.execute("""
+        INSERT INTO source_upload_templates(source_slug, template_name, mapping_json, defaults_json,
+                                            keep_columns_json, updated_by, updated_at)
+        VALUES ('directory', ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(source_slug, template_name) DO NOTHING
+    """, (
+        DIRECTORY_TEMPLATE_NAME,
+        compact(DIRECTORY_DEFAULT_TEMPLATE["mapping"]),
+        compact(DIRECTORY_DEFAULT_TEMPLATE["defaults"]),
+        compact(DIRECTORY_DEFAULT_TEMPLATE["keep_columns"]),
+        actor_id,
+        timestamp(),
+    ))
+
+
 def run_summary(connection, run_id):
     row = connection.execute("""
         SELECT f.run_id, r.source_slug, r.input_name, r.state
@@ -216,12 +252,16 @@ def matching_content(connection, digest, exclude_run_id=None):
 def mark_preview(connection, run_id, results, counts, samples, filters):
     fixed_categories = {"invalid", "duplicate", "suppressed", "review"}
     connection.executemany("""
-        UPDATE raw_records SET status = CASE WHEN status IN ('imported', 'unchanged') THEN status
-                                             ELSE ? END,
-            preview_category = ?, detail = ? WHERE run_id = ? AND row_number = ?
+        UPDATE raw_records
+        SET status = CASE WHEN status IN ('imported', 'unchanged') THEN status ELSE ? END,
+            preview_category = CASE WHEN status IN ('imported', 'unchanged') THEN preview_category ELSE ? END,
+            detail = CASE WHEN status IN ('imported', 'unchanged') THEN detail ELSE ? END,
+            outcome = CASE WHEN status IN ('imported', 'unchanged') THEN outcome ELSE '' END
+        WHERE run_id = ? AND row_number = ?
     """, ((category if selected or category in fixed_categories else "filtered",
            category,
-           detail if selected or category in fixed_categories else "Does not match the current promotion filters.",
+           detail if (selected or category in fixed_categories or (category == "filtered" and detail))
+           else "Does not match the current promotion filters.",
            run_id, row_number)
           for row_number, (category, detail, selected) in results.items()))
     connection.execute("""
@@ -229,6 +269,18 @@ def mark_preview(connection, run_id, results, counts, samples, filters):
             configured = 1, selected_count = ?, updated_at = ? WHERE run_id = ?
     """, (compact(counts), compact(samples), compact(filters), sum(1 for _row, (_category, _detail, selected) in results.items() if selected),
           timestamp(), run_id))
+
+
+def configured_upload_run_ids(connection, source_slug):
+    """Return configured upload runs that are idle and safe to re-preview."""
+    rows = connection.execute("""
+        SELECT f.run_id
+        FROM file_upload_runs f
+        JOIN source_runs r ON r.id = f.run_id
+        WHERE r.source_slug = ? AND f.configured = 1 AND r.state IN ('ready', 'complete', 'partial', 'failed')
+        ORDER BY f.run_id DESC
+    """, (source_slug,)).fetchall()
+    return [row["run_id"] for row in rows]
 
 
 def save_mapping(connection, run_id, mapping, defaults, keep_columns, actor_id):

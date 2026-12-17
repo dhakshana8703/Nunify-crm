@@ -291,10 +291,73 @@ class SqlSourceRuns:
         pagination = _page(total, size, page)
         order = "ASC" if oldest else "DESC"
         runs = self.connection.execute("""SELECT r.*, s.name AS source_name, f.staged_count,
-                                       f.selected_count, f.imported_count, f.skipped_count""" + query +
+                                       f.selected_count, f.imported_count, f.created_count,
+                                       f.merged_count, f.skipped_count""" + query +
                                        f" ORDER BY r.id {order} LIMIT ? OFFSET ?",
                                        (*params, size, (pagination["page"] - 1) * size)).fetchall()
         return runs, pagination
+
+    def latest_source_run_summary(self, source_slug):
+        """Return reconciled counts from the latest run for a source without discarding history."""
+        run = self.connection.execute("""
+            SELECT r.id, r.input_name, r.trigger, r.state, r.queued_at, r.finished_at,
+                   EXISTS(SELECT 1 FROM file_upload_runs f WHERE f.run_id = r.id) AS is_upload
+            FROM source_runs r
+            WHERE r.source_slug = ?
+            ORDER BY r.id DESC LIMIT 1
+        """, (source_slug,)).fetchone()
+        if run is None:
+            return None
+        run_id = run["id"]
+        if run["is_upload"]:
+            counts = self.connection.execute("""
+                SELECT COUNT(*) AS staged,
+                       SUM(CASE WHEN outcome = 'created' OR (outcome = '' AND result = 'imported' AND SUBSTR(detail, 1, 7) = 'Created') THEN 1 ELSE 0 END) AS created,
+                       SUM(CASE WHEN outcome = 'merged' OR (outcome = '' AND result = 'imported' AND SUBSTR(detail, 1, 7) <> 'Created') THEN 1 ELSE 0 END) AS merged,
+                       SUM(CASE WHEN outcome = 'unchanged' OR (outcome = '' AND result = 'unchanged') THEN 1 ELSE 0 END) AS unchanged,
+                       SUM(CASE WHEN status = 'suppressed' THEN 1 ELSE 0 END) AS suppressed,
+                       SUM(CASE WHEN status = 'filtered' THEN 1 ELSE 0 END) AS filtered,
+                       SUM(CASE WHEN status = 'duplicate' THEN 1 ELSE 0 END) AS duplicate,
+                       SUM(CASE WHEN status = 'invalid' THEN 1 ELSE 0 END) AS invalid,
+                       SUM(CASE WHEN status = 'review' THEN 1 ELSE 0 END) AS review,
+                       SUM(CASE WHEN status IN ('staged', 'new', 'merge') THEN 1 ELSE 0 END) AS awaiting
+                FROM raw_records
+                WHERE run_id = ?
+            """, (run_id,)).fetchone()
+        else:
+            counts = self.connection.execute("""
+                SELECT COUNT(*) AS staged,
+                       SUM(CASE WHEN result = 'imported' AND SUBSTR(COALESCE(detail, ''), 1, 7) = 'Created' THEN 1 ELSE 0 END) AS created,
+                       SUM(CASE WHEN result = 'imported' AND SUBSTR(COALESCE(detail, ''), 1, 7) <> 'Created' THEN 1 ELSE 0 END) AS merged,
+                       SUM(CASE WHEN result = 'unchanged' THEN 1 ELSE 0 END) AS unchanged,
+                       SUM(CASE WHEN result = 'suppressed' THEN 1 ELSE 0 END) AS suppressed,
+                       0 AS filtered,
+                       0 AS duplicate,
+                       SUM(CASE WHEN result = 'invalid' THEN 1 ELSE 0 END) AS invalid,
+                       SUM(CASE WHEN result = 'review' THEN 1 ELSE 0 END) AS review,
+                       SUM(CASE WHEN result = 'staged' THEN 1 ELSE 0 END) AS awaiting
+                FROM source_run_rows
+                WHERE run_id = ?
+            """, (run_id,)).fetchone()
+        summary = {
+            key: int(counts[key] or 0)
+            for key in ("staged", "created", "merged", "unchanged", "suppressed",
+                        "filtered", "duplicate", "invalid", "review", "awaiting")
+        }
+        summary.update({
+            "run_id": run_id,
+            "input_name": run["input_name"],
+            "trigger": run["trigger"],
+            "state": run["state"],
+            "queued_at": run["queued_at"],
+            "finished_at": run["finished_at"],
+            "promoted": summary["created"] + summary["merged"],
+            "not_promoted": (
+                summary["filtered"] + summary["duplicate"] + summary["invalid"]
+                + summary["review"] + summary["awaiting"]
+            ),
+        })
+        return summary
 
     def health_events(self):
         return self.connection.execute("""

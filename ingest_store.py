@@ -246,7 +246,8 @@ def account_sources(connection, account_ids=None):
 def evidence_for_account(connection, account_id):
     rows = connection.execute("""
         SELECT e.*, s.name AS source_name FROM imported_source_evidence e
-        JOIN ingest_sources s ON s.slug = e.source_slug WHERE e.account_id = ?
+        JOIN ingest_sources s ON s.slug = e.source_slug
+        WHERE e.account_id = ? AND e.source_slug <> 'directory'
         ORDER BY e.observed_at DESC, e.id DESC
     """, (account_id,)).fetchall()
     return [dict(row, raw=json.loads(row["payload_json"])) for row in rows]

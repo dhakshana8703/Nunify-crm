@@ -4,6 +4,7 @@ import json
 from collections import Counter, defaultdict
 from pathlib import Path
 
+from crm_core.directory_fields import DEFAULT_DIRECTORY_POLICY
 from directory_source import RAW_FIELDS, _location, listing_research
 from organization_identity import (
     organization_host as _website_host,
@@ -15,18 +16,7 @@ from source_identity import directory_listing_key as _listing_key
 
 
 FILE_NAME = "all_associations.json"
-DEFAULT_POLICY = {
-    "types": ["International", "National", "State"],
-    "min_members": 1000,
-    "include": [
-        "professional", "trade", "medical", "medicine", "healthcare", "industry", "industrial",
-        "business", "technology", "finance", "financial", "legal", "engineering", "education",
-    ],
-    "exclude": [
-        "club", "clubs", "alumni", "fraternity", "sorority", "ymca", "ywca",
-        "local", "hobby", "religion", "religious", "support group", "support groups",
-    ],
-}
+DEFAULT_POLICY = DEFAULT_DIRECTORY_POLICY
 
 
 def _record(row):

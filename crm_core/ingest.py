@@ -7,6 +7,7 @@ from typing import Protocol
 
 from crm_core.account_identity import corroborated_account
 from crm_core.account_profile import organization_type_or_unknown
+from crm_core.directory_fields import directory_policy_reason
 from crm_core.file_uploads import validation_reason as upload_validation_reason
 from organization_identity import (
     is_platform_domain, normalize_dns_hostname, normalized_words, organization_host, root_domain,
@@ -63,13 +64,14 @@ def _apply_saved(repository, source, row, details, existing, account_id, name, d
             return "imported", "Eligible to link to the existing account."
         return "imported", "Eligible to create an account."
 
+    created_account = account_id is None
     if account_id is None:
         account_id = repository.create_account(name, domain, organization_type)
         if account_id is None:
             kind = "event" if source == "cvent" else "listing"
             return "review", f"An existing account identity conflicts with this {kind}."
     if repository.save_record(source, row, account_id, details):
-        return "imported", "Linked to the organization."
+        return "imported", "Created a new organization." if created_account else "Merged into the existing organization."
     return "unchanged", "Source record already imported."
 
 
@@ -136,21 +138,9 @@ def _cvent(repository, row, promote):
 
 
 def _listing_filter_reason(details, policy):
-    kind = normalized_words(details["listing_type"])
-    if kind not in {normalized_words(value) for value in policy["types"]}:
-        return "Association type is outside the current promotion filter."
-    member_count = MEMBERS.match(str(details["members"] or ""))
-    count_digits = member_count[1].replace(",", "") if member_count else ""
-    if not count_digits or len(count_digits) > 12 or int(count_digits) < policy["min_members"]:
-        return "Membership is missing or below the current promotion minimum."
-    category = f" {normalized_words(details['category'])} "
-
-    def matches(terms):
-        return any(phrase and f" {phrase} " in category for phrase in map(normalized_words, terms))
-
-    if matches(policy["exclude"]) or (policy["include"] and not matches(policy["include"])):
-        return "Directory category is outside the current promotion filter."
-    return ""
+    return directory_policy_reason(
+        details.get("listing_type"), details.get("members"), details.get("category"), policy,
+    )
 
 
 def _directory(repository, row, policy, promote):
@@ -302,6 +292,7 @@ def evaluate_intake(repository: SourceRepository, source, payload, *, preview=Fa
         action = "Matches an existing account." if account_id else "Would create an account."
         return "staged", " ".join(part for part in (action, contact_note) if part)
 
+    created_account = account_id is None
     if account_id is None:
         if not name or not root_domain(domain):
             return "review", "This row needs both an organization name and a verified domain before a new account can be created."
@@ -325,4 +316,4 @@ def evaluate_intake(repository: SourceRepository, source, payload, *, preview=Fa
         repository.save_contact(account_id, contact)
     if contact_note:
         return "review", "Account evidence linked. " + contact_note
-    return "imported", "Linked to the organization."
+    return "imported", "Created a new organization." if created_account else "Merged into the existing organization."

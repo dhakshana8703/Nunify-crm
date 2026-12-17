@@ -70,7 +70,8 @@ def connector_available(run, attached):
 
 def listing_policy(defaults, minimum, categories):
     try:
-        minimum = int(minimum)
+        cleaned_min = str(minimum).replace(",", "").strip() if not isinstance(minimum, bool) else ""
+        minimum = int(cleaned_min)
         if not 1 <= minimum <= 100_000_000:
             raise ValueError
     except (TypeError, ValueError) as error:

@@ -111,20 +111,35 @@ class SourceWorkerStore:
         return self.connection.execute(query, params).fetchall()
 
     def save_file_upload_results(self, results):
+        normalized = []
+        for entry in results:
+            if len(entry) == 6:
+                normalized.append(entry)
+            else:
+                run_id, row_number, result, detail, status = entry
+                if result == "imported":
+                    outcome = "created" if str(detail or "").startswith("Created") else "merged"
+                elif result == "unchanged":
+                    outcome = "unchanged"
+                else:
+                    outcome = status
+                normalized.append((run_id, row_number, result, detail, status, outcome))
         self.connection.executemany("""
-            UPDATE raw_records SET status = ?, result = ?, detail = ?
+            UPDATE raw_records SET status = ?, result = ?, detail = ?, outcome = ?
             WHERE run_id = ? AND row_number = ?
-        """, ((status, result, detail, run_id, row_number)
-              for run_id, row_number, result, detail, status in results))
-        run_ids = {run_id for run_id, *_rest in results}
+        """, ((status, result, detail, outcome, run_id, row_number)
+              for run_id, row_number, result, detail, status, outcome in normalized))
+        run_ids = {run_id for run_id, *_rest in normalized}
         for run_id in run_ids:
             self.connection.execute("""
                 UPDATE file_upload_runs SET
+                    created_count = (SELECT COUNT(*) FROM raw_records WHERE run_id = ? AND outcome = 'created'),
+                    merged_count = (SELECT COUNT(*) FROM raw_records WHERE run_id = ? AND outcome = 'merged'),
                     imported_count = (SELECT COUNT(*) FROM raw_records WHERE run_id = ? AND result IN ('imported', 'unchanged')),
                     skipped_count = (SELECT COUNT(*) FROM raw_records WHERE run_id = ?
                                      AND status IN ('filtered', 'duplicate', 'invalid', 'suppressed', 'review')),
                     updated_at = ? WHERE run_id = ?
-            """, (run_id, run_id, timestamp(), run_id))
+            """, (run_id, run_id, run_id, run_id, timestamp(), run_id))
 
     def remember_file_progress(self, run_id, cursor, lease_until):
         self.connection.execute("UPDATE file_upload_runs SET last_row = ?, updated_at = ? WHERE run_id = ?",
