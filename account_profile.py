@@ -15,7 +15,9 @@ bp = Blueprint("account_profile", __name__)
 
 
 def context(connection, account, listings):
-    qualification, cvent = SqlAccountProfile(connection).evidence(account["id"])
+    profile_store = SqlAccountProfile(connection)
+    qualification, cvent = profile_store.evidence(account["id"])
+    crawl_platform = profile_store.has_crawl_platform(account["id"])
     profile = describe_profile(listings, qualification, cvent=cvent)
     profile.update(events_per_year=None, region=None, cvent_confirmed=cvent,
                    website_host=normalize_dns_hostname(account["domain"] or ""))
@@ -37,7 +39,10 @@ def context(connection, account, listings):
                 isinstance(item, dict) and str(item.get("label", "")).startswith("Registration platform - ")
                 for item in ((qualification or {}).get("signals") or ())
             )
-            label = "Detected in saved website evidence" if has_qual_platform else "Detected in saved upload evidence"
+            if crawl_platform and not has_qual_platform:
+                label = "Detected by website crawl"
+            else:
+                label = "Detected in saved website evidence" if has_qual_platform else "Detected in saved upload evidence"
         profile.update(platform=labels[platform], platform_confidence=label,
                        cvent_confirmed=cvent or (platform == "cvent" and confidence == "confirmed"),
                        country=account["country"], region=account["region"],

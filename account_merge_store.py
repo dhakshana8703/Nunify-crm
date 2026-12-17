@@ -13,7 +13,7 @@ from workflow_store import audit, timestamp
 REPOINT_TABLES = (
     "source_records", "imported_source_evidence", "source_review_decisions", "people", "activities", "tasks",
     "audit_events", "coverages", "handoffs", "credit_jobs", "credit_ledger",
-    "account_sources", "account_attributes",
+    "account_sources", "account_attributes", "account_signals", "event_orgs",
 )
 HISTORY_TABLES = (*REPOINT_TABLES, "account_work", "qualifications", "qualification_job_accounts")
 
@@ -67,13 +67,14 @@ class SqlAccountMergeStore:
         witness = self.history([winner, *losers])
         for table in REPOINT_TABLES:
             if plan["counts"][table]:
-                if table in {"account_sources", "account_attributes"}:
+                if table in {"account_sources", "account_attributes", "account_signals", "event_orgs"}:
                     continue
                 self.connection.execute(
                     f"UPDATE {table} SET account_id = ? WHERE account_id IN (SELECT value FROM json_each(?))",
                     (winner, json.dumps(losers)),
                 )
         self._repoint_upload_history(winner, losers)
+        self._repoint_crawl_evidence(winner, losers)
         self._merge_allocations(winner, plan["allocation"])
         if table_exists(self.connection, "assignments"):
             at = timestamp(observed)
@@ -126,6 +127,45 @@ class SqlAccountMergeStore:
             """, (winner, ids))
             self.connection.execute("DELETE FROM account_attributes WHERE account_id IN (SELECT value FROM json_each(?))",
                                    (ids,))
+
+    def _repoint_crawl_evidence(self, winner, losers):
+        ids = json.dumps(losers)
+        if not losers:
+            return
+        if table_exists(self.connection, "account_signals"):
+            self.connection.execute("""
+                INSERT INTO account_signals(
+                    account_id, signal_type, signal_value, detail_json, evidence_url, observed_at, confidence, source
+                )
+                SELECT ?, signal_type, signal_value, detail_json, evidence_url, observed_at, confidence, source
+                FROM account_signals WHERE account_id IN (SELECT value FROM json_each(?))
+                ON CONFLICT DO NOTHING
+            """, (winner, ids))
+            self.connection.execute("DELETE FROM account_signals WHERE account_id IN (SELECT value FROM json_each(?))",
+                                   (ids,))
+        if table_exists(self.connection, "event_orgs"):
+            self.connection.execute("""
+                INSERT INTO event_orgs(event_id, account_id, role)
+                SELECT event_id, ?, role
+                FROM event_orgs WHERE account_id IN (SELECT value FROM json_each(?))
+                ON CONFLICT DO NOTHING
+            """, (winner, ids))
+            self.connection.execute("DELETE FROM event_orgs WHERE account_id IN (SELECT value FROM json_each(?))",
+                                   (ids,))
+        account_cols = {row["name"] for row in self.connection.execute("PRAGMA table_info(accounts)")}
+        if "website_crawled_at" in account_cols:
+            latest = self.connection.execute(f"""
+                SELECT MAX(website_crawled_at) AS crawled_at
+                FROM accounts
+                WHERE id = ? OR id IN (SELECT value FROM json_each(?))
+            """, (winner, ids)).fetchone()
+            if latest and latest["crawled_at"]:
+                self.connection.execute("""
+                    UPDATE accounts
+                    SET website_crawled_at = ?,
+                        website_crawl_status = CASE WHEN website_crawl_status = '' THEN 'ok' ELSE website_crawl_status END
+                    WHERE id = ? AND (website_crawled_at IS NULL OR website_crawled_at < ?)
+                """, (latest["crawled_at"], winner, latest["crawled_at"]))
 
     def _merge_allocations(self, winner, allocation):
         if allocation is None:

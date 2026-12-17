@@ -9,10 +9,12 @@ from html.parser import HTMLParser
 from flask import Blueprint, Response, abort, current_app, flash, redirect, render_template, request, url_for
 
 from crm_core.growth import (
-    DEFAULT_RULES, QUALIFICATION_BATCH_SIZE, QUALIFICATION_SCOPES, GrowthConflict, GrowthInvalid, GrowthMissing, GrowthRestricted,
-    account_credit_access, add_suppression_rules, audited_source_report, change_daily_quota, change_qualification_rules,
-    enrich_next, fit_satisfies, local_day, manual_qualification, queue_enrichment, queue_qualification_job,
-    remove_suppression_rule, request_enrichment, require_admin, retry_enrichment, retry_qualification_job, run_qualification_batch,
+    CRAWL_BATCH_SIZE, DEFAULT_RULES, QUALIFICATION_BATCH_SIZE, QUALIFICATION_SCOPES, WEBSITE_CRAWL_KIND,
+    GrowthConflict, GrowthInvalid, GrowthMissing, GrowthRestricted, account_credit_access, add_suppression_rules,
+    audited_source_report, change_daily_quota, change_qualification_rules, crawl_single_account, enrich_next,
+    fit_satisfies, local_day, manual_qualification, queue_enrichment, queue_qualification_job,
+    queue_website_crawl_job, remove_suppression_rule, request_enrichment, require_admin, retry_enrichment,
+    retry_qualification_job, retry_website_crawl_job, run_qualification_batch, run_website_crawl_batch,
     repeatable_search_id, score_qualification, select_credit_job, unlock_unavailable,
 )
 from crm_core.hubspot_delivery import SafeHubSpotFailure
@@ -21,6 +23,7 @@ from crm_core.suppression_metadata import REASON_LABELS
 from growth_store import OfflineApollo, SqlGrowthStore, initialize
 from hubspot_sync_provider import HubSpotInboundProvider
 from hubspot_sync_store import SqlHubSpotSyncStore
+from website_crawler import crawl_account_website, crawl_batch_targets
 from worker_status import last_pass
 from workflow_store import utcnow
 from workflow_web import account_required, current_user_for_write, db, list_params, now, staff_required, submitted
@@ -92,6 +95,25 @@ def qualify_batch(connection, *, clock=utcnow):
         return qualify(connection, account, **options)
 
     return run_qualification_batch(SqlGrowthStore(connection), scorer, clock=clock, limit=QUALIFICATION_BATCH_SIZE)
+
+
+def crawl_batch(connection, *, clock=utcnow, crawler=None, allow_private_hosts=False):
+    return run_website_crawl_batch(
+        SqlGrowthStore(connection),
+        crawler if crawler is not None else crawl_batch_targets,
+        clock=clock,
+        limit=CRAWL_BATCH_SIZE,
+        allow_private_hosts=allow_private_hosts,
+    )
+
+
+def crawl_context(connection, account_id):
+    store = SqlGrowthStore(connection)
+    return {
+        "summary": store.account_crawl_summary(account_id),
+        "signals": store.account_signals(account_id),
+        "events": store.account_events(account_id),
+    }
 
 
 def meets_fit(connection, account_id, config):
@@ -175,14 +197,25 @@ def index():
     context = list_params(rows, lambda row: f"{row['name']} {row['actor']} {row['state']}", {
         "recent": lambda row: -row["id"], "account": lambda row: row["name"].casefold(),
     }, "recent")
+    all_jobs = [dict(row) for row in store.qualification_jobs()]
+    scoring_jobs = [job for job in all_jobs if job.get("job_kind", "qualification") == "qualification"]
+    crawl_jobs = []
+    for job in all_jobs:
+        if job.get("job_kind") == WEBSITE_CRAWL_KIND:
+            job["failed_outcomes"] = [
+                item for item in store.job_account_outcomes(job["id"])
+                if item["status"] in {"failed", "partial"}
+            ]
+            crawl_jobs.append(job)
     return render_template(
         "operations.html", **context, selected=selected, workload=store.workload(observed),
         apollo=apollo_web_status(),
         last_worker_pass=last_pass(connection),
         coverage=store.coverage(local_day(viewer, observed).isoformat()), config=store.rules(),
         funnel=store.source_funnel(viewer["id"] if viewer["role"] == "manager" else None),
-        qualification_jobs=store.qualification_jobs(),
-        qualification_scopes=QUALIFICATION_SCOPES, qualification_active=bool(store.active_qualification_job()),
+        qualification_jobs=scoring_jobs,
+        crawl_jobs=crawl_jobs,
+        qualification_scopes=QUALIFICATION_SCOPES, qualification_active=bool(store.any_active_qualification_job()),
     )
 
 
@@ -195,7 +228,7 @@ def queue_qualification():
     with _errors(), store.atomic():
         user = staff_required(connection=connection)
         job_id = queue_qualification_job(store, user, scope, now(), planning)
-    flash("Qualification queued." if job_id else "A qualification job is already active.",
+    flash("Qualification queued." if job_id else "A qualification or crawl job is already active.",
           "success" if job_id else "error")
     return redirect(url_for("growth_ops.index"), code=303)
 
@@ -208,6 +241,57 @@ def retry_qualification(job_id):
         user = staff_required(connection=connection)
         retry_qualification_job(store, user, job_id, now())
     return redirect(url_for("growth_ops.index"), code=303)
+
+
+@bp.post("/operations/crawl-jobs")
+def queue_crawl():
+    connection = db()
+    scope = request.form.get("scope", "all")
+    force_recrawl = request.form.get("force_recrawl") == "1"
+    planning = (current_app.config["PLANNING_MONTHS_MIN"], current_app.config["PLANNING_MONTHS_MAX"])
+    store = SqlGrowthStore(connection)
+    with _errors(), store.atomic():
+        user = staff_required(connection=connection)
+        job_id = queue_website_crawl_job(store, user, scope, now(), planning=planning, force_recrawl=force_recrawl)
+    flash("Website crawl queued." if job_id else "A qualification or crawl job is already active.",
+          "success" if job_id else "error")
+    return redirect(url_for("growth_ops.index"), code=303)
+
+
+@bp.post("/operations/crawl-jobs/<int:job_id>/retry")
+def retry_crawl(job_id):
+    connection = db()
+    store = SqlGrowthStore(connection)
+    with _errors(), store.atomic():
+        user = staff_required(connection=connection)
+        retry_website_crawl_job(store, user, job_id, now())
+    flash("Failed websites re-queued for crawl.", "success")
+    return redirect(url_for("growth_ops.index"), code=303)
+
+
+@bp.post("/accounts/<int:account_id>/crawl")
+def crawl_account(account_id):
+    connection = db()
+    store = SqlGrowthStore(connection)
+    force_recrawl = request.form.get("force_recrawl") == "1"
+    crawler_fn = current_app.config.get("WEBSITE_CRAWLER") or crawl_account_website
+    allow_private = bool(current_app.config.get("WEBSITE_ALLOW_PRIVATE_HOSTS", False))
+    with _errors():
+        user = staff_required(connection=connection)
+        account = account_required(account_id)
+        outcome = crawl_single_account(
+            store, user, account, crawler_fn, clock=now,
+            force_recrawl=force_recrawl, allow_private_hosts=allow_private,
+        )
+    if outcome["status"] == "skipped_fresh":
+        flash(outcome["message"], "error")
+    elif outcome["status"] == "ok":
+        flash(f"Website crawl complete ({len(outcome.get('signals') or ())} signals found).", "success")
+    elif outcome["status"] == "partial":
+        flash(f"Website crawl completed with subpage issues: {outcome.get('error')}", "error")
+    else:
+        flash(f"Website crawl failed: {outcome.get('error')}", "error")
+    return redirect(url_for("account_detail", account_id=account_id), code=303)
 
 
 def source_funnel(connection):

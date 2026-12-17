@@ -1,5 +1,6 @@
 """SQL adapters for qualification, outreach restrictions and enrichment."""
 
+import hashlib
 import json
 from decimal import Decimal
 
@@ -11,6 +12,7 @@ from credit_reporting_store import credit_sum_function
 from crm_core.credit_ledger import parse_credits
 from crm_core.growth import DEFAULT_RULES, candidate_apollo_id, local_day, repeatable_search_id
 from crm_store import table_exists
+from organization_identity import normalized_words
 from suppression_projection import refresh_account_suppression
 from workflow_store import (
     account_relation, account_rows, audit, save_suppression_rule, suppression_reason, suppression_rules,
@@ -26,6 +28,38 @@ CREATE TABLE IF NOT EXISTS qualifications (
     observed_at TEXT NOT NULL,
     override INTEGER CHECK (override IN (0, 1))
 );
+CREATE TABLE IF NOT EXISTS account_signals (
+    id INTEGER PRIMARY KEY,
+    account_id INTEGER NOT NULL REFERENCES accounts(id),
+    signal_type TEXT NOT NULL,
+    signal_value TEXT NOT NULL,
+    detail_json TEXT NOT NULL DEFAULT '{}',
+    evidence_url TEXT NOT NULL DEFAULT '',
+    observed_at TEXT NOT NULL,
+    confidence TEXT NOT NULL CHECK (confidence IN ('high', 'medium', 'low')),
+    source TEXT NOT NULL DEFAULT 'website_crawl',
+    UNIQUE (account_id, source, signal_type)
+);
+CREATE INDEX IF NOT EXISTS account_signals_account ON account_signals(account_id);
+CREATE TABLE IF NOT EXISTS events (
+    id INTEGER PRIMARY KEY,
+    identity_key TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    start_date TEXT,
+    end_date TEXT,
+    location TEXT NOT NULL DEFAULT '',
+    url TEXT NOT NULL DEFAULT '',
+    platform TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT 'website_crawl',
+    observed_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS event_orgs (
+    event_id INTEGER NOT NULL REFERENCES events(id),
+    account_id INTEGER NOT NULL REFERENCES accounts(id),
+    role TEXT NOT NULL DEFAULT 'host' CHECK (role IN ('host', 'client', 'producer', 'sponsor', 'venue')),
+    PRIMARY KEY (event_id, account_id, role)
+);
+CREATE INDEX IF NOT EXISTS event_orgs_account ON event_orgs(account_id);
 CREATE TABLE IF NOT EXISTS qualification_jobs (
     id INTEGER PRIMARY KEY,
     requested_by INTEGER NOT NULL REFERENCES users(id),
@@ -43,13 +77,25 @@ CREATE TABLE IF NOT EXISTS qualification_jobs (
     qualified INTEGER NOT NULL DEFAULT 0,
     suppressed INTEGER NOT NULL DEFAULT 0,
     error TEXT,
-    finished_at TEXT
+    finished_at TEXT,
+    job_kind TEXT NOT NULL DEFAULT 'qualification',
+    force_recrawl INTEGER NOT NULL DEFAULT 0 CHECK (force_recrawl IN (0, 1)),
+    crawled INTEGER NOT NULL DEFAULT 0,
+    skipped INTEGER NOT NULL DEFAULT 0,
+    failed_accounts INTEGER NOT NULL DEFAULT 0
 );
 CREATE UNIQUE INDEX IF NOT EXISTS qualification_jobs_one_active
     ON qualification_jobs((1)) WHERE state IN ('queued', 'running');
 CREATE TABLE IF NOT EXISTS qualification_job_accounts (
     job_id INTEGER NOT NULL REFERENCES qualification_jobs(id),
     account_id INTEGER NOT NULL REFERENCES accounts(id),
+    status TEXT NOT NULL DEFAULT 'pending',
+    pages_fetched INTEGER NOT NULL DEFAULT 0,
+    error_code TEXT NOT NULL DEFAULT '',
+    error TEXT,
+    retryable INTEGER NOT NULL DEFAULT 0 CHECK (retryable IN (0, 1)),
+    attempts INTEGER NOT NULL DEFAULT 0,
+    finished_at TEXT,
     PRIMARY KEY (job_id, account_id)
 );
 CREATE TABLE IF NOT EXISTS credit_jobs (
@@ -89,6 +135,37 @@ def initialize(connection):
         people_fields = {row["name"] for row in connection.execute("PRAGMA table_info(people)")}
         if "apollo_person_id" not in people_fields:
             connection.execute("ALTER TABLE people ADD COLUMN apollo_person_id TEXT")
+        account_fields = {row["name"] for row in connection.execute("PRAGMA table_info(accounts)")}
+        for column, definition in (
+            ("website_crawled_at", "TEXT"),
+            ("website_crawl_status", "TEXT NOT NULL DEFAULT ''"),
+            ("website_crawl_error", "TEXT NOT NULL DEFAULT ''"),
+            ("fact_overrides_json", "TEXT NOT NULL DEFAULT '{}'"),
+        ):
+            if column not in account_fields:
+                connection.execute(f"ALTER TABLE accounts ADD COLUMN {column} {definition}")
+        job_fields = {row["name"] for row in connection.execute("PRAGMA table_info(qualification_jobs)")}
+        for column, definition in (
+            ("job_kind", "TEXT NOT NULL DEFAULT 'qualification'"),
+            ("force_recrawl", "INTEGER NOT NULL DEFAULT 0 CHECK (force_recrawl IN (0, 1))"),
+            ("crawled", "INTEGER NOT NULL DEFAULT 0"),
+            ("skipped", "INTEGER NOT NULL DEFAULT 0"),
+            ("failed_accounts", "INTEGER NOT NULL DEFAULT 0"),
+        ):
+            if column not in job_fields:
+                connection.execute(f"ALTER TABLE qualification_jobs ADD COLUMN {column} {definition}")
+        job_account_fields = {row["name"] for row in connection.execute("PRAGMA table_info(qualification_job_accounts)")}
+        for column, definition in (
+            ("status", "TEXT NOT NULL DEFAULT 'pending'"),
+            ("pages_fetched", "INTEGER NOT NULL DEFAULT 0"),
+            ("error_code", "TEXT NOT NULL DEFAULT ''"),
+            ("error", "TEXT"),
+            ("retryable", "INTEGER NOT NULL DEFAULT 0 CHECK (retryable IN (0, 1))"),
+            ("attempts", "INTEGER NOT NULL DEFAULT 0"),
+            ("finished_at", "TEXT"),
+        ):
+            if column not in job_account_fields:
+                connection.execute(f"ALTER TABLE qualification_job_accounts ADD COLUMN {column} {definition}")
         initialize_credit_ledger(connection)
 
 
@@ -138,28 +215,348 @@ class SqlGrowthStore:
     def qualification(self, account_id):
         return self.connection.execute("SELECT * FROM qualifications WHERE account_id = ?", (account_id,)).fetchone()
 
-    def active_qualification_job(self):
-        job = self.connection.execute("SELECT * FROM qualification_jobs WHERE state IN ('queued', 'running')").fetchone()
+    def active_qualification_job(self, *, job_kind="qualification"):
+        job = self.connection.execute(
+            "SELECT * FROM qualification_jobs WHERE state IN ('queued', 'running') AND job_kind = ?",
+            (job_kind,),
+        ).fetchone()
         return dict(job, config=json.loads(job["policy_json"])) if job is not None else None
 
-    def create_qualification_job(self, user_id, scope, config, observed, day, planning):
+    def any_active_qualification_job(self):
+        return self.connection.execute(
+            "SELECT 1 FROM qualification_jobs WHERE state IN ('queued', 'running')",
+        ).fetchone() is not None
+
+    def active_crawl_job(self):
+        return self.active_qualification_job(job_kind="website_crawl")
+
+    def create_qualification_job(self, user_id, scope, config, observed, day, planning,
+                                 *, job_kind="qualification", force_recrawl=False):
         return self.connection.execute("""
             INSERT INTO qualification_jobs(requested_by, scope, policy_json, planning_start, planning_end,
-                                           observed_at, observed_day)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-        """, (user_id, scope, json.dumps(config), *planning, timestamp(observed), day.isoformat())).lastrowid
+                                           observed_at, observed_day, job_kind, force_recrawl)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (user_id, scope, json.dumps(config), *planning, timestamp(observed), day.isoformat(),
+              job_kind, int(bool(force_recrawl)))).lastrowid
 
     def qualification_candidates(self):
+        if table_exists(self.connection, "imported_source_evidence"):
+            return self.connection.execute("""
+                WITH sources(account_id, source_name) AS (
+                    SELECT account_id, source FROM source_records WHERE account_id IS NOT NULL
+                    UNION ALL
+                    SELECT account_id, source_slug FROM imported_source_evidence WHERE account_id IS NOT NULL
+                )
+                SELECT s.account_id, q.score, q.override, w.owner_id, COALESCE(w.stage, 'discovered') AS stage,
+                       a.domain, a.root_domain, a.website_crawled_at, a.website_crawl_status,
+                       COUNT(CASE WHEN s.source_name = 'cvent' THEN 1 END) AS has_cvent,
+                       COUNT(CASE WHEN s.source_name = 'directory' THEN 1 END) AS has_directory
+                FROM sources s
+                JOIN accounts a ON a.id = s.account_id AND a.deleted_at IS NULL
+                LEFT JOIN qualifications q ON q.account_id = s.account_id
+                LEFT JOIN account_work w ON w.account_id = s.account_id
+                WHERE NOT EXISTS (SELECT 1 FROM account_merges WHERE from_id = a.id)
+                GROUP BY s.account_id, q.score, q.override, w.owner_id, w.stage,
+                         a.domain, a.root_domain, a.website_crawled_at, a.website_crawl_status
+            """)
         return self.connection.execute("""
             SELECT r.account_id, q.score, q.override, w.owner_id, COALESCE(w.stage, 'discovered') AS stage,
+                   a.domain, a.root_domain, a.website_crawled_at, a.website_crawl_status,
                    COUNT(CASE WHEN r.source = 'cvent' THEN 1 END) AS has_cvent,
                    COUNT(CASE WHEN r.source = 'directory' THEN 1 END) AS has_directory
             FROM source_records r JOIN accounts a ON a.id = r.account_id AND a.deleted_at IS NULL
             LEFT JOIN qualifications q ON q.account_id = r.account_id
             LEFT JOIN account_work w ON w.account_id = r.account_id
             WHERE r.account_id IS NOT NULL
-            GROUP BY r.account_id, q.score, q.override, w.owner_id, w.stage
+              AND NOT EXISTS (SELECT 1 FROM account_merges WHERE from_id = a.id)
+            GROUP BY r.account_id, q.score, q.override, w.owner_id, w.stage,
+                     a.domain, a.root_domain, a.website_crawled_at, a.website_crawl_status
         """)
+
+    def account_signals(self, account_id):
+        if not table_exists(self.connection, "account_signals"):
+            return []
+        rows = self.connection.execute("""
+            SELECT id, signal_type, signal_value, detail_json, evidence_url, observed_at, confidence, source
+            FROM account_signals
+            WHERE account_id = ?
+            ORDER BY CASE confidence WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END, id
+        """, (account_id,)).fetchall()
+        result = []
+        for row in rows:
+            item = dict(row)
+            try:
+                item["detail"] = json.loads(item.pop("detail_json") or "{}")
+            except (TypeError, ValueError):
+                item["detail"] = {}
+            result.append(item)
+        return result
+
+    def account_events(self, account_id):
+        if not (table_exists(self.connection, "events") and table_exists(self.connection, "event_orgs")):
+            return []
+        rows = self.connection.execute("""
+            SELECT e.id, e.identity_key, e.name, e.start_date, e.end_date, e.location,
+                   e.url, e.platform, e.source, e.observed_at, eo.role
+            FROM event_orgs eo
+            JOIN events e ON e.id = eo.event_id
+            WHERE eo.account_id = ?
+            ORDER BY CASE WHEN e.start_date IS NULL THEN 1 ELSE 0 END, e.start_date, e.id
+        """, (account_id,)).fetchall()
+        return [dict(row) for row in rows]
+
+    def _upsert_discovered_event(self, account_id, event_data, observed_at):
+        name = (event_data.get("name") or "").strip()
+        if not name:
+            return None
+        name_key = normalized_words(name)
+        start_date = event_data.get("start_date") or None
+        end_date = event_data.get("end_date") or None
+        location = (event_data.get("location") or "").strip()
+        url = (event_data.get("url") or "").strip()
+        platform = (event_data.get("platform") or "").strip()
+        observed_iso = timestamp(observed_at)
+
+        existing_rows = self.connection.execute("""
+            SELECT e.* FROM events e
+            JOIN event_orgs eo ON eo.event_id = e.id
+            WHERE eo.account_id = ? AND eo.role = 'host'
+            ORDER BY e.id
+        """, (account_id,)).fetchall()
+        matched_id = None
+        for row in existing_rows:
+            if normalized_words(row["name"]) == name_key:
+                # Match same edition (both blank, same date, or upgrading a previously dateless event).
+                if not row["start_date"] or not start_date or row["start_date"] == start_date:
+                    matched_id = row["id"]
+                    break
+            if start_date and row["start_date"] == start_date:
+                matched_id = row["id"]
+                break
+
+        if matched_id is not None:
+            self.connection.execute("""
+                UPDATE events
+                SET name = ?,
+                    start_date = COALESCE(?, start_date),
+                    end_date = COALESCE(?, end_date),
+                    location = CASE WHEN ? <> '' THEN ? ELSE location END,
+                    url = CASE WHEN ? <> '' THEN ? ELSE url END,
+                    platform = CASE WHEN ? <> '' THEN ? ELSE platform END,
+                    observed_at = ?
+                WHERE id = ?
+            """, (name, start_date, end_date, location, location, url, url, platform, platform, observed_iso, matched_id))
+            return matched_id
+
+        identity_seed = f"crawl:{account_id}:{name_key}:{start_date or 'nodate'}"
+        identity_key = "crawl:" + hashlib.sha256(identity_seed.encode("utf-8")).hexdigest()[:32]
+        self.connection.execute("""
+            INSERT INTO events(identity_key, name, start_date, end_date, location, url, platform, source, observed_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (identity_key) DO UPDATE SET
+                name = excluded.name,
+                start_date = COALESCE(excluded.start_date, events.start_date),
+                end_date = COALESCE(excluded.end_date, events.end_date),
+                location = CASE WHEN excluded.location <> '' THEN excluded.location ELSE events.location END,
+                url = CASE WHEN excluded.url <> '' THEN excluded.url ELSE events.url END,
+                platform = CASE WHEN excluded.platform <> '' THEN excluded.platform ELSE events.platform END,
+                observed_at = excluded.observed_at
+        """, (identity_key, name, start_date, end_date, location, url, platform,
+              event_data.get("source") or "website_crawl", observed_iso))
+        event_id = self.connection.execute(
+            "SELECT id FROM events WHERE identity_key = ?", (identity_key,),
+        ).fetchone()["id"]
+        self.connection.execute("""
+            INSERT OR IGNORE INTO event_orgs(event_id, account_id, role) VALUES (?, ?, 'host')
+        """, (event_id, account_id))
+        return event_id
+
+    def save_account_crawl_outcome(self, account_id, outcome, observed_at):
+        """Persist signals, discovered events, crawl timestamps, and refreshed canonical facts for one account."""
+        status = outcome["status"]
+        observed_iso = timestamp(observed_at)
+        error_text = (outcome.get("error") or "")[:500]
+        if status in {"ok", "partial"}:
+            signal_types = []
+            for signal in outcome.get("signals") or ():
+                signal_type = signal["signal_type"]
+                signal_types.append(signal_type)
+                self.connection.execute("""
+                    INSERT INTO account_signals(
+                        account_id, signal_type, signal_value, detail_json, evidence_url, observed_at, confidence, source
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT (account_id, source, signal_type) DO UPDATE SET
+                        signal_value = excluded.signal_value,
+                        detail_json = excluded.detail_json,
+                        evidence_url = excluded.evidence_url,
+                        observed_at = excluded.observed_at,
+                        confidence = excluded.confidence
+                """, (
+                    account_id,
+                    signal_type,
+                    str(signal["value"]),
+                    json.dumps(signal.get("detail") or {}, sort_keys=True),
+                    signal.get("evidence_url") or "",
+                    signal.get("observed_at") or observed_iso[:10],
+                    signal["confidence"],
+                    signal.get("source") or "website_crawl",
+                ))
+            if status == "ok":
+                if signal_types:
+                    placeholders = ", ".join("?" for _ in signal_types)
+                    self.connection.execute(f"""
+                        DELETE FROM account_signals
+                        WHERE account_id = ? AND source = 'website_crawl' AND signal_type NOT IN ({placeholders})
+                    """, (account_id, *signal_types))
+                else:
+                    self.connection.execute("""
+                        DELETE FROM account_signals WHERE account_id = ? AND source = 'website_crawl'
+                    """, (account_id,))
+
+            if outcome.get("event"):
+                self._upsert_discovered_event(account_id, outcome["event"], observed_at)
+
+            if status == "ok":
+                self.connection.execute("""
+                    UPDATE accounts
+                    SET website_crawled_at = ?, website_crawl_status = 'ok', website_crawl_error = ''
+                    WHERE id = ?
+                """, (observed_iso, account_id))
+            else:
+                self.connection.execute("""
+                    UPDATE accounts
+                    SET website_crawl_status = 'partial', website_crawl_error = ?
+                    WHERE id = ?
+                """, (error_text, account_id))
+            refresh_account_facts(self.connection, (account_id,), observed=observed_at)
+        else:
+            self.connection.execute("""
+                UPDATE accounts
+                SET website_crawl_status = ?, website_crawl_error = ?
+                WHERE id = ?
+            """, (status, error_text, account_id))
+
+    def record_job_account_outcome(self, job_id, account_id, outcome, observed_at):
+        self.connection.execute("""
+            UPDATE qualification_job_accounts
+            SET status = ?,
+                pages_fetched = ?,
+                error_code = ?,
+                error = ?,
+                retryable = ?,
+                attempts = attempts + 1,
+                finished_at = ?
+            WHERE job_id = ? AND account_id = ?
+        """, (
+            outcome["status"],
+            int(outcome.get("pages_fetched") or 0),
+            outcome.get("error_code") or "",
+            (outcome.get("error") or "")[:500] or None,
+            int(bool(outcome.get("retryable"))),
+            timestamp(observed_at),
+            job_id,
+            account_id,
+        ))
+
+    def crawl_job_targets(self, job, limit):
+        rows = self.connection.execute("""
+            SELECT qja.account_id, a.domain, a.root_domain
+            FROM qualification_job_accounts qja
+            JOIN accounts a ON a.id = qja.account_id AND a.deleted_at IS NULL
+            WHERE qja.job_id = ? AND qja.status IN ('pending', 'failed') AND qja.account_id > ?
+            ORDER BY qja.account_id
+            LIMIT ?
+        """, (job["id"], job["last_account_id"], limit)).fetchall()
+        return [dict(row) for row in rows]
+
+    def finish_crawl_batch(self, job, *, status, processed, cursor, crawled, skipped, failed_accounts, finished_at):
+        self.connection.execute("""
+            UPDATE qualification_jobs
+            SET state = ?, processed = ?, last_account_id = ?,
+                crawled = crawled + ?, skipped = skipped + ?, failed_accounts = failed_accounts + ?,
+                finished_at = ?
+            WHERE id = ?
+        """, (status, processed, cursor, crawled, skipped, failed_accounts,
+              timestamp(finished_at) if finished_at is not None else None, job["id"]))
+
+    def job_account_outcomes(self, job_id):
+        return [dict(row) for row in self.connection.execute("""
+            SELECT qja.*, a.name AS account_name, a.domain AS account_domain
+            FROM qualification_job_accounts qja
+            JOIN accounts a ON a.id = qja.account_id
+            WHERE qja.job_id = ?
+            ORDER BY qja.account_id
+        """, (job_id,)).fetchall()]
+
+    def reset_failed_crawl_targets(self, job_id):
+        self.connection.execute("""
+            UPDATE qualification_jobs
+            SET state = 'queued', error = NULL, last_account_id = 0, finished_at = NULL
+            WHERE id = ?
+        """, (job_id,))
+        self.connection.execute("""
+            UPDATE qualification_job_accounts
+            SET status = 'pending'
+            WHERE job_id = ? AND status = 'failed'
+        """, (job_id,))
+
+    def recompute_crawl_job_progress(self, job_id, *, cursor, finished_at):
+        counts = self.connection.execute("""
+            SELECT COUNT(*) AS total,
+                   COUNT(CASE WHEN status = 'pending' THEN 1 END) AS pending,
+                   COUNT(CASE WHEN status IN ('ok', 'partial') THEN 1 END) AS crawled,
+                   COUNT(CASE WHEN status = 'skipped' THEN 1 END) AS skipped,
+                   COUNT(CASE WHEN status = 'failed' THEN 1 END) AS failed_accounts
+            FROM qualification_job_accounts
+            WHERE job_id = ?
+        """, (job_id,)).fetchone()
+        done = counts["pending"] == 0
+        processed = counts["total"] - counts["pending"]
+        status = "done" if done else "running"
+        self.connection.execute("""
+            UPDATE qualification_jobs
+            SET state = ?, processed = ?, last_account_id = ?,
+                crawled = ?, skipped = ?, failed_accounts = ?,
+                finished_at = ?
+            WHERE id = ?
+        """, (
+            status, processed, cursor,
+            counts["crawled"], counts["skipped"], counts["failed_accounts"],
+            timestamp(finished_at) if done and finished_at is not None else None,
+            job_id,
+        ))
+
+    def record_manual_crawl_job(self, user_id, account_id, outcome, day, observed):
+        status = outcome["status"]
+        obs_iso = timestamp(observed)
+        job_state = "failed" if status == "failed" else "done"
+        crawled = 1 if status in {"ok", "partial"} else 0
+        failed_accounts = 1 if status == "failed" else 0
+        error_text = (outcome.get("error") or "")[:500] or None
+        job_id = self.connection.execute("""
+            INSERT INTO qualification_jobs(
+                requested_by, scope, state, policy_json, planning_start, planning_end,
+                observed_at, observed_day, total, last_account_id, processed, finished_at,
+                job_kind, force_recrawl, crawled, skipped, failed_accounts, error
+            ) VALUES (?, 'all', ?, '{}', 4, 9, ?, ?, 1, ?, 1, ?, 'website_crawl', 1, ?, 0, ?, ?)
+        """, (user_id, job_state, obs_iso, day.isoformat(), account_id, obs_iso,
+              crawled, failed_accounts, error_text if status == "failed" else None)).lastrowid
+        self.connection.execute("""
+            INSERT INTO qualification_job_accounts(
+                job_id, account_id, status, pages_fetched, error_code, error, retryable, attempts, finished_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
+        """, (
+            job_id, account_id, status, int(outcome.get("pages_fetched") or 0),
+            outcome.get("error_code") or "", error_text, int(bool(outcome.get("retryable"))), obs_iso,
+        ))
+        return job_id
+
+    def account_crawl_summary(self, account_id):
+        row = self.connection.execute("""
+            SELECT website_crawled_at, website_crawl_status, website_crawl_error
+            FROM accounts WHERE id = ?
+        """, (account_id,)).fetchone()
+        return dict(row) if row is not None else None
 
     def save_qualification_targets(self, job_id, account_ids):
         self.connection.execute("""
@@ -169,7 +566,11 @@ class SqlGrowthStore:
         self.connection.execute("UPDATE qualification_jobs SET total = ? WHERE id = ?", (len(account_ids), job_id))
 
     def qualification_status(self, job_id):
-        return self.connection.execute("SELECT state FROM qualification_jobs WHERE id = ?", (job_id,)).fetchone()
+        row = self.connection.execute(
+            "SELECT id, state, job_kind, failed_accounts FROM qualification_jobs WHERE id = ?",
+            (job_id,),
+        ).fetchone()
+        return dict(row) if row is not None else None
 
     def requeue_qualification_job(self, job_id):
         self.connection.execute("UPDATE qualification_jobs SET state = 'queued', error = NULL WHERE id = ?", (job_id,))

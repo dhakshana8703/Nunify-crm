@@ -13,8 +13,12 @@ import worker_status
 import workflow_store
 from account_facts_store import initialize_account_facts, refresh_daily_account_facts
 from account_classification_store import initialize_classification
-from crm_core.growth import QUALIFICATION_BATCH_SIZE, enrich_next, run_qualification_batch, score_qualification
+from crm_core.growth import (
+    CRAWL_BATCH_SIZE, QUALIFICATION_BATCH_SIZE, enrich_next, run_qualification_batch, run_website_crawl_batch,
+    score_qualification,
+)
 from crm_core.handoffs import deliver_pending_handoff
+from website_crawler import crawl_batch_targets
 from crm_core.hubspot_delivery import SafeHubSpotFailure
 from crm_core.hubspot_outcomes import run_scheduled_hubspot_outcomes
 from crm_core.hubspot_sync import NIGHTLY_SCHEDULE, matches_sync_portal, run_scheduled_hubspot_sync
@@ -35,7 +39,7 @@ from source_worker_service import work_one as process_source_run
 
 def run_pass(connection, cvent_dir, directory_dir, *, connectors=None, apollo=None,
              send_handoff_email=False, simulate_handoffs=False, hubspot_inbound=None, hubspot_outcomes=None,
-             hubspot_portal=None):
+             hubspot_portal=None, crawler=None, allow_private_crawl=False):
     clock = workflow_store.utcnow
     growth = SqlGrowthStore(connection)
     handoffs = SqlHandoffStore(connection)
@@ -49,6 +53,10 @@ def run_pass(connection, cvent_dir, directory_dir, *, connectors=None, apollo=No
                                  clock=clock)
     qualification = run_qualification_batch(growth, partial(score_qualification, growth), clock=clock,
                                             limit=QUALIFICATION_BATCH_SIZE)
+    crawl = run_website_crawl_batch(
+        growth, crawler if crawler is not None else crawl_batch_targets, clock=clock, limit=CRAWL_BATCH_SIZE,
+        allow_private_hosts=allow_private_crawl,
+    )
     portal = os.environ.get("CRM_HUBSPOT_TEST_ACCOUNT_ID", "") if hubspot_portal is None else hubspot_portal
     if portal and os.environ.get("CRM_HUBSPOT_ENCRYPTION_KEY"):
         run_scheduled_hubspot_sync(
@@ -62,7 +70,7 @@ def run_pass(connection, cvent_dir, directory_dir, *, connectors=None, apollo=No
             portal, clock=clock,
         )
     refresh_daily_account_facts(connection, clock())
-    return handoff, credit, sources, qualification
+    return handoff, credit, sources, (qualification or crawl)
 
 
 def run_outcome_worker(database, branch, *, once):

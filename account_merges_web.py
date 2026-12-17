@@ -11,12 +11,14 @@ from workflow_web import db, now, staff_required
 
 bp = Blueprint("account_merges", __name__)
 COUNT_LABELS = {
+    "account_signals": "Website crawl signals",
     "account_work": "Account allocations",
     "activities": "Activities",
     "audit_events": "Audit records",
     "coverages": "Coverage records",
     "credit_jobs": "Enrichment requests",
     "credit_ledger": "Credit charges",
+    "event_orgs": "Event links",
     "handoffs": "Handoffs",
     "imported_source_evidence": "Imported source evidence",
     "people": "Contacts",

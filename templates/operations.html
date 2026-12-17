@@ -100,6 +100,47 @@
       </ul>
     </div>
   </section>
+  <section class="source-panel workflow-panel" aria-labelledby="website-crawl-heading">
+    <header class="panel-header"><h2 id="website-crawl-heading">Website qualification crawl</h2></header>
+    <div class="workflow-panel-body">
+      <p>Crawl association websites for conference activity, registration platforms, upcoming dates, and membership counts without spending enrichment credits.</p>
+      {% if qualification_active %}
+        <p>A qualification or website crawl job is active. Refresh to see its progress.</p>
+      {% else %}
+        <form class="workflow-form" method="post" action="{{ url_for('growth_ops.queue_crawl') }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <label>Source <select name="scope">
+            {% for scope, name in qualification_scopes.items() %}<option value="{{ scope }}">{{ name }}</option>{% endfor %}
+          </select></label>
+          <label><input type="checkbox" name="force_recrawl" value="1"> Force re-crawl websites already crawled in the last 90 days</label>
+          <button type="submit">Queue website crawl</button>
+        </form>
+      {% endif %}
+      <ul class="workflow-list">
+        {% for job in crawl_jobs %}
+          <li><strong>{{ qualification_scopes[job.scope] }} - {{ 'Completed' if job.state == 'done' else job.state|capitalize }}</strong>
+            <p>{{ job.processed }} of {{ job.total }} processed - {{ job.crawled }} crawled, {{ job.skipped }} skipped, {{ job.failed_accounts }} failed</p>
+            {% if job.error %}<p class="workflow-notice is-error">{{ job.error }}</p>{% endif %}
+            {% if job.failed_outcomes %}
+              <details class="event-details">
+                <summary>Account crawl issues ({{ job.failed_outcomes|length }})</summary>
+                <ul class="workflow-list">
+                  {% for item in job.failed_outcomes %}
+                    <li><a class="text-link" href="{{ url_for('account_detail', account_id=item.account_id) }}">{{ item.account_name }}</a> - {{ item.status|capitalize }}{% if item.error %}: {{ item.error }}{% endif %}</li>
+                  {% endfor %}
+                </ul>
+              </details>
+            {% endif %}
+            {% if (job.state == 'failed' or job.failed_accounts > 0) and not qualification_active %}
+              <form class="workflow-form" method="post" action="{{ url_for('growth_ops.retry_crawl', job_id=job.id) }}">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button type="submit">Retry failed websites</button>
+              </form>
+            {% endif %}
+          </li>
+        {% else %}<li>No website crawl jobs yet.</li>{% endfor %}
+      </ul>
+    </div>
+  </section>
   {% if current_user.role == 'admin' %}
     <section class="source-panel workflow-panel">
       <header class="panel-header"><h2>Qualification settings</h2></header>

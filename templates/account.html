@@ -130,6 +130,32 @@
         {% else %}
           <p class="empty-state">No Cvent events are linked to this account.</p>
         {% endfor %}
+        {% if crawl is defined and crawl.events %}
+          <div class="crawled-events">
+            <h3 id="crawled-events-heading">Website-discovered events</h3>
+            {% for ev in crawl.events %}
+              <article class="event-row">
+                <div class="event-date">
+                  {% if ev.start_date %}
+                    <time datetime="{{ ev.start_date }}">{{ ev.start_date }}</time>
+                  {% else %}
+                    Date unavailable
+                  {% endif %}
+                  {% if ev.location %}<span class="event-place">{{ ev.location }}</span>{% endif %}
+                </div>
+                <h4>
+                  {% if ev.url and ev.url.startswith(('https://', 'http://')) %}
+                    <a class="event-link" href="{{ ev.url }}" target="_blank" rel="noopener noreferrer">{{ ev.name }}</a>
+                  {% else %}
+                    {{ ev.name }}
+                  {% endif %}
+                  <small> - Role: {{ ev.role|capitalize }}</small>
+                </h4>
+                {% if ev.platform %}<p class="organizer">Platform: <strong>{{ ev.platform }}</strong></p>{% endif %}
+              </article>
+            {% endfor %}
+          </div>
+        {% endif %}
         {% if event_pages > 1 %}
           <nav class="pagination" aria-label="Events pagination">
             {% if event_page > 1 %}

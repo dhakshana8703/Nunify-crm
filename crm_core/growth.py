@@ -13,6 +13,7 @@ from crm_core.credit_history import credit_amount_text
 from crm_core.credit_ledger import parse_credits
 from crm_core.suppression import normalize_domain_rule
 from crm_core.suppression_metadata import REASON_CODES
+from crm_core.website_crawl import FRESHNESS_DAYS, is_crawl_fresh, merged_crawl_config
 from organization_identity import is_platform_domain, root_domain
 
 QUALIFICATION_SCOPES = {
@@ -20,6 +21,8 @@ QUALIFICATION_SCOPES = {
     "directory": "Directory of Associations", "both": "Both sources",
 }
 QUALIFICATION_BATCH_SIZE = 50
+CRAWL_BATCH_SIZE = 25
+WEBSITE_CRAWL_KIND = "website_crawl"
 ACCOUNT_STAGES = (
     "discovered", "qualified", "disqualified", "enriched", "assigned",
     "working", "engaged", "positive", "handed_off", "won", "lost", "nurture",
@@ -80,15 +83,24 @@ class GrowthStore(Protocol):
     def work_state(self, account_id): ...
     def apply_stage(self, account_id, stage, expected_revision): ...
     def qualification(self, account_id): ...
-    def active_qualification_job(self): ...
-    def create_qualification_job(self, user_id, scope, config, observed, day, planning): ...
+    def active_qualification_job(self, *, job_kind="qualification"): ...
+    def any_active_qualification_job(self): ...
+    def active_crawl_job(self): ...
+    def create_qualification_job(self, user_id, scope, config, observed, day, planning,
+                                 *, job_kind="qualification", force_recrawl=False): ...
     def qualification_candidates(self): ...
     def save_qualification_targets(self, job_id, account_ids): ...
     def qualification_status(self, job_id): ...
     def requeue_qualification_job(self, job_id): ...
     def qualification_targets(self, job, limit): ...
+    def crawl_job_targets(self, job, limit): ...
     def finish_qualification_batch(self, job, **progress): ...
     def fail_qualification_batch(self, job, message): ...
+    def record_job_account_outcome(self, job_id, account_id, outcome, observed_at): ...
+    def save_account_crawl_outcome(self, account_id, outcome, observed_at): ...
+    def recompute_crawl_job_progress(self, job_id, *, cursor, finished_at): ...
+    def reset_failed_crawl_targets(self, job_id): ...
+    def record_manual_crawl_job(self, user_id, account_id, outcome, day, observed): ...
     def account(self, account_id, day): ...
     def account_relation(self, account, actor, observed): ...
     def restriction_for(self, account_id, person_id=None, *, candidate_email=None): ...
@@ -240,7 +252,7 @@ def score_qualification(store: GrowthStore, account, *, observed, day=None, conf
 def queue_qualification_job(store: GrowthStore, user, scope, observed, planning):
     if scope not in QUALIFICATION_SCOPES:
         raise GrowthInvalid("Choose a valid qualification source.")
-    if store.active_qualification_job():
+    if store.any_active_qualification_job():
         return None
     config = store.rules()
     job_id = store.create_qualification_job(user["id"], scope, config, observed, local_day(user, observed), planning)
@@ -256,10 +268,219 @@ def retry_qualification_job(store: GrowthStore, user, job_id, observed):
     job = store.qualification_status(job_id)
     if not job or job["state"] != "failed":
         raise GrowthConflict("Only a failed qualification job can be retried.")
-    if store.active_qualification_job():
+    if store.any_active_qualification_job():
         raise GrowthConflict("Wait for the active qualification job to finish before retrying.")
     store.requeue_qualification_job(job_id)
     store.audit(user["id"], None, "qualification_job_retried", {"job_id": job_id}, observed)
+
+
+def crawl_target_eligible(candidate, scope, observed_at, *, force_recrawl=False, freshness_days=FRESHNESS_DAYS):
+    if scope in {"cvent", "both"} and not candidate["has_cvent"]:
+        return False
+    if scope in {"directory", "both"} and not candidate["has_directory"]:
+        return False
+    domain = (candidate["domain"] or "").strip() if "domain" in candidate.keys() else ""
+    if not domain or is_platform_domain(domain):
+        return False
+    crawled_at = candidate["website_crawled_at"] if "website_crawled_at" in candidate.keys() else None
+    if is_crawl_fresh(crawled_at, observed_at, freshness_days=freshness_days, force=force_recrawl):
+        return False
+    return True
+
+
+def queue_website_crawl_job(
+    store: GrowthStore,
+    user,
+    scope,
+    observed,
+    *,
+    planning=(4, 9),
+    force_recrawl=False,
+    freshness_days=FRESHNESS_DAYS,
+):
+    if user["role"] not in STAFF:
+        raise GrowthRestricted()
+    if scope not in QUALIFICATION_SCOPES:
+        raise GrowthInvalid("Choose a valid crawl source.")
+    if store.any_active_qualification_job():
+        return None
+    config = merged_crawl_config(store.rules())
+    job_id = store.create_qualification_job(
+        user["id"],
+        scope,
+        config,
+        observed,
+        local_day(user, observed),
+        planning,
+        job_kind=WEBSITE_CRAWL_KIND,
+        force_recrawl=force_recrawl,
+    )
+    account_ids = sorted({
+        candidate["account_id"]
+        for candidate in store.qualification_candidates()
+        if crawl_target_eligible(candidate, scope, observed, force_recrawl=force_recrawl, freshness_days=freshness_days)
+        and not store.restriction_for(candidate["account_id"])
+    })
+    store.save_qualification_targets(job_id, account_ids)
+    store.audit(
+        user["id"],
+        None,
+        "website_crawl_job_queued",
+        {"job_id": job_id, "scope": scope, "accounts": len(account_ids), "force_recrawl": bool(force_recrawl)},
+        observed,
+    )
+    return job_id
+
+
+def retry_website_crawl_job(store: GrowthStore, user, job_id, observed):
+    if user["role"] not in STAFF:
+        raise GrowthRestricted()
+    job = store.qualification_status(job_id)
+    if not job or job.get("job_kind") != WEBSITE_CRAWL_KIND:
+        raise GrowthMissing()
+    if job["state"] != "failed" and not (job["state"] == "done" and (job.get("failed_accounts") or 0) > 0):
+        raise GrowthConflict("Only a failed crawl job or job with failed websites can be retried.")
+    if store.any_active_qualification_job():
+        raise GrowthConflict("Wait for the active job to finish before retrying.")
+    store.reset_failed_crawl_targets(job_id)
+    store.audit(user["id"], None, "website_crawl_job_retried", {"job_id": job_id}, observed)
+
+
+def run_website_crawl_batch(
+    store: GrowthStore,
+    crawler_batch_fn,
+    *,
+    clock,
+    limit: int = CRAWL_BATCH_SIZE,
+    max_workers: int = 4,
+    allow_private_hosts: bool = False,
+):
+    """Execute one crawl batch without holding DB transactions open across network fetches."""
+    job = None
+    targets = []
+    fetch_targets = []
+    with store.atomic():
+        job = store.active_crawl_job()
+        if job is None:
+            return None
+        targets = store.crawl_job_targets(job, limit)
+        if not targets:
+            now_dt = clock()
+            store.recompute_crawl_job_progress(job["id"], cursor=job["last_account_id"], finished_at=now_dt)
+            return job["id"]
+        now_dt = clock()
+        for target in targets:
+            account_id = target["account_id"]
+            restriction = store.restriction_for(account_id)
+            if restriction:
+                store.record_job_account_outcome(
+                    job["id"],
+                    account_id,
+                    {
+                        "status": "skipped",
+                        "pages_fetched": 0,
+                        "error_code": "suppressed",
+                        "error": f"Suppressed ({restriction}).",
+                        "retryable": False,
+                    },
+                    now_dt,
+                )
+            else:
+                fetch_targets.append({
+                    "account_id": account_id,
+                    "website_url": target["domain"] or target["root_domain"] or "",
+                })
+
+    outcomes = []
+    if fetch_targets:
+        crawl_cfg = merged_crawl_config(job.get("config"))
+        outcomes = crawler_batch_fn(
+            fetch_targets,
+            observed_at=clock(),
+            config=crawl_cfg,
+            max_workers=max_workers,
+            allow_private_hosts=allow_private_hosts,
+        )
+
+    for outcome in outcomes:
+        account_id = outcome["account_id"]
+        saved_at = clock()
+        try:
+            with store.atomic():
+                store.save_account_crawl_outcome(account_id, outcome, saved_at)
+                store.record_job_account_outcome(job["id"], account_id, outcome, saved_at)
+        except Exception as exc:
+            with store.atomic():
+                store.record_job_account_outcome(
+                    job["id"],
+                    account_id,
+                    {
+                        "status": "failed",
+                        "pages_fetched": outcome.get("pages_fetched") or 0,
+                        "error_code": "persist_error",
+                        "error": f"Could not save crawl result ({type(exc).__name__}).",
+                        "retryable": True,
+                    },
+                    saved_at,
+                )
+
+    cursor = targets[-1]["account_id"]
+    with store.atomic():
+        store.recompute_crawl_job_progress(job["id"], cursor=cursor, finished_at=clock())
+    return job["id"]
+
+
+def crawl_single_account(
+    store: GrowthStore,
+    user,
+    account,
+    crawler_fn,
+    *,
+    clock,
+    force_recrawl=False,
+    allow_private_hosts=False,
+):
+    if user["role"] not in STAFF:
+        raise GrowthRestricted()
+    account_dict = dict(account)
+    account_id = account_dict["id"]
+    restriction = store.restriction_for(account_id)
+    if restriction:
+        raise GrowthConflict(f"Website crawl is blocked by suppression ({restriction}).")
+    domain = (account_dict.get("domain") or "").strip()
+    if not domain:
+        raise GrowthInvalid("This account does not have a website URL or domain.")
+    observed = clock()
+    if is_crawl_fresh(account_dict.get("website_crawled_at"), observed, force=force_recrawl):
+        return {
+            "status": "skipped_fresh",
+            "message": "This website was already crawled within the last 90 days. Check Force re-crawl to run again.",
+        }
+    crawl_cfg = merged_crawl_config(store.rules())
+    outcome = crawler_fn(
+        domain,
+        observed_at=observed,
+        config=crawl_cfg,
+        allow_private_hosts=allow_private_hosts,
+    )
+    saved_at = clock()
+    with store.atomic():
+        store.save_account_crawl_outcome(account_id, outcome, saved_at)
+        store.record_manual_crawl_job(user["id"], account_id, outcome, local_day(user, saved_at), saved_at)
+        store.audit(
+            user["id"],
+            account_id,
+            "website_crawl",
+            {
+                "status": outcome["status"],
+                "pages_fetched": outcome.get("pages_fetched") or 0,
+                "signals": len(outcome.get("signals") or ()),
+                "force_recrawl": bool(force_recrawl),
+                "error": outcome.get("error") or "",
+            },
+            saved_at,
+        )
+    return outcome
 
 
 def run_qualification_batch(store: GrowthStore, scorer, *, clock, limit):

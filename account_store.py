@@ -3,6 +3,7 @@
 import json
 
 from crm_core.account_names import name_evidence
+from crm_store import table_exists
 from workflow_store import SAVED_CVENT_EVENT, account_rows, active_coverage, audit, suppression_reason, transaction
 
 
@@ -131,6 +132,14 @@ class SqlAccountProfile:
         if qualification:
             qualification = dict(qualification, signals=json.loads(qualification["signals"]))
         return qualification, cvent is not None
+
+    def has_crawl_platform(self, account_id):
+        if not table_exists(self.connection, "account_signals"):
+            return False
+        return self.connection.execute("""
+            SELECT 1 FROM account_signals
+            WHERE account_id = ? AND source = 'website_crawl' AND signal_type = 'platform' LIMIT 1
+        """, (account_id,)).fetchone() is not None
 
     def save_type(self, account_id, actor_id, previous, selected, observed):
         columns = {row[1] for row in self.connection.execute("PRAGMA table_info(accounts)")}

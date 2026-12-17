@@ -129,7 +129,7 @@ def verified_event_date(value):
     return parsed if parsed.isoformat() == value else None
 
 
-def _event_facts(events, observed_on):
+def _event_facts(events, observed_on, crawl_events=()):
     by_event = {}
     for source_id, start_date in events:
         if not isinstance(source_id, str) or not source_id.strip() or source_id.startswith("company:"):
@@ -139,12 +139,46 @@ def _event_facts(events, observed_on):
             dates.add(valid_date)
     verified_dates = [next(iter(dates)) for dates in by_event.values() if len(dates) == 1]
     next_event = min((day for day in verified_dates if day >= observed_on), default=None)
+    if next_event is None and crawl_events:
+        crawl_dates = [
+            valid_date for _, start_date in crawl_events
+            if (valid_date := verified_event_date(start_date)) is not None
+        ]
+        next_event = min((day for day in crawl_dates if day >= observed_on), default=None)
     if not verified_dates:
         return bool(by_event), next_event, None
     previous_year = observed_on.year - 1
     last_day = monthrange(previous_year, observed_on.month)[1]
     cutoff = observed_on.replace(year=previous_year, day=min(observed_on.day, last_day))
     return bool(by_event), next_event, sum(cutoff < day <= observed_on for day in verified_dates)
+
+
+def _crawl_platform(crawl_signals):
+    platforms = {}
+    for signal in crawl_signals:
+        if signal.get("signal_type") != "platform":
+            continue
+        detail = signal.get("detail") if isinstance(signal.get("detail"), dict) else {}
+        if detail.get("ambiguous"):
+            return "unknown", None, "unknown"
+        kind = detail.get("canonical_kind")
+        if not kind:
+            raw_val = text_value_str(signal.get("signal_value"))
+            kind = "cvent" if raw_val.casefold() == "cvent" else ("other_detected" if raw_val else "")
+        if kind not in {"cvent", "other_detected", "none"}:
+            continue
+        label = detail.get("detail")
+        label = label.strip() if isinstance(label, str) and label.strip() else None
+        key = _key(label or kind)
+        platforms[key] = (kind, label)
+    if len(platforms) != 1:
+        return "unknown", None, "unknown"
+    kind, label = next(iter(platforms.values()))
+    return kind, label, "detected"
+
+
+def text_value_str(value):
+    return value.strip() if isinstance(value, str) else ""
 
 
 def _platform(qualification, *, cvent):
@@ -256,33 +290,80 @@ def _member_lower_bounds(records):
     return bounds
 
 
-def _members(listings, uploaded=()):
+def _crawl_members(crawl_signals, *, precision_set):
+    counts = set()
+    for signal in crawl_signals:
+        if signal.get("signal_type") != "member_count":
+            continue
+        detail = signal.get("detail") if isinstance(signal.get("detail"), dict) else {}
+        precision = detail.get("precision") or "exact"
+        if precision not in precision_set:
+            continue
+        value = detail.get("count", signal.get("signal_value"))
+        if isinstance(value, str) and value.strip().isdigit():
+            value = int(value.strip())
+        if type(value) is int and 0 <= value <= 2_147_483_647:
+            counts.add(value)
+    return counts
+
+
+def _members(listings, uploaded=(), crawl_signals=()):
     dir_counts = _member_counts(listings)
     if dir_counts:
         return next(iter(dir_counts)) if len(dir_counts) == 1 else None
     upload_counts = _member_counts(uploaded)
     if upload_counts:
         return next(iter(upload_counts)) if len(upload_counts) == 1 else None
-    # Fall back to uploaded Directory member-band lower bounds only when no exact member figure exists.
+    crawl_exact = _crawl_members(crawl_signals, precision_set={"exact"})
+    if crawl_exact:
+        return next(iter(crawl_exact)) if len(crawl_exact) == 1 else None
+    # Fall back to uploaded Directory member-band lower bounds before weaker website crawl estimates.
     dir_bounds = _member_lower_bounds(listings)
-    return next(iter(dir_bounds)) if len(dir_bounds) == 1 else None
+    if dir_bounds:
+        return next(iter(dir_bounds)) if len(dir_bounds) == 1 else None
+    crawl_estimates = _crawl_members(crawl_signals, precision_set={"lower_bound", "approximate"})
+    return next(iter(crawl_estimates)) if len(crawl_estimates) == 1 else None
 
 
-def derive_account_facts(*, observed_on, events, listings, qualification=None, cvent_roster=False, uploaded=()):
+def derive_account_facts(
+    *,
+    observed_on,
+    events,
+    listings,
+    qualification=None,
+    cvent_roster=False,
+    uploaded=(),
+    crawl_signals=(),
+    crawl_events=(),
+    overrides=None,
+):
     listings = tuple(listings)
     uploaded = tuple(uploaded)
-    cvent_event, next_event, frequency = _event_facts(events, observed_on)
+    crawl_signals = tuple(crawl_signals)
+    crawl_events = tuple(crawl_events)
+    cvent_event, next_event, frequency = _event_facts(events, observed_on, crawl_events=crawl_events)
     platform, detail, confidence = _platform(qualification, cvent=cvent_event or cvent_roster)
+    if platform == "unknown" and crawl_signals:
+        platform, detail, confidence = _crawl_platform(crawl_signals)
     if platform == "unknown" and uploaded:
         platform, detail, confidence = _uploaded_platform(uploaded)
     country, region = _location(listings, uploaded)
-    return {
+    facts = {
         "platform": platform,
         "platform_detail": detail,
         "platform_confidence": confidence,
         "next_event_date": next_event.isoformat() if next_event else None,
         "events_per_year": frequency,
-        "members": _members(listings, uploaded),
+        "members": _members(listings, uploaded, crawl_signals),
         "country": country,
         "region": region,
     }
+    if isinstance(overrides, dict):
+        if "platform" in overrides and "platform_confidence" not in overrides:
+            facts["platform_confidence"] = "confirmed"
+            if "platform_detail" not in overrides:
+                facts["platform_detail"] = None
+        for key, value in overrides.items():
+            if key in facts:
+                facts[key] = value
+    return facts

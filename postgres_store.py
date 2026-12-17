@@ -6,9 +6,9 @@ import sqlite3
 
 # These inserts return their generated IDs to callers through the cursor.
 GENERATED_IDS = frozenset({
-    "accounts", "activities", "audit_events", "campaigns", "coverages", "credit_jobs", "handoffs",
-    "people", "qualification_jobs", "sales_views", "scraper_api_requests", "scraper_intake_runs", "source_runs",
-    "suppression", "tasks",
+    "account_signals", "accounts", "activities", "audit_events", "campaigns", "coverages", "credit_jobs",
+    "events", "handoffs", "people", "qualification_jobs", "sales_views", "scraper_api_requests",
+    "scraper_intake_runs", "source_runs", "suppression", "tasks",
 })
 CRM_WRITER_LOCK = 721814336793914
 INSERT = re.compile(r"^\s*INSERT\s+(OR\s+IGNORE\s+)?INTO\s+(\w+)", re.IGNORECASE)

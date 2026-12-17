@@ -9,6 +9,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 PURE_MODULES = {"crm_core", "organization_identity", "source_identity", "source_schedule"}
 PURE_DEPENDENCIES = {"idna"}
+FORBIDDEN_STDLIB_ROOTS = frozenset({
+    "sqlite3", "http", "socket", "ftplib", "poplib", "imaplib", "smtplib", "ssl", "subprocess",
+})
+FORBIDDEN_STDLIB_MODULES = frozenset({"urllib.request", "urllib.error"})
 
 
 class CoreBoundaryTest(unittest.TestCase):
@@ -19,7 +23,7 @@ import pkgutil
 import sys
 
 for name in ('flask', 'sqlite3', 'psycopg2', 'werkzeug', 'app', 'workflow_store', 'workflow_web',
-             'ingest_store', 'source_ops', 'cvent_import', 'directory_import'):
+             'ingest_store', 'source_ops', 'cvent_import', 'directory_import', 'website_crawler'):
     sys.modules[name] = None
 
 dependency = importlib.util.spec_from_file_location('idna', sys.argv[1])
@@ -51,7 +55,13 @@ for module in pkgutil.walk_packages(crm_core.__path__, 'crm_core.'):
                     continue
                 for module in modules:
                     root = module.split(".")[0]
-                    if root == "sqlite3" or root not in sys.stdlib_module_names | PURE_MODULES | PURE_DEPENDENCIES:
+                    forbidden_module = any(
+                        module == prefix or module.startswith(prefix + ".")
+                        for prefix in FORBIDDEN_STDLIB_MODULES
+                    )
+                    if (root in FORBIDDEN_STDLIB_ROOTS
+                            or forbidden_module
+                            or root not in sys.stdlib_module_names | PURE_MODULES | PURE_DEPENDENCIES):
                         violations.append(f"{path.relative_to(ROOT)}:{node.lineno} imports {module}")
         self.assertEqual(violations, [])
 

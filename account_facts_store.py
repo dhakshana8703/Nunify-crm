@@ -38,6 +38,15 @@ def _decode(value, default):
     return decoded if isinstance(decoded, type(default)) else default
 
 
+def _table_exists(connection, name):
+    if getattr(connection, "dialect", "sqlite") == "postgresql":
+        sql = """SELECT 1 FROM information_schema.tables
+                 WHERE table_schema = current_schema() AND table_name = ?"""
+    else:
+        sql = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?"
+    return connection.execute(sql, (name,)).fetchone() is not None
+
+
 def _evidence(connection, account_ids):
     records = connection.execute("""
         WITH selected(id) AS (SELECT value FROM json_each(?))
@@ -56,6 +65,7 @@ def _evidence(connection, account_ids):
         FROM qualifications q JOIN selected ON selected.id = q.account_id
     """, (json.dumps(account_ids), "company:%"))
     events, listings, qualifications, uploaded = defaultdict(list), defaultdict(list), {}, defaultdict(list)
+    crawl_signals, crawl_events = defaultdict(list), defaultdict(list)
     roster = set()
     for record in records:
         account_id, kind = record["account_id"], record["kind"]
@@ -72,7 +82,33 @@ def _evidence(connection, account_ids):
                 uploaded[account_id].append(payload)
         else:
             qualifications[account_id] = {"signals": _decode(record["payload"], [])}
-    return events, listings, qualifications, roster, uploaded
+
+    if _table_exists(connection, "account_signals"):
+        for row in connection.execute("""
+            WITH selected(id) AS (SELECT value FROM json_each(?))
+            SELECT s.account_id, s.signal_type, s.signal_value, s.detail_json, s.confidence
+            FROM account_signals s JOIN selected ON selected.id = s.account_id
+            WHERE s.source = 'website_crawl'
+        """, (json.dumps(account_ids),)):
+            crawl_signals[row["account_id"]].append({
+                "signal_type": row["signal_type"],
+                "signal_value": row["signal_value"],
+                "detail": _decode(row["detail_json"], {}),
+                "confidence": row["confidence"],
+            })
+
+    if _table_exists(connection, "events") and _table_exists(connection, "event_orgs"):
+        for row in connection.execute("""
+            WITH selected(id) AS (SELECT value FROM json_each(?))
+            SELECT eo.account_id, e.identity_key, e.start_date
+            FROM event_orgs eo
+            JOIN events e ON e.id = eo.event_id
+            JOIN selected ON selected.id = eo.account_id
+            WHERE eo.role = 'host' AND e.start_date IS NOT NULL
+        """, (json.dumps(account_ids),)):
+            crawl_events[row["account_id"]].append((row["identity_key"], row["start_date"]))
+
+    return events, listings, qualifications, roster, uploaded, crawl_signals, crawl_events
 
 
 def _save_facts(connection, updates):
@@ -101,23 +137,31 @@ def _refresh(connection, day, account_ids):
             return 0
         selected = "AND a.id IN (SELECT value FROM json_each(?))"
         params = (json.dumps(ids),)
+    existing_cols = _columns(connection)
+    select_overrides = ", a.fact_overrides_json" if "fact_overrides_json" in existing_cols else ""
     accounts = connection.execute(f"""
-        SELECT a.id, {", ".join(f"a.{name}" for name in FACT_COLUMNS)}
+        SELECT a.id, {", ".join(f"a.{name}" for name in FACT_COLUMNS)}{select_overrides}
         FROM accounts a WHERE a.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM account_merges WHERE from_id = a.id)
         {selected} ORDER BY a.id
     """, params).fetchall()
     if not accounts:
         return 0
-    events, listings, qualifications, roster, uploaded = _evidence(connection, [row["id"] for row in accounts])
+    events, listings, qualifications, roster, uploaded, crawl_signals, crawl_events = _evidence(
+        connection, [row["id"] for row in accounts],
+    )
     updates = []
     for account in accounts:
         account_id = account["id"]
         previous_day = account["facts_as_of"]
         as_of = date.fromisoformat(previous_day) if previous_day and previous_day > day.isoformat() else day
+        overrides = _decode(account["fact_overrides_json"], {}) if "fact_overrides_json" in account.keys() else None
         values = derive_account_facts(
             observed_on=as_of, events=events[account_id], listings=listings[account_id],
             qualification=qualifications.get(account_id), cvent_roster=account_id in roster,
             uploaded=uploaded[account_id],
+            crawl_signals=crawl_signals[account_id],
+            crawl_events=crawl_events[account_id],
+            overrides=overrides,
         )
         values["facts_as_of"] = as_of.isoformat()
         if any(account[name] != values[name] for name in FACT_COLUMNS):
@@ -157,6 +201,8 @@ def initialize_account_facts(connection, *, observed=None):
         for name, definition in FACT_COLUMNS.items():
             if name not in existing:
                 connection.execute(f"ALTER TABLE accounts ADD COLUMN {name} {definition}")
+        if "fact_overrides_json" not in existing:
+            connection.execute("ALTER TABLE accounts ADD COLUMN fact_overrides_json TEXT NOT NULL DEFAULT '{}'")
         changed = not FACT_COLUMNS.keys() <= existing
         if changed and getattr(connection, "dialect", "sqlite") == "postgresql":
             connection.execute("ALTER TABLE accounts ALTER COLUMN organization_type SET DEFAULT 'Unknown'")
