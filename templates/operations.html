@@ -73,6 +73,9 @@
     <header class="panel-header"><h2 id="bulk-qualification-heading">Bulk qualification</h2></header>
     <div class="workflow-panel-body">
       <p>Score new accounts and apply saved scores to unassigned accounts without using enrichment credits.</p>
+      {% if nightly_fit_status and nightly_fit_status.done_day %}
+        <p>Last nightly fit recalculation: <time datetime="{{ nightly_fit_status.done_day }}">{{ nightly_fit_status.done_day }}</time></p>
+      {% endif %}
       {% if qualification_active %}
         <p>A qualification job is active. Refresh to see its progress.</p>
       {% else %}
@@ -150,6 +153,10 @@
         <label>Platform domains (domain=name, one per line)
           <textarea name="platform_domains" rows="6">{% for domain, name in config.platform_domains.items() %}{{ domain }}={{ name }}{{ '\n' }}{% endfor %}</textarea>
         </label>
+        <label>Qualified score threshold <input type="number" name="qualified_at" min="0" max="500" value="{{ config.qualified_at }}" required></label>
+        {% for weight_key, weight_label in weight_labels %}
+          <label>{{ weight_label }} <input type="number" name="weight_{{ weight_key }}" min="0" max="500" value="{{ config.scoring_weights[weight_key] }}" required></label>
+        {% endfor %}
         <label>Daily automatic credit budget <input type="number" name="daily_auto_budget" min="0" value="{{ config.daily_auto_budget }}" required></label>
         <label><input type="checkbox" name="auto_enabled" value="1"{% if config.auto_enabled %} checked{% endif %}> Queue eligible demo searches automatically on qualification</label>
         <button type="submit">Save settings</button>

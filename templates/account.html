@@ -31,7 +31,7 @@
         <div><dt>Directory members</dt><dd>{{ profile.members if profile.members is not none else 'Unknown' }}</dd></div>
         <div><dt>Next event</dt><dd>{% if work.next_event %}<time datetime="{{ work.next_event }}">{{ work.next_event }}</time>{% else %}No upcoming date recorded{% endif %}</dd></div>
         {% if profile.events_per_year is not none %}<div><dt>Events recorded in the past 12 months</dt><dd>{{ profile.events_per_year }}</dd></div>{% endif %}
-        <div><dt>Fit score</dt><dd>{{ profile.fit_score if profile.fit_score is not none else 'Not scored' }}</dd></div>
+        <div><dt>Fit score</dt><dd>{{ profile.fit_score if profile.fit_score is not none else 'Not scored' }}{% if work is defined and work.blocked %} <small>(Suppressed - excluded from qualification)</small>{% endif %}</dd></div>
         {% if profile.type_rule_label %}<div><dt>Classification</dt><dd>{{ profile.type_rule_label }} <small>({{ profile.type_confidence }}{% if profile.type_review_status == 'pending' %} - needs review{% endif %})</small></dd></div>{% endif %}
         {% if profile.apollo_industry %}<div><dt>Apollo industry</dt><dd>{{ profile.apollo_industry }}</dd></div>{% endif %}
       </dl>

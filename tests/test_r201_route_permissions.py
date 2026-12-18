@@ -97,6 +97,7 @@ ROUTE_POLICIES = {
         "POST /operations/qualification-jobs/<int:job_id>/retry",
         "POST /operations/credits/<int:job_id>/retry",
         "POST /accounts/<int:account_id>/qualify",
+        "POST /accounts/<int:account_id>/qualification-override",
         "POST /accounts/<int:account_id>/coverages",
         "POST /accounts/<int:account_id>/coverages/<int:coverage_id>/cancel",
         "POST /handoffs/<int:handoff_id>/retry",

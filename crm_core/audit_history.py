@@ -11,7 +11,8 @@ ENTITY_ACTIONS = {
     "user_role_changed": ("user", "user_id"), "sdr_quota_updated": ("user", "user_id"),
     "manager_team_membership_updated": ("team", "manager_id"),
     "suppression_add": ("suppression", "rule_id"), "suppression_remove": ("suppression", "rule_id"),
-    "qualification_settings": ("config", None), "handoff_created": ("handoff", "handoff_id"),
+    "qualification_settings": ("config", None), "qualification_overridden": ("account", None),
+    "handoff_created": ("handoff", "handoff_id"),
     "handoff_requeued": ("handoff", "handoff_id"),
     "handoff_rerouted": ("handoff", "handoff_id"),
     "source_schedule_changed": ("source", "source"), "source_policy_changed": ("source", "source"),
@@ -30,7 +31,10 @@ ENTITY_ACTIONS = {
     "classification_confirmed": ("account", None),
     "organization_type_changed": ("account", None),
 }
-QUALIFICATION_FIELDS = ("conference_terms", "platform_domains", "daily_auto_budget", "auto_enabled")
+QUALIFICATION_FIELDS = (
+    "conference_terms", "platform_domains", "scoring_weights", "qualified_at", "daily_auto_budget", "auto_enabled",
+)
+QUALIFICATION_OVERRIDE_FIELDS = ("override", "decision")
 SUPPRESSION_FIELDS = ("kind", "value", "reason", "source", "removed_at")
 HANDOFF_FIELDS = ("account_id", "account_stage", "person_id", "outreach_status", "ae_id", "outcome",
                   "meeting_at", "hubspot_status", "routing_reason", "routing_region")
@@ -77,6 +81,7 @@ SNAPSHOT_FIELDS = {
     "user_role_changed": ("role",), "sdr_quota_updated": ("daily_unlock_quota",),
     "manager_team_membership_updated": ("sdr_ids",), "suppression_add": SUPPRESSION_FIELDS,
     "suppression_remove": SUPPRESSION_FIELDS, "qualification_settings": QUALIFICATION_FIELDS,
+    "qualification_overridden": QUALIFICATION_OVERRIDE_FIELDS,
     "handoff_created": HANDOFF_FIELDS, "handoff_requeued": ("delivery_status",),
     **SOURCE_FIELDS,
     "handoff_rerouted": ("ae_id", "method"),
@@ -126,6 +131,9 @@ def _field_value(key, value):
     elif key in {"platform_domains", "industry_rules"}:
         if isinstance(value, dict):
             return {domain: label for domain, label in value.items() if isinstance(label, str)}
+    elif key == "scoring_weights":
+        if isinstance(value, dict):
+            return {k: v for k, v in value.items() if isinstance(k, str) and type(v) is int}
     elif key == "type_counts":
         if isinstance(value, dict):
             return {kind: count for kind, count in value.items()
@@ -134,6 +142,7 @@ def _field_value(key, value):
         if isinstance(value, (bool, int)) and value in (0, 1):
             return value
     elif key.endswith("_id") or key in {"rows", "score", "revision", "min_members", "daily_auto_budget",
+                                        "qualified_at", "override",
                                         "interval_days", "daily_unlock_quota", "deleted_by",
                                         "added", "updated", "removed", "matched",
                                         "total", "skipped_manual", "preserved_source", "pending_review",
@@ -206,6 +215,10 @@ def project_event(action, account_id, details, actor_id, at):
             fallback = {name: details[key] for key, name in (("budget", "daily_auto_budget"), ("enabled", "auto_enabled"))
                         if key in details}
             after = fallback or None
+    elif action == "qualification_overridden":
+        before = _fields({"override": details.get("previous_override")}, QUALIFICATION_OVERRIDE_FIELDS)
+        after = _fields({"override": details.get("override"), "decision": details.get("decision")},
+                        QUALIFICATION_OVERRIDE_FIELDS)
     elif action == "handoff_created":
         before = _fields(details.get("before"), HANDOFF_FIELDS)
         after = _fields(details.get("after"), HANDOFF_FIELDS) or _fields(details, HANDOFF_FIELDS)

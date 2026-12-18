@@ -11,6 +11,14 @@ from workflow_store import active_coverage, audit, save_suppression_rule, suppre
 class SqlWorkStore:
     def __init__(self, connection):
         self.connection = connection
+        self._columns_cache = {}
+
+    def _table_columns(self, name):
+        cols = self._columns_cache.get(name)
+        if cols is None:
+            cols = frozenset(row[1] for row in self.connection.execute(f"PRAGMA table_info({name})"))
+            self._columns_cache[name] = cols
+        return cols
 
     def previous_task(self, actor_id, key):
         return self.connection.execute("""
@@ -197,6 +205,13 @@ class SqlWorkStore:
         """, (json.dumps(list(account_ids)),)).fetchall()
 
     def manual_disqualification_reason(self, account_id):
+        if "disqualification_reason" in self._table_columns("account_work"):
+            work = self.connection.execute(
+                "SELECT stage, disqualification_reason FROM account_work WHERE account_id = ?",
+                (account_id,),
+            ).fetchone()
+            if work is not None and work["stage"] == "disqualified" and work["disqualification_reason"]:
+                return work["disqualification_reason"]
         event = self.connection.execute("""
             SELECT details FROM audit_events WHERE account_id = ? AND action = 'account_stage_changed'
             ORDER BY id DESC LIMIT 1
@@ -207,9 +222,17 @@ class SqlWorkStore:
         return details.get("reason") if details.get("stage") == "disqualified" else None
 
     def save_account_stage(self, account, actor_id, stage, reason, occurred_at):
-        self.connection.execute("""
-            UPDATE account_work SET stage = ?, revision = revision + 1 WHERE account_id = ?
-        """, (stage, account["id"]))
+        stored_reason = reason if stage == "disqualified" else None
+        if "disqualification_reason" in self._table_columns("account_work"):
+            self.connection.execute("""
+                UPDATE account_work
+                SET stage = ?, disqualification_reason = ?, revision = revision + 1
+                WHERE account_id = ?
+            """, (stage, stored_reason, account["id"]))
+        else:
+            self.connection.execute("""
+                UPDATE account_work SET stage = ?, revision = revision + 1 WHERE account_id = ?
+            """, (stage, account["id"]))
         audit(self.connection, actor_id, account["id"], "account_stage_changed", {
             "previous_stage": account["stage"], "stage": stage, "reason": reason,
         }, occurred_at)

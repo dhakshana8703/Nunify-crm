@@ -10,12 +10,13 @@ from flask import Blueprint, Response, abort, current_app, flash, redirect, rend
 
 from crm_core.growth import (
     CRAWL_BATCH_SIZE, DEFAULT_RULES, QUALIFICATION_BATCH_SIZE, QUALIFICATION_SCOPES, WEBSITE_CRAWL_KIND,
-    GrowthConflict, GrowthInvalid, GrowthMissing, GrowthRestricted, account_credit_access, add_suppression_rules,
-    audited_source_report, change_daily_quota, change_qualification_rules, crawl_single_account, enrich_next,
-    fit_satisfies, local_day, manual_qualification, queue_enrichment, queue_qualification_job,
+    WEIGHT_LABELS, GrowthConflict, GrowthInvalid, GrowthMissing, GrowthRestricted, account_credit_access,
+    add_suppression_rules, audited_source_report, change_daily_quota, change_qualification_rules, crawl_single_account,
+    enrich_next, fit_satisfies, local_day, manual_qualification, queue_enrichment, queue_qualification_job,
     queue_website_crawl_job, remove_suppression_rule, request_enrichment, require_admin, retry_enrichment,
-    retry_qualification_job, retry_website_crawl_job, run_qualification_batch, run_website_crawl_batch,
-    repeatable_search_id, score_qualification, select_credit_job, unlock_unavailable,
+    retry_qualification_job, retry_website_crawl_job, run_nightly_fit_recalculation, run_qualification_batch,
+    run_website_crawl_batch, repeatable_search_id, score_qualification, select_credit_job,
+    set_qualification_override, unlock_unavailable,
 )
 from crm_core.hubspot_delivery import SafeHubSpotFailure
 from crm_core.hubspot_sync import sync_hubspot_suppression
@@ -117,7 +118,8 @@ def crawl_context(connection, account_id):
 
 
 def meets_fit(connection, account_id, config):
-    return fit_satisfies(SqlGrowthStore(connection).qualification(account_id), config)
+    store = SqlGrowthStore(connection)
+    return fit_satisfies(store.qualification(account_id), config, suppressed=bool(store.restriction_for(account_id)))
 
 
 def credit_usage(connection, user_id, day):
@@ -164,7 +166,12 @@ def account_context(connection, account_id, user, contacts=()):
     config = store.rules()
     apollo = apollo_web_status()
     latest_search = store.latest_search(account_id) if apollo and apollo["ready"] else None
-    access = account_credit_access(store, user, qualification, config, observed=now() if user["role"] == "sdr" else None)
+    suppressed_reason = store.restriction_for(account_id)
+    access = account_credit_access(
+        store, user, qualification, config,
+        observed=now() if user["role"] == "sdr" else None,
+        suppressed=bool(suppressed_reason),
+    )
     unlocks = {}
     if contacts:
         identities = store.candidate_ids(account_id)
@@ -174,8 +181,26 @@ def account_context(connection, account_id, user, contacts=()):
             provider_id = identities.get(person_id)
             if not contact["unlocked"] and (provider_id or contact["origin"] in {"apollo", "apollo_cvent", "apollo_offline"}):
                 unlocks[person_id] = unlock_unavailable(contact, provider_id, jobs.get(person_id), access, apollo, user["id"])
+    qual_context = None
+    if qualification:
+        raw_signals = json.loads(qualification["signals"])
+        raw_breakdown = (
+            json.loads(qualification["breakdown_json"])
+            if "breakdown_json" in qualification.keys() and qualification["breakdown_json"]
+            else raw_signals
+        )
+        if not raw_breakdown and raw_signals:
+            raw_breakdown = raw_signals
+        qual_context = dict(
+            qualification,
+            signals=raw_signals,
+            breakdown=raw_breakdown,
+            rules_version=qualification["rules_version"] if "rules_version" in qualification.keys() else 1,
+        )
     return {
-        "qualification": dict(qualification, signals=json.loads(qualification["signals"])) if qualification else None,
+        "qualification": qual_context,
+        "qualified_at": config["qualified_at"],
+        "suppressed_reason": suppressed_reason,
         "jobs": store.account_jobs(account_id),
         "apollo": apollo,
         "unlocks": unlocks,
@@ -215,6 +240,8 @@ def index():
         funnel=store.source_funnel(viewer["id"] if viewer["role"] == "manager" else None),
         qualification_jobs=scoring_jobs,
         crawl_jobs=crawl_jobs,
+        weight_labels=WEIGHT_LABELS,
+        nightly_fit_status=store.nightly_recalculation_state(),
         qualification_scopes=QUALIFICATION_SCOPES, qualification_active=bool(store.any_active_qualification_job()),
     )
 
@@ -355,6 +382,20 @@ def qualify_account(account_id):
     return redirect(url_for("account_detail", account_id=account_id), code=303)
 
 
+@bp.post("/accounts/<int:account_id>/qualification-override")
+def override_qualification(account_id):
+    decision = submitted("decision", max_length=20)
+    connection = db()
+    store = SqlGrowthStore(connection)
+    planning = (current_app.config["PLANNING_MONTHS_MIN"], current_app.config["PLANNING_MONTHS_MAX"])
+    with _errors(), store.atomic():
+        user = staff_required(connection=connection)
+        account = account_required(account_id)
+        set_qualification_override(store, account, user, decision, observed=now(), planning=planning)
+    flash("Qualification stage override saved.", "success")
+    return redirect(url_for("account_detail", account_id=account_id), code=303)
+
+
 @bp.post("/accounts/<int:account_id>/enrich")
 def enrich(account_id):
     person_id = request.form.get("person_id", type=int)
@@ -406,12 +447,23 @@ def admin(*, connection=None):
 def edit_rules():
     connection = db()
     store = SqlGrowthStore(connection)
+    has_weight_fields = "qualified_at" in request.form or any(
+        f"weight_{key}" in request.form for key, _ in WEIGHT_LABELS
+    )
+    weights_input = (
+        {key: request.form.get(f"weight_{key}", "") for key, _ in WEIGHT_LABELS}
+        if has_weight_fields else None
+    )
+    qualified_at_input = request.form.get("qualified_at") if has_weight_fields else None
+    planning = (current_app.config["PLANNING_MONTHS_MIN"], current_app.config["PLANNING_MONTHS_MAX"])
     with _errors(), store.atomic():
         user = admin(connection=connection)
         change_qualification_rules(
             store, user, request.form.get("terms", ""), request.form.get("platform_domains", ""),
             request.form.get("daily_auto_budget", "0"), request.form.get("auto_enabled") == "1", now(),
+            weights_input=weights_input, qualified_at_input=qualified_at_input, planning=planning,
         )
+    flash("Qualification settings saved.", "success")
     return redirect(url_for("growth_ops.index"), code=303)
 
 
@@ -443,7 +495,7 @@ def sync_hubspot():
     provider = current_app.config.get("HUBSPOT_INBOUND_PROVIDER")
     try:
         result = sync_hubspot_suppression(
-            SqlHubSpotSyncStore(connection),
+            SqlHubSpotSyncStore(connection, clock=now),
             provider if provider is not None else HubSpotInboundProvider(),
             current_app.config.get("CRM_HUBSPOT_TEST_ACCOUNT_ID"),
             actor=user, clock=now,
@@ -491,7 +543,7 @@ def add_rule():
             submitted("reason", max_length=180), submitted("reason_note", max_length=180),
         )]
     connection = db()
-    store = SqlGrowthStore(connection)
+    store = SqlGrowthStore(connection, clock=now)
     with _errors(), store.atomic():
         user = admin(connection=connection)
         add_suppression_rules(store, user, entries, source=source, clock=now)
@@ -502,7 +554,7 @@ def add_rule():
 @bp.post("/suppression/<int:rule_id>/remove")
 def remove_rule(rule_id):
     connection = db()
-    store = SqlGrowthStore(connection)
+    store = SqlGrowthStore(connection, clock=now)
     with store.atomic():
         user = admin(connection=connection)
         remove_suppression_rule(store, user, rule_id, now())

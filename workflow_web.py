@@ -19,8 +19,8 @@ from activity_store import SqlActivityStore
 from assignment_store import SqlAssignmentStore
 from crm_core.account_requests import AccountRequestConflict, InvalidAccountRequest, request_more_accounts
 from crm_core.account_stage import (
-    DISQUALIFICATION_REASONS, AccountStageConflict, InvalidAccountStage, can_change_account_stage,
-    change_account_stage,
+    DISQUALIFICATION_DISPLAY_REASONS, DISQUALIFICATION_REASONS, AccountStageConflict, InvalidAccountStage,
+    can_change_account_stage, change_account_stage,
 )
 from crm_core.activity import (
     ActivityConflict, ActivitySubmission, InvalidActivity, OutreachBlocked,
@@ -235,7 +235,7 @@ def activity_context(account):
     context["disqualification_reasons"] = DISQUALIFICATION_REASONS
     if account["stage"] == "disqualified":
         reason = store.manual_disqualification_reason(account["id"])
-        context["disqualification_reason"] = DISQUALIFICATION_REASONS.get(reason)
+        context["disqualification_reason"] = DISQUALIFICATION_DISPLAY_REASONS.get(reason)
     account_id = account["id"]
     activities = store.account_timeline(account_id)
     last_touches = {}

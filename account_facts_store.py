@@ -26,6 +26,10 @@ def _day(observed):
     return business_day(observed or datetime.now(timezone.utc), os.environ.get("CRM_BUSINESS_TIMEZONE", "Asia/Kolkata"))
 
 
+def crm_business_day(observed=None):
+    return _day(observed)
+
+
 def _columns(connection):
     return {row[1] for row in connection.execute("PRAGMA table_info(accounts)")}
 
@@ -170,11 +174,16 @@ def _refresh(connection, day, account_ids):
     return len(updates)
 
 
-def refresh_account_facts(connection, account_ids=None, *, observed=None):
+def refresh_account_facts(connection, account_ids=None, *, observed=None, recalculate_scores=True):
     """Refresh within the caller's writer transaction after changing linked evidence."""
     if "facts_as_of" not in _columns(connection):
         return 0
-    return _refresh(connection, _day(observed), account_ids)
+    changed = _refresh(connection, _day(observed), account_ids)
+    if recalculate_scores and account_ids is not None and _table_exists(connection, "qualifications"):
+        from growth_store import recalculate_scored_accounts
+
+        recalculate_scored_accounts(connection, account_ids, observed=observed)
+    return changed
 
 
 def _daily_is_current(connection, day):

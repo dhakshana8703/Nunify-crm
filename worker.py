@@ -14,8 +14,8 @@ import workflow_store
 from account_facts_store import initialize_account_facts, refresh_daily_account_facts
 from account_classification_store import initialize_classification
 from crm_core.growth import (
-    CRAWL_BATCH_SIZE, QUALIFICATION_BATCH_SIZE, enrich_next, run_qualification_batch, run_website_crawl_batch,
-    score_qualification,
+    CRAWL_BATCH_SIZE, QUALIFICATION_BATCH_SIZE, enrich_next, run_nightly_fit_recalculation, run_qualification_batch,
+    run_website_crawl_batch, score_qualification,
 )
 from crm_core.handoffs import deliver_pending_handoff
 from website_crawler import crawl_batch_targets
@@ -70,6 +70,12 @@ def run_pass(connection, cvent_dir, directory_dir, *, connectors=None, apollo=No
             portal, clock=clock,
         )
     refresh_daily_account_facts(connection, clock())
+    run_nightly_fit_recalculation(
+        growth,
+        clock=clock,
+        limit=QUALIFICATION_BATCH_SIZE,
+        timezone_name=os.environ.get("CRM_BUSINESS_TIMEZONE", "Asia/Kolkata"),
+    )
     return handoff, credit, sources, (qualification or crawl)
 
 

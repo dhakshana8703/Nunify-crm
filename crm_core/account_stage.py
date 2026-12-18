@@ -13,6 +13,12 @@ DISQUALIFICATION_REASONS = {
     "competitor": "Competitor",
     "other": "Other",
 }
+DISQUALIFICATION_DISPLAY_REASONS = {
+    **DISQUALIFICATION_REASONS,
+    "low_fit": "Low fit",
+    "manager_override": "Manager override",
+    "suppressed": "Suppressed",
+}
 MANUAL_STAGES = {"nurture", "disqualified"}
 TERMINAL_STAGES = {"won", "lost"}
 PROTECTED_STAGES = {"positive", "handed_off"} | TERMINAL_STAGES

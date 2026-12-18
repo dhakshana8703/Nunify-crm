@@ -11,6 +11,10 @@ from zoneinfo import ZoneInfo
 from crm_core.access import STAFF
 from crm_core.credit_history import credit_amount_text
 from crm_core.credit_ledger import parse_credits
+from crm_core.fit_scoring import (
+    DEFAULT_QUALIFIED_AT, DEFAULT_SCORING_WEIGHTS, WEIGHT_LABELS, evaluate_account_fit, merged_scoring_weights,
+    validate_scoring_weights,
+)
 from crm_core.suppression import normalize_domain_rule
 from crm_core.suppression_metadata import REASON_CODES
 from crm_core.website_crawl import FRESHNESS_DAYS, is_crawl_fresh, merged_crawl_config
@@ -32,14 +36,28 @@ DEFAULT_RULES = {
     "conference_terms": ["conference", "annual meeting", "summit", "convention", "expo", "symposium"],
     "platform_domains": {"cvent.com": "Cvent", "cventevents.com": "Cvent", "swoogo.com": "Swoogo",
                          "eventbrite.com": "Eventbrite", "whova.com": "Whova"},
-    "qualified_at": 40,
+    "qualified_at": DEFAULT_QUALIFIED_AT,
     "auto_at": 60,
     "daily_auto_budget": 10,
     "auto_enabled": False,
+    "rules_version": 1,
+    "scoring_weights": dict(DEFAULT_SCORING_WEIGHTS),
     "persona_titles": {"association": "Director of Meetings", "corporate": "Head of Events",
                        "agency": "Head of Production", "organizer": "Event Director",
                        "university": "Director of Conferences", "other": "Event Lead"},
 }
+
+
+def merged_qualification_rules(raw=None):
+    merged = {**DEFAULT_RULES}
+    if isinstance(raw, dict):
+        merged.update({k: v for k, v in raw.items() if k in DEFAULT_RULES})
+    merged["scoring_weights"] = merged_scoring_weights(merged.get("scoring_weights"))
+    q_at = merged.get("qualified_at")
+    merged["qualified_at"] = q_at if isinstance(q_at, int) and not isinstance(q_at, bool) else DEFAULT_QUALIFIED_AT
+    ver = merged.get("rules_version")
+    merged["rules_version"] = ver if isinstance(ver, int) and not isinstance(ver, bool) and ver >= 1 else 1
+    return merged
 APOLLO_EMPTY_SEARCH = "Apollo returned no matching contacts."
 APOLLO_PERSONA_TITLES = {
     "association": ("Executive Director", "Chief Executive Officer", "CEO", "VP of Meetings and Events",
@@ -79,10 +97,18 @@ class GrowthStore(Protocol):
     def rules(self): ...
     def save_rules(self, config): ...
     def evidence(self, account_id): ...
-    def save_qualification(self, account_id, score, signals, observed): ...
+    def fit_evidence(self, account_id, *, day=None, headings=(), links=(), page_url=None, config=None): ...
+    def save_qualification(self, account_id, score, signals, observed, *, breakdown=None, rules_version=1,
+                           refresh_facts=True): ...
     def work_state(self, account_id): ...
-    def apply_stage(self, account_id, stage, expected_revision): ...
+    def existing_disqualification_reason(self, account_id): ...
+    def apply_stage(self, account_id, stage, expected_revision, *, disqualification_reason=None): ...
+    def set_qualification_override(self, account_id, override): ...
     def qualification(self, account_id): ...
+    def recalculate_all_scored(self, config, observed, *, planning=(4, 9)): ...
+    def nightly_recalculation_state(self): ...
+    def save_nightly_recalculation_state(self, state): ...
+    def nightly_recalculation_targets(self, cursor, limit): ...
     def active_qualification_job(self, *, job_kind="qualification"): ...
     def any_active_qualification_job(self): ...
     def active_crawl_job(self): ...
@@ -154,7 +180,9 @@ def _offset_months(day, count):
     return date(year, month + 1, min(day.day, calendar.monthrange(year, month + 1)[1]))
 
 
-def fit_satisfies(qualification, config):
+def fit_satisfies(qualification, config, *, suppressed=False):
+    if suppressed:
+        return False
     return bool(qualification and (qualification["override"] if qualification["override"] is not None
                                    else qualification["score"] >= config["qualified_at"]))
 
@@ -164,22 +192,46 @@ def require_admin(user):
         raise GrowthRestricted()
 
 
-def account_credit_access(store: GrowthStore, user, qualification, config, *, observed):
+def account_credit_access(store: GrowthStore, user, qualification, config, *, observed, suppressed=False):
     quota = daily_quota_status(store, user, observed) if user["role"] == "sdr" else None
     return {
         "can_approve": user["role"] in STAFF,
-        "can_enrich": fit_satisfies(qualification, config),
+        "can_enrich": fit_satisfies(qualification, config, suppressed=suppressed),
         "auto_at": config["auto_at"],
         "remaining": quota["remaining"] if quota else None,
         "reset": quota["reset"] if quota else None,
     }
 
 
-def _stage(store, account_id, fit):
+def _stage(store, account_id, fit, *, qualification=None, disqualification_reason=None):
     state = store.work_state(account_id)
     stage = _next_fit_stage(state, fit)
+    override = qualification["override"] if qualification is not None else None
+    reason = None
+    if not fit:
+        if disqualification_reason is not None:
+            reason = disqualification_reason
+        elif override == 0:
+            reason = store.existing_disqualification_reason(account_id) or "manager_override"
+        else:
+            reason = "low_fit"
     if stage is not None:
-        store.apply_stage(account_id, stage, state["revision"] if state is not None else None)
+        store.apply_stage(
+            account_id, stage, state["revision"] if state is not None else None,
+            disqualification_reason=reason if stage == "disqualified" else None,
+        )
+    elif (
+        state is not None
+        and state["owner_id"] is None
+        and state["stage"] == "disqualified"
+        and not fit
+        and reason is not None
+    ):
+        existing = store.existing_disqualification_reason(account_id)
+        if reason == "suppressed" and existing != "suppressed":
+            store.apply_stage(account_id, "disqualified", state["revision"], disqualification_reason="suppressed")
+        elif override is None and reason != existing and existing in {None, "low_fit", "suppressed", "manager_override"}:
+            store.apply_stage(account_id, "disqualified", state["revision"], disqualification_reason=reason)
 
 
 def _next_fit_stage(work, fit):
@@ -200,53 +252,109 @@ def qualification_target(candidate, scope, config):
 
 
 def score_qualification(store: GrowthStore, account, *, observed, day=None, config,
-                        headings=(), links=(), page_url=None, planning=(4, 9), update_stage=True):
-    account_id = account["id"]
-    evidence = store.evidence(account_id)
-    cvent = [row for row in evidence if row["source"] == "cvent"]
-    directories = [row for row in evidence if row["source"] == "directory"]
-    headings = [(row["details"].get("event_name") or "", row["source_url"]) for row in cvent] + [
-        (heading, page_url) for heading in headings
-    ]
-    signals = []
-
-    def add(label, points, url=None):
-        signals.append({"label": label, "points": points, "url": url})
-
-    platform = ("Cvent", cvent[0]["source_url"]) if cvent else None
-    for link in links:
-        if not link.startswith(("https://", "http://")):
-            continue
-        try:
-            host = urlsplit(link).hostname or ""
-        except ValueError:
-            continue
-        for domain, name in config["platform_domains"].items():
-            if (host == domain or host.endswith("." + domain)) and (platform is None or name == "Cvent"):
-                platform = (name, page_url)
-    if platform:
-        add(f"Registration platform - {platform[0]}", 30 if platform[0] == "Cvent" else 15, platform[1])
-    for heading, link in headings:
-        if any(re.search(r"\b" + re.escape(term) + r"\b", heading, re.I) for term in config["conference_terms"]):
-            add(f"Event - {heading}", 20, link)
-            break
-    if cvent and directories:
-        add("Appears in two sources", 10)
-    for row in directories:
-        value = str(row["details"].get("members") or "").replace(",", "")
-        match = re.search(r"\d+", value)
-        if match and int(match[0]) >= 1000:
-            add("Directory membership", 15 if int(match[0]) >= 10000 else 8, row["source_url"])
-            break
-    day = day or observed.date()
-    start, end = (_offset_months(day, months).isoformat() for months in planning)
-    if account.get("next_event") and start <= account["next_event"] <= end:
-        add("Next event in the planning window", 20)
-    score = sum(signal["points"] for signal in signals)
-    store.save_qualification(account_id, score, signals, observed)
+                        headings=(), links=(), page_url=None, planning=(4, 9), update_stage=True,
+                        refresh_facts=True):
+    account_id = account["id"] if isinstance(account, dict) or hasattr(account, "__getitem__") else account
+    cfg = merged_qualification_rules(config)
+    eval_day = day or observed.date()
+    evidence = store.fit_evidence(
+        account_id, day=eval_day, headings=headings, links=links, page_url=page_url, config=cfg,
+    )
+    result = evaluate_account_fit(evidence, observed_on=eval_day, config=cfg, planning=planning)
+    store.save_qualification(
+        account_id,
+        result["score"],
+        result["signals"],
+        observed,
+        breakdown=result["breakdown"],
+        rules_version=result["rules_version"],
+        refresh_facts=refresh_facts,
+    )
+    if result["excluded"]:
+        qual = store.qualification(account_id)
+        if qual is not None and qual["override"] is not None:
+            store.set_qualification_override(account_id, None)
     if update_stage:
-        _stage(store, account_id, fit_satisfies(store.qualification(account_id), config))
-    return score
+        qual = store.qualification(account_id)
+        fit = False if result["excluded"] else fit_satisfies(qual, cfg)
+        _stage(
+            store, account_id, fit, qualification=qual,
+            disqualification_reason="suppressed" if result["excluded"] else None,
+        )
+    return result["score"]
+
+
+def set_qualification_override(store: GrowthStore, account, user, decision, *, observed, planning=(4, 9)):
+    if user["role"] not in STAFF:
+        raise GrowthRestricted()
+    decisions = {"qualified": 1, "disqualified": 0, "auto": None}
+    if decision not in decisions:
+        raise GrowthInvalid("Choose Qualified, Disqualified, or Automatic.")
+    account_id = account["id"]
+    # Caller holds store.atomic() (BEGIN IMMEDIATE / PG advisory lock) so check + write stay serialized.
+    restriction = store.restriction_for(account_id)
+    if restriction:
+        raise GrowthConflict(f"Qualification override is blocked by suppression ({restriction}).")
+    cfg = merged_qualification_rules(store.rules())
+    previous = store.qualification(account_id)
+    prev_override = previous["override"] if previous is not None else None
+    if previous is None:
+        score_qualification(store, account, observed=observed, day=local_day(user, observed),
+                            config=cfg, planning=planning, update_stage=False, refresh_facts=False)
+    new_override = decisions[decision]
+    store.set_qualification_override(account_id, new_override)
+    qual = store.qualification(account_id)
+    fit = fit_satisfies(qual, cfg)
+    state = store.work_state(account_id)
+    if decision == "disqualified" and state is not None and state["owner_id"] is None and state["stage"] in FIT_STAGES:
+        store.apply_stage(account_id, "disqualified", state["revision"], disqualification_reason="manager_override")
+    elif decision == "auto" and state is not None and state["owner_id"] is None and state["stage"] == "disqualified":
+        if not fit:
+            store.apply_stage(account_id, "disqualified", state["revision"], disqualification_reason="low_fit")
+        else:
+            _stage(store, account_id, fit, qualification=qual)
+    else:
+        _stage(store, account_id, fit, qualification=qual,
+               disqualification_reason="manager_override" if decision == "disqualified" else None)
+    store.audit(user["id"], account_id, "qualification_overridden", {
+        "previous_override": prev_override, "override": new_override, "decision": decision,
+    }, observed)
+    return decision
+
+
+def run_nightly_fit_recalculation(store: GrowthStore, *, clock, limit=QUALIFICATION_BATCH_SIZE,
+                                  planning=(4, 9), timezone_name="Asia/Kolkata"):
+    observed = clock()
+    crm_day = observed.astimezone(ZoneInfo(timezone_name)).date()
+    day_str = crm_day.isoformat()
+    state = store.nightly_recalculation_state()
+    if state.get("done_day") == day_str:
+        return None
+    cursor = int(state.get("cursor") or 0) if state.get("day") == day_str else 0
+    processed = 0
+    with store.atomic():
+        targets = list(store.nightly_recalculation_targets(cursor, limit))
+        cfg = merged_qualification_rules(store.rules())
+        for account_id in targets:
+            score_qualification(
+                store, {"id": account_id}, observed=observed, day=crm_day, config=cfg,
+                planning=planning, update_stage=True, refresh_facts=False,
+            )
+            processed += 1
+        if len(targets) < limit:
+            store.save_nightly_recalculation_state({
+                "day": day_str,
+                "cursor": 0,
+                "done_day": day_str,
+                "last_completed_at": observed.astimezone(timezone.utc).isoformat(timespec="microseconds"),
+            })
+        else:
+            store.save_nightly_recalculation_state({
+                "day": day_str,
+                "cursor": targets[-1],
+                "done_day": state.get("done_day"),
+            })
+    return processed
 
 
 def queue_qualification_job(store: GrowthStore, user, scope, observed, planning):
@@ -499,13 +607,23 @@ def run_qualification_batch(store: GrowthStore, scorer, *, clock, limit):
             for account_id in targets:
                 if store.restriction_for(account_id):
                     suppressed += 1
+                    qual = store.qualification(account_id)
+                    if qual is not None and qual["override"] is not None:
+                        store.set_qualification_override(account_id, None)
+                        qual = store.qualification(account_id)
+                    work = store.work_state(account_id)
+                    if qual is not None or (
+                        work is not None and work["owner_id"] is None and work["stage"] in FIT_STAGES
+                        and work["stage"] != "discovered"
+                    ):
+                        _stage(store, account_id, False, qualification=qual, disqualification_reason="suppressed")
                     continue
                 if store.qualification(account_id) is None:
                     scorer(store.account(account_id, job["observed_day"]), observed=observed, day=day, config=config,
                            planning=planning, update_stage=False)
                     scored += 1
                 fit = fit_satisfies(store.qualification(account_id), config)
-                _stage(store, account_id, fit)
+                _stage(store, account_id, fit, qualification=store.qualification(account_id))
                 qualified += int(fit)
             processed = job["processed"] + len(targets)
             done = processed == job["total"]
@@ -813,7 +931,20 @@ def change_daily_quota(store: GrowthStore, admin, user_id, quota, observed):
     store.audit(admin["id"], None, "sdr_quota_updated", {"user_id": user_id, "previous": previous, "quota": quota}, observed)
 
 
-def change_qualification_rules(store: GrowthStore, user, terms_text, domains_text, budget_text, enabled, observed):
+def change_qualification_rules(
+    store: GrowthStore,
+    user,
+    terms_text,
+    domains_text,
+    budget_text,
+    enabled,
+    observed,
+    *,
+    weights_input=None,
+    qualified_at_input=None,
+    planning=(4, 9),
+):
+    require_admin(user)
     terms = [term.strip() for term in terms_text.split(",") if term.strip()]
     if not terms or len(terms) > 100 or any(len(term) > 70 for term in terms):
         raise GrowthInvalid("Enter the conference terms, separated by commas.")
@@ -830,13 +961,40 @@ def change_qualification_rules(store: GrowthStore, user, terms_text, domains_tex
             raise ValueError
     except ValueError:
         raise GrowthInvalid("Enter valid platform domains and a nonnegative budget.") from None
-    previous = store.rules()
-    updated = dict(conference_terms=terms, platform_domains=domains, daily_auto_budget=budget, auto_enabled=enabled)
+    previous = merged_qualification_rules(store.rules())
+    if weights_input is not None or qualified_at_input is not None:
+        raw_weights = weights_input if weights_input is not None else previous["scoring_weights"]
+        raw_qualified_at = qualified_at_input if qualified_at_input is not None else previous["qualified_at"]
+        try:
+            scoring_weights, qualified_at = validate_scoring_weights(raw_weights, raw_qualified_at)
+        except ValueError as error:
+            raise GrowthInvalid(str(error)) from None
+    else:
+        scoring_weights = dict(previous["scoring_weights"])
+        qualified_at = int(previous["qualified_at"])
+
+    scoring_changed = (
+        scoring_weights != previous["scoring_weights"]
+        or qualified_at != previous["qualified_at"]
+        or terms != previous["conference_terms"]
+        or domains != previous["platform_domains"]
+    )
+    rules_version = int(previous.get("rules_version", 1)) + (1 if scoring_changed else 0)
+    updated = dict(
+        conference_terms=terms,
+        platform_domains=domains,
+        scoring_weights=scoring_weights,
+        qualified_at=qualified_at,
+        daily_auto_budget=budget,
+        auto_enabled=enabled,
+    )
     before = {key: previous[key] for key in updated}
-    config = dict(previous, **updated)
+    config = dict(previous, **updated, rules_version=rules_version)
     store.save_rules(config)
     store.audit(user["id"], None, "qualification_settings", {"budget": budget, "enabled": enabled,
                                                                "before": before, "after": updated}, observed)
+    if scoring_changed:
+        store.recalculate_all_scored(config, observed, planning=planning)
 
 
 def add_suppression_rules(store: GrowthStore, user, entries, *, source, clock):

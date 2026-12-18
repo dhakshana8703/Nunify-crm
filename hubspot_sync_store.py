@@ -1,9 +1,10 @@
 """SQL persistence adapter for R3-04 HubSpot inbound suppression synchronization."""
 
 from crm_core.hubspot_delivery import SafeHubSpotFailure
+from growth_store import reconcile_suppression_qualification_changes
 from hubspot_store import SqlHubSpotStore
 from suppression_projection import refresh_account_suppression
-from workflow_store import audit, timestamp, transaction
+from workflow_store import audit, timestamp, transaction, utcnow
 
 
 def migrate_suppression_sync(connection):
@@ -32,8 +33,9 @@ def initialize(connection):
 
 
 class SqlHubSpotSyncStore:
-    def __init__(self, db):
+    def __init__(self, db, *, clock=None):
         self.db = db
+        self._clock = clock or utcnow
 
     def atomic(self):
         return transaction(self.db)
@@ -135,7 +137,11 @@ class SqlHubSpotSyncStore:
         """, (timestamp(at), rule_id)).rowcount == 1
 
     def refresh_suppressed_accounts(self):
-        refresh_account_suppression(self.db)
+        suppressed_ids, unsuppressed_ids = refresh_account_suppression(self.db)
+        if suppressed_ids or unsuppressed_ids:
+            reconcile_suppression_qualification_changes(
+                self.db, suppressed_ids, unsuppressed_ids, observed=self._clock(),
+            )
 
     def audit(self, actor_id, account_id, action, details, at):
         audit(self.db, actor_id, account_id, action, details, at)

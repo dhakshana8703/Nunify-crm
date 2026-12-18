@@ -218,9 +218,9 @@ class R403PersistenceAndFactsTest(unittest.TestCase):
             """)], website_url="https://cventassoc.org", observed_at=TODAY)
             store.save_account_crawl_outcome(cvent_acc, {"status": "ok", "pages_fetched": 1, **cvent_extract}, TODAY)
 
-            # Existing qualification score and override must be untouched.
+            # Crawl signal change recalculates score (30 Cvent + 20 conf + 20 4-9m + 15 25k+ members = 85) while preserving override.
             qual = db.execute("SELECT score, override FROM qualifications WHERE account_id = ?", (cvent_acc,)).fetchone()
-            self.assertEqual(tuple(qual), (80, 1))
+            self.assertEqual(tuple(qual), (85, 1))
             # Crawl evidence still saved in account_signals + events/event_orgs.
             sigs = store.account_signals(cvent_acc)
             self.assertTrue(any(s["signal_type"] == "platform" and s["signal_value"] == "Swoogo" for s in sigs))

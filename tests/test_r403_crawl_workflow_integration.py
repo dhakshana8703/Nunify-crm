@@ -193,12 +193,12 @@ class CrawlWorkflowIntegrationTest(unittest.TestCase):
         with closing(connect(self.database)) as conn:
             job = conn.execute("SELECT state, total, processed, crawled, skipped, failed_accounts FROM qualification_jobs WHERE id = 1").fetchone()
             self.assertEqual(tuple(job), ("done", 4, 4, 2, 1, 1))
-            # Cvent existing score/override preserved; Cvent platform confirmed untouched; missing members populated
+            # Cvent existing override preserved; score recalculated from crawl (30 + 20 + 20 + 8 = 78); platform confirmed untouched.
             cv = conn.execute("SELECT platform, platform_confidence, next_event_date, members FROM accounts WHERE id = ?",
                               (self.cvent_acc,)).fetchone()
             self.assertEqual(tuple(cv), ("cvent", "confirmed", "2027-07-01", 9500))
             qual = conn.execute("SELECT score, override FROM qualifications WHERE account_id = ?", (self.cvent_acc,)).fetchone()
-            self.assertEqual(tuple(qual), (65, 1))
+            self.assertEqual(tuple(qual), (78, 1))
             # Directory uploaded account received Swoogo + 2027-05-11 + 18000 members + 1 event
             md = conn.execute("SELECT platform, platform_detail, platform_confidence, next_event_date, members FROM accounts WHERE id = ?",
                               (self.dir_acc,)).fetchone()

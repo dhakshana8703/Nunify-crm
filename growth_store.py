@@ -2,21 +2,30 @@
 
 import hashlib
 import json
+import os
+from datetime import datetime, timezone
 from decimal import Decimal
 
 from account_classification_store import SqlAccountClassificationStore
-from account_facts_store import refresh_account_facts
+from account_facts_store import crm_business_day, refresh_account_facts
 from credit_ledger_store import initialize_credit_ledger
 from account_export_store import ACTIVE_SDR_TEAM
 from credit_reporting_store import credit_sum_function
+from crm_core.account_facts import parse_member_lower_bound, verified_event_date
 from crm_core.credit_ledger import parse_credits
-from crm_core.growth import DEFAULT_RULES, candidate_apollo_id, local_day, repeatable_search_id
+from crm_core.fit_scoring import (
+    FitEvidence, detect_link_platform, matches_conference_terms, merged_scoring_weights,
+)
+from crm_core.growth import (
+    DEFAULT_RULES, candidate_apollo_id, local_day, merged_qualification_rules, repeatable_search_id,
+    score_qualification,
+)
 from crm_store import table_exists
 from organization_identity import normalized_words
 from suppression_projection import refresh_account_suppression
 from workflow_store import (
-    account_relation, account_rows, audit, save_suppression_rule, suppression_reason, suppression_rules,
-    timestamp, transaction,
+    SAVED_CVENT_EVENT, account_relation, account_rows, audit, save_suppression_rule, suppression_reason,
+    suppression_rules, timestamp, transaction, utcnow,
 )
 
 
@@ -26,7 +35,9 @@ CREATE TABLE IF NOT EXISTS qualifications (
     score INTEGER NOT NULL,
     signals TEXT NOT NULL,
     observed_at TEXT NOT NULL,
-    override INTEGER CHECK (override IN (0, 1))
+    override INTEGER CHECK (override IN (0, 1)),
+    breakdown_json TEXT NOT NULL DEFAULT '[]',
+    rules_version INTEGER NOT NULL DEFAULT 1
 );
 CREATE TABLE IF NOT EXISTS account_signals (
     id INTEGER PRIMARY KEY,
@@ -166,19 +177,147 @@ def initialize(connection):
         ):
             if column not in job_account_fields:
                 connection.execute(f"ALTER TABLE qualification_job_accounts ADD COLUMN {column} {definition}")
+        qual_fields = {row["name"] for row in connection.execute("PRAGMA table_info(qualifications)")}
+        for column, definition in (
+            ("breakdown_json", "TEXT NOT NULL DEFAULT '[]'"),
+            ("rules_version", "INTEGER NOT NULL DEFAULT 1"),
+        ):
+            if column not in qual_fields:
+                connection.execute(f"ALTER TABLE qualifications ADD COLUMN {column} {definition}")
+        if table_exists(connection, "account_work"):
+            work_fields = {row["name"] for row in connection.execute("PRAGMA table_info(account_work)")}
+            if "disqualification_reason" not in work_fields:
+                connection.execute("ALTER TABLE account_work ADD COLUMN disqualification_reason TEXT")
         initialize_credit_ledger(connection)
 
 
+def recalculate_scored_accounts(connection, account_ids, *, observed=None, planning=(4, 9)):
+    """Recalculate fit scores only for active accounts that already have a qualification record."""
+    if not account_ids or not table_exists(connection, "qualifications"):
+        return 0
+    ids = sorted({acc_id for acc_id in account_ids if acc_id is not None})
+    if not ids:
+        return 0
+    rows = connection.execute("""
+        SELECT q.account_id
+        FROM qualifications q
+        JOIN accounts a ON a.id = q.account_id
+        WHERE q.account_id IN (SELECT value FROM json_each(?))
+          AND a.deleted_at IS NULL
+          AND NOT EXISTS (SELECT 1 FROM account_merges WHERE from_id = a.id)
+        ORDER BY q.account_id
+    """, (json.dumps(ids),)).fetchall()
+    if not rows:
+        return 0
+    store = SqlGrowthStore(connection)
+    obs = observed or utcnow()
+    for row in rows:
+        store.recalculate_account_fit(row["account_id"], observed=obs, planning=planning)
+    return len(rows)
+
+
+def reconcile_suppression_qualification_changes(
+    connection, suppressed_ids, unsuppressed_ids, *, observed=None, planning=(4, 9),
+):
+    """Sync qualification overrides/stages after account suppression transitions without zeroing fit scores."""
+    store = SqlGrowthStore(connection)
+    obs = observed or utcnow()
+    if suppressed_ids:
+        suppressed_json = json.dumps(sorted(set(suppressed_ids)))
+        if store._has_table("qualifications"):
+            connection.execute("""
+                UPDATE qualifications
+                SET override = NULL
+                WHERE account_id IN (SELECT value FROM json_each(?))
+                  AND override IS NOT NULL
+            """, (suppressed_json,))
+        if store._has_table("account_work"):
+            work_cols = store._table_columns("account_work")
+            if "disqualification_reason" in work_cols:
+                connection.execute("""
+                    UPDATE account_work
+                    SET stage = 'disqualified',
+                        disqualification_reason = 'suppressed',
+                        revision = revision + 1
+                    WHERE account_id IN (SELECT value FROM json_each(?))
+                      AND owner_id IS NULL
+                      AND stage IN ('discovered', 'qualified', 'disqualified')
+                      AND (stage <> 'disqualified' OR disqualification_reason IS NULL OR disqualification_reason <> 'suppressed')
+                """, (suppressed_json,))
+                if store._has_table("qualifications"):
+                    merge_guard = (
+                        "AND NOT EXISTS (SELECT 1 FROM account_merges m WHERE m.from_id = q.account_id)"
+                        if store._has_table("account_merges")
+                        else ""
+                    )
+                    connection.execute(f"""
+                        INSERT INTO account_work(account_id, stage, disqualification_reason, revision)
+                        SELECT q.account_id, 'disqualified', 'suppressed', 1
+                        FROM qualifications q
+                        JOIN accounts a ON a.id = q.account_id
+                        WHERE q.account_id IN (SELECT value FROM json_each(?))
+                          AND a.deleted_at IS NULL
+                          AND NOT EXISTS (SELECT 1 FROM account_work w WHERE w.account_id = q.account_id)
+                          {merge_guard}
+                        ON CONFLICT(account_id) DO NOTHING
+                    """, (suppressed_json,))
+            else:
+                connection.execute("""
+                    UPDATE account_work
+                    SET stage = 'disqualified', revision = revision + 1
+                    WHERE account_id IN (SELECT value FROM json_each(?))
+                      AND owner_id IS NULL
+                      AND stage IN ('discovered', 'qualified')
+                """, (suppressed_json,))
+    if unsuppressed_ids:
+        unsuppressed_json = json.dumps(sorted(set(unsuppressed_ids)))
+        if store._has_table("account_work") and "disqualification_reason" in store._table_columns("account_work"):
+            no_qual_guard = (
+                "AND NOT EXISTS (SELECT 1 FROM qualifications q WHERE q.account_id = account_work.account_id)"
+                if store._has_table("qualifications")
+                else ""
+            )
+            connection.execute(f"""
+                UPDATE account_work
+                SET stage = 'discovered',
+                    disqualification_reason = NULL,
+                    revision = revision + 1
+                WHERE account_id IN (SELECT value FROM json_each(?))
+                  AND owner_id IS NULL
+                  AND stage = 'disqualified'
+                  AND disqualification_reason = 'suppressed'
+                  {no_qual_guard}
+            """, (unsuppressed_json,))
+        recalculate_scored_accounts(connection, unsuppressed_ids, observed=obs, planning=planning)
+
+
 class SqlGrowthStore:
-    def __init__(self, connection):
+    def __init__(self, connection, *, clock=None):
         self.connection = connection
+        self._clock = clock or utcnow
+        self._tables_cache = {}
+        self._columns_cache = {}
+
+    def _has_table(self, name):
+        cached = self._tables_cache.get(name)
+        if cached is None:
+            cached = table_exists(self.connection, name)
+            self._tables_cache[name] = cached
+        return cached
+
+    def _table_columns(self, name):
+        cols = self._columns_cache.get(name)
+        if cols is None:
+            cols = frozenset(row["name"] for row in self.connection.execute(f"PRAGMA table_info({name})"))
+            self._columns_cache[name] = cols
+        return cols
 
     def atomic(self):
         return transaction(self.connection)
 
     def rules(self):
         row = self.connection.execute("SELECT value FROM workflow_settings WHERE key = 'qualification'").fetchone()
-        return json.loads(row["value"]) if row else DEFAULT_RULES
+        return merged_qualification_rules(json.loads(row["value"]) if row else None)
 
     def save_rules(self, config):
         self.connection.execute("""
@@ -192,28 +331,306 @@ class SqlGrowthStore:
         """, (account_id,))
         return [dict(row, details=json.loads(row["details_json"])) for row in rows]
 
-    def save_qualification(self, account_id, score, signals, observed):
-        self.connection.execute("""
-            INSERT INTO qualifications(account_id, score, signals, observed_at) VALUES (?, ?, ?, ?)
-            ON CONFLICT(account_id) DO UPDATE SET score = excluded.score,
-                signals = excluded.signals, observed_at = excluded.observed_at
-        """, (account_id, score, json.dumps(signals), timestamp(observed)))
-        refresh_account_facts(self.connection, (account_id,))
-        SqlAccountClassificationStore(self.connection).classify_and_store_account(account_id)
+    def fit_evidence(self, account_id, *, day=None, headings=(), links=(), page_url=None, config=None):
+        cfg = merged_qualification_rules(config or self.rules())
+        acct = self.connection.execute("SELECT * FROM accounts WHERE id = ?", (account_id,)).fetchone()
+        if acct is None:
+            return FitEvidence()
+        acct_dict = dict(acct)
+        eval_day = day or crm_business_day(utcnow())
+        day_iso = eval_day.isoformat()
+
+        platform = acct_dict.get("platform") or "unknown"
+        platform_conf = acct_dict.get("platform_confidence") or "unknown"
+        platform_detail = acct_dict.get("platform_detail")
+        platform_url = None
+        if platform == "unknown" and links:
+            detected = detect_link_platform(links, cfg["platform_domains"], page_url)
+            if detected is not None:
+                platform, platform_detail, platform_url = detected
+                platform_conf = "detected"
+
+        source_slugs = set()
+        titles = []
+        members_url = None
+        fallback_members = None
+        for row in self.connection.execute("""
+            SELECT source, source_url, details_json FROM source_records WHERE account_id = ? ORDER BY id
+        """, (account_id,)):
+            src = row["source"]
+            if src:
+                source_slugs.add(src)
+            try:
+                details = json.loads(row["details_json"])
+            except (TypeError, ValueError):
+                details = {}
+            if src == "cvent":
+                if platform == "cvent" and not platform_url and row["source_url"]:
+                    platform_url = row["source_url"]
+                ev_name = details.get("event_name")
+                if ev_name:
+                    titles.append((str(ev_name), row["source_url"]))
+            elif src == "directory":
+                raw_mem = details.get("members")
+                if raw_mem and not members_url:
+                    members_url = row["source_url"]
+                if fallback_members is None and raw_mem is not None:
+                    fallback_members = parse_member_lower_bound(raw_mem)
+
+        if self._has_table("imported_source_evidence"):
+            for row in self.connection.execute("""
+                SELECT source_slug, source_url, payload_json
+                FROM imported_source_evidence WHERE account_id = ? ORDER BY id
+            """, (account_id,)):
+                slug = row["source_slug"]
+                if slug:
+                    source_slugs.add(slug)
+                if slug == "directory" and not members_url:
+                    try:
+                        payload = json.loads(row["payload_json"])
+                    except (TypeError, ValueError):
+                        payload = {}
+                    if payload.get("members") is not None:
+                        members_url = row["source_url"]
+
+        if self._has_table("account_sources"):
+            for row in self.connection.execute(
+                "SELECT DISTINCT source_slug FROM account_sources WHERE account_id = ?",
+                (account_id,),
+            ):
+                if row["source_slug"]:
+                    source_slugs.add(row["source_slug"])
+
+        runs_conf = False
+        conf_declined = False
+        conf_label = None
+        conf_url = None
+        has_crawl_member_signal = False
+        if self._has_table("account_signals"):
+            for row in self.connection.execute("""
+                SELECT signal_type, signal_value, detail_json, evidence_url
+                FROM account_signals
+                WHERE account_id = ? AND source = 'website_crawl'
+                ORDER BY id
+            """, (account_id,)):
+                stype = row["signal_type"]
+                try:
+                    detail = json.loads(row["detail_json"] or "{}")
+                except (TypeError, ValueError):
+                    detail = {}
+                if stype == "runs_conference":
+                    if row["signal_value"] == "yes":
+                        runs_conf = True
+                        conf_label = (detail.get("event_name") or "").strip() or conf_label
+                        conf_url = row["evidence_url"] or conf_url
+                    elif row["signal_value"] == "no":
+                        conf_declined = True
+                        conf_url = conf_url or row["evidence_url"] or None
+                elif stype == "platform" and not platform_url and platform in {"cvent", "other_detected"}:
+                    platform_url = row["evidence_url"] or None
+                elif stype == "member_count":
+                    has_crawl_member_signal = True
+                    if not members_url:
+                        members_url = row["evidence_url"] or None
+
+        if self._has_table("events") and self._has_table("event_orgs"):
+            for row in self.connection.execute("""
+                SELECT e.name, e.url
+                FROM event_orgs eo JOIN events e ON e.id = eo.event_id
+                WHERE eo.account_id = ? AND eo.role = 'host'
+                ORDER BY e.id
+            """, (account_id,)):
+                if row["name"]:
+                    titles.append((row["name"], row["url"] or None))
+
+        for heading in headings or ():
+            if heading:
+                titles.append((str(heading), page_url))
+
+        matched_conf = matches_conference_terms(titles, cfg["conference_terms"])
+        if matched_conf is not None:
+            runs_conf = True
+            conf_label = conf_label or matched_conf[0]
+            conf_url = conf_url or matched_conf[1]
+
+        next_event_date = acct_dict.get("next_event_date")
+        if not next_event_date or next_event_date < day_iso:
+            upcoming_candidates = []
+            if self._has_table("cvent_read"):
+                cvent_next = self.connection.execute(f"""
+                    SELECT start_date_iso FROM cvent_read e
+                    WHERE e.company_id = ? AND e.start_date_iso >= ? AND {SAVED_CVENT_EVENT}
+                    ORDER BY e.start_date_iso
+                """, (account_id, day_iso))
+                for row in cvent_next:
+                    if verified_event_date(row["start_date_iso"]) is not None:
+                        upcoming_candidates.append(row["start_date_iso"])
+                        break
+            if self._has_table("events") and self._has_table("event_orgs"):
+                crawl_next = self.connection.execute("""
+                    SELECT e.start_date FROM event_orgs eo JOIN events e ON e.id = eo.event_id
+                    WHERE eo.account_id = ? AND eo.role = 'host' AND e.start_date >= ?
+                    ORDER BY e.start_date
+                """, (account_id, day_iso))
+                for row in crawl_next:
+                    if verified_event_date(row["start_date"]) is not None:
+                        upcoming_candidates.append(row["start_date"])
+                        break
+            next_event_date = min(upcoming_candidates) if upcoming_candidates else None
+
+        members = acct_dict.get("members")
+        if members is None:
+            members = fallback_members
+
+        return FitEvidence(
+            platform=platform,
+            platform_confidence=platform_conf,
+            platform_detail=platform_detail,
+            platform_url=platform_url,
+            runs_conference=runs_conf,
+            conference_declined=conf_declined and not runs_conf,
+            conference_label=conf_label,
+            conference_url=conf_url,
+            next_event_date=next_event_date,
+            events_per_year=acct_dict.get("events_per_year"),
+            organization_type=acct_dict.get("organization_type") or "Unknown",
+            members=members,
+            members_url=members_url,
+            has_directory_evidence="directory" in source_slugs,
+            has_crawl_member_signal=has_crawl_member_signal,
+            source_count=len(source_slugs),
+            suppressed=bool(self.restriction_for(account_id)),
+        )
+
+    def save_qualification(self, account_id, score, signals, observed, *, breakdown=None, rules_version=1,
+                           refresh_facts=True):
+        qual_fields = self._table_columns("qualifications")
+        if "breakdown_json" in qual_fields and "rules_version" in qual_fields:
+            self.connection.execute("""
+                INSERT INTO qualifications(account_id, score, signals, breakdown_json, rules_version, observed_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(account_id) DO UPDATE SET
+                    score = excluded.score,
+                    signals = excluded.signals,
+                    breakdown_json = excluded.breakdown_json,
+                    rules_version = excluded.rules_version,
+                    observed_at = excluded.observed_at
+            """, (
+                account_id, score, json.dumps(signals),
+                json.dumps(breakdown if breakdown is not None else signals),
+                int(rules_version or 1), timestamp(observed),
+            ))
+        else:
+            self.connection.execute("""
+                INSERT INTO qualifications(account_id, score, signals, observed_at) VALUES (?, ?, ?, ?)
+                ON CONFLICT(account_id) DO UPDATE SET score = excluded.score,
+                    signals = excluded.signals, observed_at = excluded.observed_at
+            """, (account_id, score, json.dumps(signals), timestamp(observed)))
+        if refresh_facts:
+            refresh_account_facts(self.connection, (account_id,), recalculate_scores=False)
+        SqlAccountClassificationStore(self.connection).classify_and_store_account(account_id, recalculate_fit=False)
+
+    def set_qualification_override(self, account_id, override):
+        self.connection.execute(
+            "UPDATE qualifications SET override = ? WHERE account_id = ?",
+            (override, account_id),
+        )
 
     def work_state(self, account_id):
         return self.connection.execute("SELECT owner_id, stage, revision FROM account_work WHERE account_id = ?",
                                        (account_id,)).fetchone()
 
-    def apply_stage(self, account_id, stage, expected_revision):
-        self.connection.execute("""
-            INSERT INTO account_work(account_id, stage, revision) VALUES (?, ?, 1)
-            ON CONFLICT(account_id) DO UPDATE SET stage = excluded.stage, revision = account_work.revision + 1
-            WHERE account_work.revision = ?
-        """, (account_id, stage, expected_revision))
+    def existing_disqualification_reason(self, account_id):
+        columns = self._table_columns("account_work")
+        if "disqualification_reason" in columns:
+            work = self.connection.execute(
+                "SELECT stage, disqualification_reason FROM account_work WHERE account_id = ?",
+                (account_id,),
+            ).fetchone()
+            if work is not None and work["stage"] == "disqualified" and work["disqualification_reason"]:
+                return work["disqualification_reason"]
+        if self._has_table("audit_events"):
+            event = self.connection.execute("""
+                SELECT details FROM audit_events WHERE account_id = ? AND action = 'account_stage_changed'
+                ORDER BY id DESC LIMIT 1
+            """, (account_id,)).fetchone()
+            if event is not None:
+                details = json.loads(event["details"])
+                return details.get("reason") if details.get("stage") == "disqualified" else None
+        return None
+
+    def apply_stage(self, account_id, stage, expected_revision, *, disqualification_reason=None):
+        columns = self._table_columns("account_work")
+        reason = disqualification_reason if stage == "disqualified" else None
+        if "disqualification_reason" in columns:
+            self.connection.execute("""
+                INSERT INTO account_work(account_id, stage, disqualification_reason, revision) VALUES (?, ?, ?, 1)
+                ON CONFLICT(account_id) DO UPDATE SET
+                    stage = excluded.stage,
+                    disqualification_reason = excluded.disqualification_reason,
+                    revision = account_work.revision + 1
+                WHERE account_work.revision = ?
+            """, (account_id, stage, reason, expected_revision))
+        else:
+            self.connection.execute("""
+                INSERT INTO account_work(account_id, stage, revision) VALUES (?, ?, 1)
+                ON CONFLICT(account_id) DO UPDATE SET stage = excluded.stage, revision = account_work.revision + 1
+                WHERE account_work.revision = ?
+            """, (account_id, stage, expected_revision))
 
     def qualification(self, account_id):
         return self.connection.execute("SELECT * FROM qualifications WHERE account_id = ?", (account_id,)).fetchone()
+
+    def recalculate_account_fit(self, account_id, *, observed=None, planning=(4, 9), config=None):
+        obs = observed or utcnow()
+        cfg = merged_qualification_rules(config or self.rules())
+        eval_day = crm_business_day(obs)
+        return score_qualification(
+            self, {"id": account_id}, observed=obs, day=eval_day, config=cfg,
+            planning=planning, update_stage=True, refresh_facts=False,
+        )
+
+    def recalculate_all_scored(self, config, observed, *, planning=(4, 9)):
+        rows = self.connection.execute("""
+            SELECT q.account_id
+            FROM qualifications q
+            JOIN accounts a ON a.id = q.account_id
+            WHERE a.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM account_merges WHERE from_id = a.id)
+            ORDER BY q.account_id
+        """).fetchall()
+        for row in rows:
+            self.recalculate_account_fit(row["account_id"], observed=observed, planning=planning, config=config)
+        return len(rows)
+
+    def nightly_recalculation_state(self):
+        row = self.connection.execute(
+            "SELECT value FROM workflow_settings WHERE key = 'fit_scoring_nightly'",
+        ).fetchone()
+        if row is None:
+            return {}
+        try:
+            decoded = json.loads(row["value"])
+        except (TypeError, ValueError):
+            return {}
+        return decoded if isinstance(decoded, dict) else {}
+
+    def save_nightly_recalculation_state(self, state):
+        self.connection.execute("""
+            INSERT INTO workflow_settings(key, value) VALUES ('fit_scoring_nightly', ?)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value
+        """, (json.dumps(state),))
+
+    def nightly_recalculation_targets(self, cursor, limit):
+        return [row["account_id"] for row in self.connection.execute("""
+            SELECT q.account_id
+            FROM qualifications q
+            JOIN accounts a ON a.id = q.account_id
+            WHERE a.deleted_at IS NULL
+              AND NOT EXISTS (SELECT 1 FROM account_merges WHERE from_id = a.id)
+              AND q.account_id > ?
+            ORDER BY q.account_id
+            LIMIT ?
+        """, (cursor, limit))]
 
     def active_qualification_job(self, *, job_kind="qualification"):
         job = self.connection.execute(
@@ -274,7 +691,7 @@ class SqlGrowthStore:
         """)
 
     def account_signals(self, account_id):
-        if not table_exists(self.connection, "account_signals"):
+        if not self._has_table("account_signals"):
             return []
         rows = self.connection.execute("""
             SELECT id, signal_type, signal_value, detail_json, evidence_url, observed_at, confidence, source
@@ -293,7 +710,7 @@ class SqlGrowthStore:
         return result
 
     def account_events(self, account_id):
-        if not (table_exists(self.connection, "events") and table_exists(self.connection, "event_orgs")):
+        if not (self._has_table("events") and self._has_table("event_orgs")):
             return []
         rows = self.connection.execute("""
             SELECT e.id, e.identity_key, e.name, e.start_date, e.end_date, e.location,
@@ -428,7 +845,9 @@ class SqlGrowthStore:
                     SET website_crawl_status = 'partial', website_crawl_error = ?
                     WHERE id = ?
                 """, (error_text, account_id))
-            refresh_account_facts(self.connection, (account_id,), observed=observed_at)
+            refresh_account_facts(self.connection, (account_id,), observed=observed_at, recalculate_scores=False)
+            obs_dt = observed_at if isinstance(observed_at, datetime) else utcnow()
+            self.recalculate_account_fit(account_id, observed=obs_dt)
         else:
             self.connection.execute("""
                 UPDATE accounts
@@ -840,7 +1259,11 @@ class SqlGrowthStore:
         """, (timestamp(observed), rule_id)).fetchone()
 
     def refresh_suppressed_accounts(self):
-        refresh_account_suppression(self.connection)
+        suppressed_ids, unsuppressed_ids = refresh_account_suppression(self.connection)
+        if suppressed_ids or unsuppressed_ids:
+            reconcile_suppression_qualification_changes(
+                self.connection, suppressed_ids, unsuppressed_ids, observed=self._clock(),
+            )
 
     def rules_for_display(self):
         return suppression_rules(self.connection)

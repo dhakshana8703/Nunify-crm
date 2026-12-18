@@ -77,7 +77,8 @@ CREATE TABLE IF NOT EXISTS account_work (
     owner_id INTEGER REFERENCES users(id),
     stage TEXT NOT NULL DEFAULT 'discovered',
     revision INTEGER NOT NULL DEFAULT 0 CHECK (revision >= 0),
-    assigned_at TEXT
+    assigned_at TEXT,
+    disqualification_reason TEXT
 );
 CREATE INDEX IF NOT EXISTS account_work_owner ON account_work(owner_id);
 CREATE TABLE IF NOT EXISTS people (
@@ -404,6 +405,9 @@ def initialize(connection):
             },
             "accounts": {
                 "deleted_by": "INTEGER REFERENCES users(id)",
+            },
+            "account_work": {
+                "disqualification_reason": "TEXT",
             },
             "tasks": {
                 "created_by": "INTEGER REFERENCES users(id)",

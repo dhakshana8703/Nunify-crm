@@ -154,6 +154,10 @@ class SqlAccountProfile:
             self.connection.execute("UPDATE accounts SET organization_type = ? WHERE id = ?", (selected, account_id))
         audit(self.connection, actor_id, account_id, "organization_type_changed",
               {"previous": previous, "type": selected}, observed)
+        if table_exists(self.connection, "qualifications"):
+            from growth_store import recalculate_scored_accounts
+
+            recalculate_scored_accounts(self.connection, (account_id,), observed=observed)
 
 
 class SqlPilotUsers:

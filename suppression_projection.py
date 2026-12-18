@@ -37,7 +37,7 @@ def refresh_account_suppression(connection, account_ids=None):
     if account_ids is not None:
         ids = list(account_ids)
         if not ids:
-            return
+            return [], []
         query += " WHERE id IN (SELECT value FROM json_each(?))"
         params = (json.dumps(ids),)
     accounts = list(connection.execute(query + " ORDER BY id", params))
@@ -45,3 +45,6 @@ def refresh_account_suppression(connection, account_ids=None):
     updates = account_suppression_changes(accounts, suppression_rules(connection), aliases)
     if updates:
         connection.executemany("UPDATE accounts SET suppressed = ?, suppress_reason = ? WHERE id = ?", updates)
+    suppressed_ids = [account_id for suppressed, _reason, account_id in updates if suppressed]
+    unsuppressed_ids = [account_id for suppressed, _reason, account_id in updates if not suppressed]
+    return suppressed_ids, unsuppressed_ids

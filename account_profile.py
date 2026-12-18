@@ -39,7 +39,7 @@ def context(connection, account, listings):
                 isinstance(item, dict) and str(item.get("label", "")).startswith("Registration platform - ")
                 for item in ((qualification or {}).get("signals") or ())
             )
-            if crawl_platform and not has_qual_platform:
+            if crawl_platform:
                 label = "Detected by website crawl"
             else:
                 label = "Detected in saved website evidence" if has_qual_platform else "Detected in saved upload evidence"

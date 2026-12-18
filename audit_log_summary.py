@@ -15,6 +15,7 @@ FALLBACK = {
     "suppression_add": "Added a suppression rule.",
     "suppression_remove": "Removed a suppression rule.",
     "qualification_settings": "Saved the account qualification settings.",
+    "qualification_overridden": "Updated manual qualification stage override.",
     "handoff_created": "Marked positive and created a handoff.",
     "handoff_requeued": "Queued the handoff for another delivery attempt.",
     "handoff_rerouted": "Rerouted the handoff.",
@@ -41,7 +42,8 @@ FALLBACK = {
 
 SETTING_NAMES = {
     "qualification_settings": {"daily_auto_budget": "daily automatic credit budget", "auto_enabled": "automatic search setting",
-                               "conference_terms": "conference terms", "platform_domains": "platform domains"},
+                               "conference_terms": "conference terms", "platform_domains": "platform domains",
+                               "scoring_weights": "fit scoring weights", "qualified_at": "qualified score threshold"},
     "source_policy_changed": {"min_members": "minimum membership", "types": "organization types",
                               "include_categories": "included categories", "exclude_categories": "excluded categories"},
     "source_schedule_changed": {"calendar": "schedule", "interval_days": "import interval", "next_run_at": "next import time"},
@@ -176,6 +178,14 @@ def summarize_audit_entry(item, user_labels):
             return f"Changed HubSpot default AE from {previous} to {current}."
         if current:
             return f"Set HubSpot default AE to {current}."
+    if action == "qualification_overridden":
+        decision = after.get("decision")
+        if decision == "qualified":
+            return "Manually overrode qualification stage to Qualified."
+        if decision == "disqualified":
+            return "Manually overrode qualification stage to Disqualified."
+        if decision == "auto":
+            return "Cleared manual qualification override (restored automatic scoring)."
     if action in SETTING_NAMES:
         fields = [name for key, name in SETTING_NAMES[action].items()
                   if key in before and key in after and before[key] != after[key]]

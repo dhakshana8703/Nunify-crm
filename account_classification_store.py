@@ -252,6 +252,12 @@ class SqlAccountClassificationStore:
                 {"updated": len(updates), "summary": summary},
                 observed,
             )
+        if updates and table_exists(self.connection, "qualifications"):
+            from growth_store import recalculate_scored_accounts
+
+            recalculate_scored_accounts(
+                self.connection, [change["account_id"] for change in updates], observed=observed,
+            )
 
     def confirm_classification(self, account_id, actor_id, observed):
         account = self.account(account_id)
@@ -311,7 +317,8 @@ class SqlAccountClassificationStore:
             WHERE id = ? AND deleted_at IS NULL AND type_rule = 'source:imported'
         """, (f"source:{source}", account_id))
 
-    def classify_and_store_account(self, account_id, *, explicit_source="", explicit_type="Unknown"):
+    def classify_and_store_account(self, account_id, *, explicit_source="", explicit_type="Unknown",
+                                   recalculate_fit=True):
         """Set source provenance or automatically classify an eligible account."""
         if not has_classification_columns(self.connection):
             return None
@@ -320,6 +327,7 @@ class SqlAccountClassificationStore:
             return None
         if account["type_rule"] == "manual":
             return account
+        previous_type = account["organization_type"]
 
         norm_explicit = organization_type_or_unknown(explicit_type)
         if explicit_source and (norm_explicit != "Unknown" or explicit_source == "directory"):
@@ -329,7 +337,12 @@ class SqlAccountClassificationStore:
                 SET organization_type = ?, type_rule = ?, type_confidence = 'high', type_review_status = 'confirmed'
                 WHERE id = ? AND deleted_at IS NULL AND type_rule IN ('', 'source:imported')
             """, (resolved_type, f"source:{explicit_source}", account_id))
-            return self.account(account_id)
+            updated = self.account(account_id)
+            if recalculate_fit and updated and updated["organization_type"] != previous_type:
+                from growth_store import recalculate_scored_accounts
+
+                recalculate_scored_accounts(self.connection, (account_id,))
+            return updated
 
         if account["type_rule"].startswith("source:") and organization_type_or_unknown(account["organization_type"]) != "Unknown":
             return account
@@ -337,6 +350,12 @@ class SqlAccountClassificationStore:
             return account
 
         decision = classify_account(account, self.signals(account_id), self.config())
+        if (
+            not account["type_rule"]
+            and organization_type_or_unknown(previous_type) != "Unknown"
+            and decision["type_confidence"] == "low"
+        ):
+            return account
         self.connection.execute("""
             UPDATE accounts
             SET organization_type = ?, type_rule = ?, type_confidence = ?, type_review_status = ?
@@ -348,9 +367,14 @@ class SqlAccountClassificationStore:
             decision["type_review_status"],
             account_id,
         ))
-        return self.account(account_id)
+        updated = self.account(account_id)
+        if recalculate_fit and updated and updated["organization_type"] != previous_type:
+            from growth_store import recalculate_scored_accounts
 
-    def update_apollo_industry(self, account_id, industry):
+            recalculate_scored_accounts(self.connection, (account_id,))
+        return updated
+
+    def update_apollo_industry(self, account_id, industry, *, recalculate_fit=True):
         """Persist Apollo organization industry and update unconfirmed automated classification."""
         cleaned = _text(industry)
         if not cleaned or not has_classification_columns(self.connection):
@@ -360,4 +384,4 @@ class SqlAccountClassificationStore:
             SET apollo_industry = ?
             WHERE id = ? AND deleted_at IS NULL
         """, (cleaned, account_id))
-        return self.classify_and_store_account(account_id)
+        return self.classify_and_store_account(account_id, recalculate_fit=recalculate_fit)

@@ -1,20 +1,47 @@
+{% set blocked_reason = (work.blocked if work is defined and work.blocked else growth.suppressed_reason) %}
 <section class="source-panel workflow-panel" id="qualification">
   <header class="panel-header">
     <h2>Qualification</h2>
-    {% if growth.qualification %}<span class="count-tag">{{ growth.qualification.score }} points</span>{% endif %}
+    {% if growth.qualification or blocked_reason %}
+      <div>
+        {% if growth.qualification %}<span class="count-tag">{{ growth.qualification.score }} points</span>{% endif %}
+        {% if blocked_reason %}<span class="workflow-badge is-blocked">Excluded (Suppressed)</span>{% endif %}
+      </div>
+    {% endif %}
   </header>
   <div class="workflow-panel-body">
     {% if growth.remaining is not none %}<p>{{ growth.remaining|credit_amount }} credits available in your daily quota.</p>{% endif %}
+    {% if blocked_reason %}
+      <p class="workflow-notice is-error"><strong>Suppressed - Excluded from qualification</strong> ({{ blocked_reason }}). Retains evidence-based fit score and breakdown only.</p>
+    {% endif %}
     {% if growth.qualification %}
-      <p>Reviewed <time datetime="{{ growth.qualification.observed_at }}">{{ growth.qualification.observed_at[:10] }}</time></p>
+      <p>
+        Last calculated <time datetime="{{ growth.qualification.observed_at }}">{{ growth.qualification.observed_at[:16]|replace('T', ' ') }} UTC</time>
+        - Threshold {{ growth.qualified_at }}+ (rules v{{ growth.qualification.rules_version|default(1) }})
+        {% if not blocked_reason %}
+          - {% if growth.qualification.override == 1 %}<strong>Manager override: Qualified</strong>
+            {% elif growth.qualification.override == 0 %}<strong>Manager override: Disqualified</strong>
+            {% elif growth.qualification.score >= growth.qualified_at %}Automatic stage: Qualified
+            {% else %}Automatic stage: Disqualified (Low fit){% endif %}
+        {% endif %}
+      </p>
       <ul class="workflow-list">
-        {% for signal in growth.qualification.signals %}
-          <li>{% if signal.url and signal.url.startswith(('https://', 'http://')) %}<a class="text-link" href="{{ signal.url }}" rel="noopener noreferrer">{{ signal.label }}</a>{% else %}{{ signal.label }}{% endif %} (+{{ signal.points }})</li>
+        {% for item in growth.qualification.breakdown %}
+          <li>
+            {% if item.url and item.url.startswith(('https://', 'http://')) %}
+              <a class="text-link" href="{{ item.url }}" target="_blank" rel="noopener noreferrer">{{ item.label }}</a>
+            {% else %}
+              {{ item.label }}
+            {% endif %}
+            ({{ '+' if item.points > 0 else '' }}{{ item.points }})
+            {% if item.input_value is defined %} - Input: {{ item.input_value }}{% endif %}
+            {% if item.reason %} <small>- {{ item.reason }}</small>{% endif %}
+          </li>
         {% else %}
           <li>No fit signals recorded.</li>
         {% endfor %}
       </ul>
-    {% else %}
+    {% elif not blocked_reason %}
       <p>Qualification pending.</p>
     {% endif %}
     {% if crawl is defined %}
@@ -53,7 +80,17 @@
         {% endif %}
       </div>
     {% endif %}
-    {% if growth.can_approve %}
+    {% if growth.can_approve and not blocked_reason %}
+      <div class="workflow-inline">
+        <form class="workflow-inline" method="post" action="{{ url_for('growth_ops.override_qualification', account_id=account.id) }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <button class="button button-small" type="submit" name="decision" value="qualified">Override: Qualified</button>
+          <button class="button button-small" type="submit" name="decision" value="disqualified">Override: Disqualified</button>
+          {% if growth.qualification and growth.qualification.override is not none %}
+            <button class="button button-small" type="submit" name="decision" value="auto">Restore automatic stage</button>
+          {% endif %}
+        </form>
+      </div>
       <details class="event-details">
         <summary>Review fit and saved website evidence</summary>
         <form class="workflow-form" method="post" enctype="multipart/form-data" action="{{ url_for('growth_ops.qualify_account', account_id=account.id) }}">

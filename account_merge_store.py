@@ -21,6 +21,22 @@ HISTORY_TABLES = (*REPOINT_TABLES, "account_work", "qualifications", "qualificat
 class SqlAccountMergeStore:
     def __init__(self, connection):
         self.connection = connection
+        self._columns_cache = {}
+        self._tables_cache = {}
+
+    def _has_table(self, name):
+        cached = self._tables_cache.get(name)
+        if cached is None:
+            cached = table_exists(self.connection, name)
+            self._tables_cache[name] = cached
+        return cached
+
+    def _table_columns(self, name):
+        cols = self._columns_cache.get(name)
+        if cols is None:
+            cols = frozenset(row["name"] for row in self.connection.execute(f"PRAGMA table_info({name})"))
+            self._columns_cache[name] = cols
+        return cols
 
     def accounts(self, ids=None):
         conditions = ["a.deleted_at IS NULL"]
@@ -152,7 +168,7 @@ class SqlAccountMergeStore:
             """, (winner, ids))
             self.connection.execute("DELETE FROM event_orgs WHERE account_id IN (SELECT value FROM json_each(?))",
                                    (ids,))
-        account_cols = {row["name"] for row in self.connection.execute("PRAGMA table_info(accounts)")}
+        account_cols = self._table_columns("accounts")
         if "website_crawled_at" in account_cols:
             latest = self.connection.execute(f"""
                 SELECT MAX(website_crawled_at) AS crawled_at
@@ -170,23 +186,47 @@ class SqlAccountMergeStore:
     def _merge_allocations(self, winner, allocation):
         if allocation is None:
             return
-        self.connection.execute("""
-            INSERT INTO account_work (account_id, owner_id, stage, assigned_at, revision)
-            VALUES (?, ?, ?, ?, ?)
-            ON CONFLICT (account_id) DO UPDATE SET owner_id = excluded.owner_id, stage = excluded.stage,
-                assigned_at = excluded.assigned_at, revision = excluded.revision
-        """, (winner, allocation["owner_id"], allocation["stage"], allocation["assigned_at"], allocation["revision"]))
+        columns = self._table_columns("account_work")
+        if "disqualification_reason" in columns:
+            reason = allocation.get("disqualification_reason") if allocation["stage"] == "disqualified" else None
+            self.connection.execute("""
+                INSERT INTO account_work (account_id, owner_id, stage, assigned_at, revision, disqualification_reason)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT (account_id) DO UPDATE SET owner_id = excluded.owner_id, stage = excluded.stage,
+                    assigned_at = excluded.assigned_at, revision = excluded.revision,
+                    disqualification_reason = excluded.disqualification_reason
+            """, (winner, allocation["owner_id"], allocation["stage"], allocation["assigned_at"],
+                  allocation["revision"], reason))
+        else:
+            self.connection.execute("""
+                INSERT INTO account_work (account_id, owner_id, stage, assigned_at, revision)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT (account_id) DO UPDATE SET owner_id = excluded.owner_id, stage = excluded.stage,
+                    assigned_at = excluded.assigned_at, revision = excluded.revision
+            """, (winner, allocation["owner_id"], allocation["stage"], allocation["assigned_at"], allocation["revision"]))
 
     def _merge_qualifications(self, winner, qualification):
         if qualification is None:
             return
-        self.connection.execute("""
-            INSERT INTO qualifications (account_id, score, signals, observed_at, override)
-            VALUES (?, ?, ?, ?, ?)
-            ON CONFLICT (account_id) DO UPDATE SET score = excluded.score, signals = excluded.signals,
-                observed_at = excluded.observed_at, override = excluded.override
-        """, (winner, qualification["score"], qualification["signals"], qualification["observed_at"],
-              qualification["override"]))
+        columns = self._table_columns("qualifications")
+        if "breakdown_json" in columns and "rules_version" in columns:
+            self.connection.execute("""
+                INSERT INTO qualifications (account_id, score, signals, breakdown_json, rules_version, observed_at, override)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (account_id) DO UPDATE SET score = excluded.score, signals = excluded.signals,
+                    breakdown_json = excluded.breakdown_json, rules_version = excluded.rules_version,
+                    observed_at = excluded.observed_at, override = excluded.override
+            """, (winner, qualification["score"], qualification["signals"],
+                  qualification.get("breakdown_json", "[]"), qualification.get("rules_version", 1),
+                  qualification["observed_at"], qualification["override"]))
+        else:
+            self.connection.execute("""
+                INSERT INTO qualifications (account_id, score, signals, observed_at, override)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT (account_id) DO UPDATE SET score = excluded.score, signals = excluded.signals,
+                    observed_at = excluded.observed_at, override = excluded.override
+            """, (winner, qualification["score"], qualification["signals"], qualification["observed_at"],
+                  qualification["override"]))
 
     def _repoint_completed_batches(self, winner, losers):
         # Keep duplicate historical targets on their retired rows when the batch already has a survivor target.
