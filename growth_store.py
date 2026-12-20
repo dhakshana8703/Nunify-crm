@@ -14,7 +14,7 @@ from credit_reporting_store import credit_sum_function
 from crm_core.account_facts import parse_member_lower_bound, verified_event_date
 from crm_core.credit_ledger import parse_credits
 from crm_core.fit_scoring import (
-    FitEvidence, detect_link_platform, matches_conference_terms, merged_scoring_weights,
+    FitEvidence, matches_conference_terms, merged_scoring_weights,
 )
 from crm_core.growth import (
     DEFAULT_RULES, candidate_apollo_id, local_day, merged_qualification_rules, repeatable_search_id,
@@ -93,7 +93,10 @@ CREATE TABLE IF NOT EXISTS qualification_jobs (
     force_recrawl INTEGER NOT NULL DEFAULT 0 CHECK (force_recrawl IN (0, 1)),
     crawled INTEGER NOT NULL DEFAULT 0,
     skipped INTEGER NOT NULL DEFAULT 0,
-    failed_accounts INTEGER NOT NULL DEFAULT 0
+    failed_accounts INTEGER NOT NULL DEFAULT 0,
+    target_account_id INTEGER REFERENCES accounts(id),
+    lease_until TEXT,
+    lease_token TEXT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS qualification_jobs_one_active
     ON qualification_jobs((1)) WHERE state IN ('queued', 'running');
@@ -151,7 +154,6 @@ def initialize(connection):
             ("website_crawled_at", "TEXT"),
             ("website_crawl_status", "TEXT NOT NULL DEFAULT ''"),
             ("website_crawl_error", "TEXT NOT NULL DEFAULT ''"),
-            ("fact_overrides_json", "TEXT NOT NULL DEFAULT '{}'"),
         ):
             if column not in account_fields:
                 connection.execute(f"ALTER TABLE accounts ADD COLUMN {column} {definition}")
@@ -162,6 +164,9 @@ def initialize(connection):
             ("crawled", "INTEGER NOT NULL DEFAULT 0"),
             ("skipped", "INTEGER NOT NULL DEFAULT 0"),
             ("failed_accounts", "INTEGER NOT NULL DEFAULT 0"),
+            ("target_account_id", "INTEGER REFERENCES accounts(id)"),
+            ("lease_until", "TEXT"),
+            ("lease_token", "TEXT"),
         ):
             if column not in job_fields:
                 connection.execute(f"ALTER TABLE qualification_jobs ADD COLUMN {column} {definition}")
@@ -331,7 +336,7 @@ class SqlGrowthStore:
         """, (account_id,))
         return [dict(row, details=json.loads(row["details_json"])) for row in rows]
 
-    def fit_evidence(self, account_id, *, day=None, headings=(), links=(), page_url=None, config=None):
+    def fit_evidence(self, account_id, *, day=None, config=None):
         cfg = merged_qualification_rules(config or self.rules())
         acct = self.connection.execute("SELECT * FROM accounts WHERE id = ?", (account_id,)).fetchone()
         if acct is None:
@@ -344,11 +349,6 @@ class SqlGrowthStore:
         platform_conf = acct_dict.get("platform_confidence") or "unknown"
         platform_detail = acct_dict.get("platform_detail")
         platform_url = None
-        if platform == "unknown" and links:
-            detected = detect_link_platform(links, cfg["platform_domains"], page_url)
-            if detected is not None:
-                platform, platform_detail, platform_url = detected
-                platform_conf = "detected"
 
         source_slugs = set()
         titles = []
@@ -442,10 +442,6 @@ class SqlGrowthStore:
             """, (account_id,)):
                 if row["name"]:
                     titles.append((row["name"], row["url"] or None))
-
-        for heading in headings or ():
-            if heading:
-                titles.append((str(heading), page_url))
 
         matched_conf = matches_conference_terms(titles, cfg["conference_terms"])
         if matched_conf is not None:
@@ -647,14 +643,76 @@ class SqlGrowthStore:
     def active_crawl_job(self):
         return self.active_qualification_job(job_kind="website_crawl")
 
+    def claim_crawl_job(self, token, observed_at, lease_until):
+        observed_iso = timestamp(observed_at)
+        lease_iso = timestamp(lease_until)
+        job = self.connection.execute("""
+            SELECT * FROM qualification_jobs
+            WHERE job_kind = 'website_crawl'
+              AND (
+                  state = 'queued'
+                  OR (state = 'running' AND (lease_until IS NULL OR lease_until <= ?))
+              )
+            ORDER BY id
+            LIMIT 1
+        """, (observed_iso,)).fetchone()
+        if job is None:
+            return None
+        changed = self.connection.execute("""
+            UPDATE qualification_jobs
+            SET state = 'running', lease_until = ?, lease_token = ?
+            WHERE id = ?
+              AND (
+                  state = 'queued'
+                  OR (state = 'running' AND (lease_until IS NULL OR lease_until <= ?))
+              )
+        """, (lease_iso, token, job["id"], observed_iso))
+        if not changed.rowcount:
+            return None
+        return dict(job, state="running", lease_until=lease_iso, lease_token=token,
+                    config=json.loads(job["policy_json"]))
+
+    def renew_crawl_job(self, job_id, token, observed_at, lease_until):
+        observed_iso = timestamp(observed_at)
+        lease_iso = timestamp(lease_until)
+        changed = self.connection.execute("""
+            UPDATE qualification_jobs
+            SET lease_until = ?
+            WHERE id = ?
+              AND state = 'running'
+              AND lease_token = ?
+              AND lease_until IS NOT NULL
+              AND lease_until > ?
+        """, (lease_iso, job_id, token, observed_iso))
+        return bool(changed.rowcount)
+
+    def owns_crawl_job(self, job_id, token, *, observed_at=None):
+        if observed_at is None:
+            return self.connection.execute(
+                "SELECT 1 FROM qualification_jobs WHERE id = ? AND state = 'running' AND lease_token = ?",
+                (job_id, token),
+            ).fetchone() is not None
+        return self.connection.execute("""
+            SELECT 1 FROM qualification_jobs
+            WHERE id = ? AND state = 'running' AND lease_token = ?
+              AND lease_until IS NOT NULL AND lease_until > ?
+        """, (job_id, token, timestamp(observed_at))).fetchone() is not None
+
+    def fail_crawl_job(self, job_id, token, message, *, finished_at=None):
+        self.connection.execute("""
+            UPDATE qualification_jobs
+            SET state = 'failed', error = ?, lease_until = NULL, lease_token = NULL, finished_at = ?
+            WHERE id = ? AND state = 'running' AND lease_token = ?
+        """, (message[:500], timestamp(finished_at) if finished_at is not None else None, job_id, token))
+
     def create_qualification_job(self, user_id, scope, config, observed, day, planning,
-                                 *, job_kind="qualification", force_recrawl=False):
+                                 *, job_kind="qualification", force_recrawl=False, target_account_id=None):
         return self.connection.execute("""
             INSERT INTO qualification_jobs(requested_by, scope, policy_json, planning_start, planning_end,
-                                           observed_at, observed_day, job_kind, force_recrawl)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                           observed_at, observed_day, job_kind, force_recrawl, target_account_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (user_id, scope, json.dumps(config), *planning, timestamp(observed), day.isoformat(),
-              job_kind, int(bool(force_recrawl)))).lastrowid
+              job_kind, int(bool(force_recrawl)), target_account_id)).lastrowid
 
     def qualification_candidates(self):
         if table_exists(self.connection, "imported_source_evidence"):
@@ -878,11 +936,17 @@ class SqlGrowthStore:
         ))
 
     def crawl_job_targets(self, job, limit):
-        rows = self.connection.execute("""
+        merged_clause = (
+            "AND NOT EXISTS (SELECT 1 FROM account_merges m WHERE m.from_id = a.id)"
+            if self._has_table("account_merges")
+            else ""
+        )
+        rows = self.connection.execute(f"""
             SELECT qja.account_id, a.domain, a.root_domain
             FROM qualification_job_accounts qja
             JOIN accounts a ON a.id = qja.account_id AND a.deleted_at IS NULL
             WHERE qja.job_id = ? AND qja.status IN ('pending', 'failed') AND qja.account_id > ?
+              {merged_clause}
             ORDER BY qja.account_id
             LIMIT ?
         """, (job["id"], job["last_account_id"], limit)).fetchall()
@@ -908,18 +972,38 @@ class SqlGrowthStore:
         """, (job_id,)).fetchall()]
 
     def reset_failed_crawl_targets(self, job_id):
-        self.connection.execute("""
+        changed = self.connection.execute("""
             UPDATE qualification_jobs
-            SET state = 'queued', error = NULL, last_account_id = 0, finished_at = NULL
-            WHERE id = ?
+            SET state = 'queued', error = NULL, last_account_id = 0, finished_at = NULL,
+                lease_until = NULL, lease_token = NULL
+            WHERE id = ? AND state IN ('failed', 'done')
         """, (job_id,))
+        if not changed.rowcount:
+            return False
         self.connection.execute("""
             UPDATE qualification_job_accounts
             SET status = 'pending'
             WHERE job_id = ? AND status = 'failed'
         """, (job_id,))
+        return True
 
-    def recompute_crawl_job_progress(self, job_id, *, cursor, finished_at):
+    def recompute_crawl_job_progress(self, job_id, *, cursor, finished_at, lease_token=None):
+        if lease_token is not None and not self.owns_crawl_job(job_id, lease_token):
+            return False
+        unavailable_predicate = "a.deleted_at IS NOT NULL"
+        if self._has_table("account_merges"):
+            unavailable_predicate += " OR EXISTS (SELECT 1 FROM account_merges m WHERE m.from_id = a.id)"
+        self.connection.execute(f"""
+            UPDATE qualification_job_accounts
+            SET status = 'skipped',
+                error_code = 'account_unavailable',
+                error = 'Account was deleted or merged before crawl.',
+                retryable = 0,
+                finished_at = ?
+            WHERE job_id = ?
+              AND status = 'pending'
+              AND account_id IN (SELECT a.id FROM accounts a WHERE {unavailable_predicate})
+        """, (timestamp(finished_at) if finished_at is not None else timestamp(), job_id))
         counts = self.connection.execute("""
             SELECT COUNT(*) AS total,
                    COUNT(CASE WHEN status = 'pending' THEN 1 END) AS pending,
@@ -932,43 +1016,39 @@ class SqlGrowthStore:
         done = counts["pending"] == 0
         processed = counts["total"] - counts["pending"]
         status = "done" if done else "running"
-        self.connection.execute("""
-            UPDATE qualification_jobs
-            SET state = ?, processed = ?, last_account_id = ?,
-                crawled = ?, skipped = ?, failed_accounts = ?,
-                finished_at = ?
-            WHERE id = ?
-        """, (
+        params = [
             status, processed, cursor,
             counts["crawled"], counts["skipped"], counts["failed_accounts"],
             timestamp(finished_at) if done and finished_at is not None else None,
             job_id,
-        ))
+        ]
+        owner_clause = ""
+        if lease_token is not None:
+            owner_clause = " AND state = 'running' AND lease_token = ?"
+            params.append(lease_token)
+        changed = self.connection.execute(f"""
+            UPDATE qualification_jobs
+            SET state = ?, processed = ?, last_account_id = ?,
+                crawled = ?, skipped = ?, failed_accounts = ?,
+                finished_at = ?, lease_until = NULL, lease_token = NULL
+            WHERE id = ?{owner_clause}
+        """, tuple(params))
+        return bool(changed.rowcount)
 
-    def record_manual_crawl_job(self, user_id, account_id, outcome, day, observed):
-        status = outcome["status"]
-        obs_iso = timestamp(observed)
-        job_state = "failed" if status == "failed" else "done"
-        crawled = 1 if status in {"ok", "partial"} else 0
-        failed_accounts = 1 if status == "failed" else 0
-        error_text = (outcome.get("error") or "")[:500] or None
-        job_id = self.connection.execute("""
-            INSERT INTO qualification_jobs(
-                requested_by, scope, state, policy_json, planning_start, planning_end,
-                observed_at, observed_day, total, last_account_id, processed, finished_at,
-                job_kind, force_recrawl, crawled, skipped, failed_accounts, error
-            ) VALUES (?, 'all', ?, '{}', 4, 9, ?, ?, 1, ?, 1, ?, 'website_crawl', 1, ?, 0, ?, ?)
-        """, (user_id, job_state, obs_iso, day.isoformat(), account_id, obs_iso,
-              crawled, failed_accounts, error_text if status == "failed" else None)).lastrowid
-        self.connection.execute("""
-            INSERT INTO qualification_job_accounts(
-                job_id, account_id, status, pages_fetched, error_code, error, retryable, attempts, finished_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
-        """, (
-            job_id, account_id, status, int(outcome.get("pages_fetched") or 0),
-            outcome.get("error_code") or "", error_text, int(bool(outcome.get("retryable"))), obs_iso,
-        ))
-        return job_id
+    def active_crawl_for_account(self, account_id):
+        if not self._has_table("qualification_job_accounts"):
+            return None
+        return self.connection.execute("""
+            SELECT j.id, j.state
+            FROM qualification_jobs j
+            JOIN qualification_job_accounts qja ON qja.job_id = j.id
+            WHERE j.job_kind = 'website_crawl'
+              AND j.state IN ('queued', 'running')
+              AND qja.account_id = ?
+              AND qja.status = 'pending'
+            ORDER BY j.id DESC
+            LIMIT 1
+        """, (account_id,)).fetchone()
 
     def account_crawl_summary(self, account_id):
         row = self.connection.execute("""
@@ -1316,8 +1396,11 @@ class SqlGrowthStore:
 
     def qualification_jobs(self):
         return self.connection.execute("""
-            SELECT j.*, u.name AS requested_by_name FROM qualification_jobs j
-            JOIN users u ON u.id = j.requested_by ORDER BY j.id DESC LIMIT 10
+            SELECT j.*, u.name AS requested_by_name, ta.name AS target_account_name
+            FROM qualification_jobs j
+            JOIN users u ON u.id = j.requested_by
+            LEFT JOIN accounts ta ON ta.id = j.target_account_id
+            ORDER BY j.id DESC LIMIT 20
         """).fetchall()
 
     def source_funnel(self, manager_id=None):

@@ -192,16 +192,6 @@ class R403PersistenceAndFactsTest(unittest.TestCase):
                 "country": "United States",
             })))
 
-            # 3. Admin-overridden account (members + platform pinned manually)
-            override_acc = db.execute("""
-                INSERT INTO accounts(identity_key, name, domain, organization_type, fact_overrides_json)
-                VALUES ('ov:1', 'Pinned Assoc', 'pinnedassoc.org', 'Association', ?)
-            """, (json.dumps({"members": 7777, "platform": "cvent"}),)).lastrowid
-            db.execute("""
-                INSERT INTO imported_source_evidence(source_slug, external_id, account_id, source_url, observed_at, payload_json)
-                VALUES ('directory', 'DIR-OV-1', ?, 'https://directoryofassociations.com/view.cfm?di=2', '2026-12-01', ?)
-            """, (override_acc, json.dumps({"_file_upload": True, "_upload_source_slug": "directory", "country": "US"})))
-
             store = SqlGrowthStore(db)
             candidates = {row["account_id"]: dict(row) for row in store.qualification_candidates()}
             self.assertIn(dir_acc, candidates)
@@ -280,21 +270,6 @@ class R403PersistenceAndFactsTest(unittest.TestCase):
             """, (dir_acc,)).fetchone()
             self.assertEqual(tuple(dir_row),
                              ("other_detected", "reg.customportal.io", "detected", "2027-05-14", 12000, "United States", "US"))
-
-            # Admin manual overrides must remain protected across crawls and daily refresh.
-            ov_extract = extract_website_evidence([CrawlPage("https://pinnedassoc.org/expo", """
-                <html><body>
-                  <h1>2027 Pinned Expo</h1>
-                  <p>Membership of 99,000.</p>
-                  <a href="https://events.swoogo.com/pinned">Register</a>
-                </body></html>
-            """)], website_url="https://pinnedassoc.org", observed_at=TODAY)
-            store.save_account_crawl_outcome(override_acc, {"status": "ok", "pages_fetched": 1, **ov_extract}, TODAY)
-        refresh_daily_account_facts(connect_and_keep := connect(self.database), TODAY)
-        with closing(connect_and_keep) as db:
-            ov_row = db.execute("SELECT platform, platform_confidence, members FROM accounts WHERE id = ?",
-                                (override_acc,)).fetchone()
-            self.assertEqual(tuple(ov_row), ("cvent", "confirmed", 7777))
 
     def test_merge_repoints_crawl_signals_events_and_freshness(self):
         create_app(self.database, demo=True)

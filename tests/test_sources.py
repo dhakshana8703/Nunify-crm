@@ -1057,7 +1057,7 @@ class SourcesTest(unittest.TestCase):
         manager = self.app.test_client()
         self._login(manager, "manager")
         self.assertEqual(manager.get("/assignment").status_code, 200)
-        denied = manager.post("/sources/directory/export", data={"csrf_token": self._token(manager)})
+        denied = manager.post("/sources/directory/queue", data={"csrf_token": self._token(manager)})
         self.assertEqual(denied.status_code, 403)
 
         def listing(index, name, website, members):
@@ -1076,9 +1076,17 @@ class SourcesTest(unittest.TestCase):
         ]
         snapshot = self.directory / "all_associations.json"
         snapshot.write_text(json.dumps(data), encoding="utf-8")
-        queued = self._post("/sources/directory/export", min_members="2000")
+        policy_saved = self._post(
+            "/sources/directory/policy",
+            types="International, National, State",
+            min_members="2000",
+            include="professional, trade, medical, medicine, healthcare, industry, industrial, business, technology, finance, financial, legal, engineering, education",
+            exclude="club, clubs, alumni, fraternity, sorority, ymca, ywca, local, hobby, religion, religious, support group, support groups",
+        )
+        self.assertEqual(policy_saved.status_code, 303)
+        queued = self._post("/sources/directory/queue")
         self.assertEqual(queued.status_code, 303)
-        self.assertEqual(self._post("/sources/directory/export").location, queued.location)
+        self.assertEqual(self._post("/sources/directory/queue").location, queued.location)
         evaluate = source_ops.evaluate_saved
 
         def interrupted(repository, source, row, policy, *, promote=False):

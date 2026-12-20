@@ -87,8 +87,9 @@ class DirectoryR402Test(unittest.TestCase):
         self.assertIn('value="directory">Directory of Associations', html)
         self.assertIn('value="upload" selected', html)
         self.assertIn('accept=".csv,.xlsx,.xls,.json"', html)
-        self.assertIn("Saved association export", html)
-        self.assertIn("Stage association export", html)
+        self.assertNotIn("Saved association export", html)
+        self.assertNotIn("Stage association export", html)
+        self.assertIn("Directory of Associations promotion filter", html)
 
         # SDRs and Managers still cannot upload files.
         manager = self.app.test_client()
@@ -380,9 +381,17 @@ class DirectoryR402Test(unittest.TestCase):
                 "SELECT COUNT(*) FROM raw_records WHERE run_id = ?", (run_id,),
             ).fetchone()[0], 50_000)
 
-        # Verify legacy "Saved association export" shortcut remains fully functional.
-        shortcut = self._post("/sources/directory/export", types="International, National, State",
-                              min_members="1000", include="business, retirement, medicine, financial", exclude="clubs, alumni")
+        # Verify obsolete "Saved association export" route is removed; generic saved-export queue endpoint remains.
+        self.assertEqual(self._post("/sources/directory/export").status_code, 404)
+        policy_saved = self._post(
+            "/sources/directory/policy",
+            types="International, National, State",
+            min_members="1000",
+            include="business, retirement, medicine, financial",
+            exclude="clubs, alumni",
+        )
+        self.assertEqual(policy_saved.status_code, 303)
+        shortcut = self._post("/sources/directory/queue")
         self.assertEqual(shortcut.status_code, 303)
         legacy_run_id = int(shortcut.location.rsplit("/", 1)[-1])
         self.assertEqual(self._run(), legacy_run_id)
@@ -483,10 +492,10 @@ class DirectoryR402Test(unittest.TestCase):
                 ).fetchall()
             ]
         self.assertEqual(initial_statuses, ["new", "filtered", "new", "new", "filtered"])
-        # Widen the policy from the preview screen so all 5 location fixtures promote for attribute/country checks.
+        # Widen the global Directory policy on Sources, then recalculate preview so all 5 location fixtures promote.
         self.assertEqual(
             self._post(
-                run_path + "/preview",
+                "/sources/directory/policy",
                 types="International, National, State",
                 min_members="1",
                 include="",
@@ -494,6 +503,7 @@ class DirectoryR402Test(unittest.TestCase):
             ).status_code,
             303,
         )
+        self.assertEqual(self._post(run_path + "/preview").status_code, 303)
         self.assertEqual(self._post(run_path + "/queue").status_code, 303)
         self.assertEqual(self._run(), run_id)
 
@@ -967,7 +977,7 @@ class DirectoryR402Test(unittest.TestCase):
             ).fetchone()["status"]
             self.assertEqual(row2_status, "filtered")
 
-        # 5. Valid Admin policy update adds 'science': audits change and re-evaluates idle staged run WITHOUT re-upload.
+        # 5. Valid Admin policy update adds 'science': audits change and marks idle run stale WITHOUT sync re-preview!
         self.assertIn("Directory of Associations promotion filter", self.admin.get("/sources").get_data(as_text=True))
         ok_policy = self._post(
             "/sources/directory/policy",
@@ -977,6 +987,11 @@ class DirectoryR402Test(unittest.TestCase):
             exclude="sports, club, hobby, recreation, student, youth",
         )
         self.assertEqual(ok_policy.status_code, 303)
+        self.assertIn("Policy changed - recalculate preview", self.admin.get("/sources").get_data(as_text=True))
+        run_html = self.admin.get(run_path).get_data(as_text=True)
+        self.assertIn("Effective Directory promotion policy", run_html)
+        self.assertIn("Directory promotion rules changed since this preview.", run_html)
+        self.assertNotIn('name="min_members"', run_html)
 
         with closing(connect(self.database, read_only=True)) as connection:
             admin_id = connection.execute("SELECT id FROM users WHERE email = 'admin@example.test'").fetchone()["id"]
@@ -993,6 +1008,28 @@ class DirectoryR402Test(unittest.TestCase):
                 ).fetchone()["policy_json"],
             )
             self.assertIn("science", saved_policy["include"])
+            self.assertEqual(
+                connection.execute("SELECT preview_stale FROM file_upload_runs WHERE run_id = ?", (run_id,)).fetchone()[0],
+                1,
+            )
+            # Raw rows are NOT synchronously re-previewed during the policy POST.
+            before_repreview = [
+                (r["row_number"], r["status"])
+                for r in connection.execute(
+                    "SELECT row_number, status FROM raw_records WHERE run_id = ? ORDER BY row_number",
+                    (run_id,),
+                ).fetchall()
+            ]
+            self.assertEqual(before_repreview, [(1, "imported"), (2, "filtered"), (3, "filtered")])
+
+        # Explicit Recalculate preview on the run refreshes counts and clears preview_stale.
+        self.assertEqual(self._post(run_path + "/preview").status_code, 303)
+
+        with closing(connect(self.database, read_only=True)) as connection:
+            self.assertEqual(
+                connection.execute("SELECT preview_stale FROM file_upload_runs WHERE run_id = ?", (run_id,)).fetchone()[0],
+                0,
+            )
             reeval_rows = [
                 (r["row_number"], r["status"], r["preview_category"])
                 for r in connection.execute(
@@ -1247,7 +1284,7 @@ class DirectoryR402Test(unittest.TestCase):
             sources_after,
         )
 
-        # Admin policy update adds 'science': re-evaluates row 8 but still requires explicit confirmation before promoting!
+        # Admin policy update adds 'science': marks run stale without sync row scan or auto-promotion!
         self.assertEqual(
             self._post(
                 "/sources/directory/policy",
@@ -1258,6 +1295,36 @@ class DirectoryR402Test(unittest.TestCase):
             ).status_code,
             303,
         )
+        with closing(connect(self.database, read_only=True)) as connection:
+            self.assertIsNone(
+                connection.execute("SELECT id FROM accounts WHERE domain = 'science-p4.example'").fetchone(),
+            )
+            self.assertEqual(
+                connection.execute("SELECT preview_stale FROM file_upload_runs WHERE run_id = ?", (run_id,)).fetchone()[0],
+                1,
+            )
+        self.assertIn("Policy changed - recalculate preview", self.admin.get("/sources").get_data(as_text=True))
+
+        # Stale preview blocks direct confirmation (409) without recalculating or queueing promotion.
+        stale_html = self.admin.get(run_path).get_data(as_text=True)
+        self.assertIn("disabled>Retry or promote selected rows</button>", stale_html)
+        stale_confirm = self._post(run_path + "/queue")
+        self.assertEqual(stale_confirm.status_code, 409)
+        with closing(connect(self.database, read_only=True)) as connection:
+            self.assertEqual(
+                connection.execute("SELECT preview_stale FROM file_upload_runs WHERE run_id = ?", (run_id,)).fetchone()[0],
+                1,
+            )
+            self.assertEqual(
+                connection.execute("SELECT state FROM source_runs WHERE id = ?", (run_id,)).fetchone()[0],
+                "partial",
+            )
+            self.assertIsNone(
+                connection.execute("SELECT id FROM accounts WHERE domain = 'science-p4.example'").fetchone(),
+            )
+
+        # Recalculating preview updates row 8 to 'new' and still requires explicit confirmation before promoting.
+        self.assertEqual(self._post(run_path + "/preview").status_code, 303)
         with closing(connect(self.database, read_only=True)) as connection:
             self.assertIsNone(
                 connection.execute("SELECT id FROM accounts WHERE domain = 'science-p4.example'").fetchone(),
@@ -1714,6 +1781,64 @@ class DirectoryR402Test(unittest.TestCase):
         run_page = self.admin.get(f"/sources/runs/{run_id}")
         self.assertEqual(run_page.status_code, 200)
         self.assertIn("Legacy R401 Org", run_page.get_data(as_text=True))
+
+    def test_confirmed_directory_policy_snapshot_survives_mid_run_policy_change(self):
+        # Set policy A (includes 'science') and upload + preview + confirm a Directory JSON run.
+        self.assertEqual(
+            self._post(
+                "/sources/directory/policy",
+                types="International, National, State",
+                min_members="1000",
+                include="science",
+                exclude="club",
+            ).status_code,
+            303,
+        )
+        rows = [{
+            "name": "Snapshot Science Association",
+            "website": "https://snapshot-science.example",
+            "type": "National",
+            "category": "Science",
+            "members": "5000",
+            "country": "US",
+            "source_url": "https://directoryofassociations.com/view.cfm?di=99999999-1111-1111-1111-111111111111",
+        }]
+        upload = self._upload_json("snapshot-dir.json", rows, source_slug="directory")
+        self.assertEqual(upload.status_code, 303)
+        run_path = upload.location
+        run_id = int(run_path.rsplit("/", 1)[1])
+        self.assertEqual(
+            self._post(
+                run_path + "/mapping",
+                mapping_name="name",
+                mapping_domain="website",
+                mapping_source_id="source_url",
+                mapping_members="members",
+                mapping_country="country",
+                keep_columns=["type", "category"],
+            ).status_code,
+            303,
+        )
+        self.assertEqual(self._post(run_path + "/queue").status_code, 303)
+
+        # Admin tightens global policy to B (removes 'science') AFTER confirmation while run is queued.
+        self.assertEqual(
+            self._post(
+                "/sources/directory/policy",
+                types="International, National, State",
+                min_members="1000",
+                include="medical",
+                exclude="club",
+            ).status_code,
+            303,
+        )
+
+        # Worker finishes using the confirmed policy A snapshot, not live policy B.
+        self.assertEqual(self._run(), run_id)
+        with closing(connect(self.database, read_only=True)) as connection:
+            self.assertIsNotNone(
+                connection.execute("SELECT id FROM accounts WHERE domain = 'snapshot-science.example'").fetchone(),
+            )
 
 
 @unittest.skipUnless(TEST_URL, "Set CRM_TEST_POSTGRES_URL to run R4-02 PostgreSQL tests.")

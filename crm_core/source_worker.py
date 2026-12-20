@@ -171,8 +171,11 @@ def _process_file_upload(store: WorkerRepository, run, config, clock, batch_size
     cursor = int(config["last_row"] or 0)
     filters = config["filters"]
     read_policy = getattr(store, "saved_policy", None)
+    confirmed_policy = config.get("policy")
     directory_policy = (
-        read_policy("directory", DEFAULT_DIRECTORY_POLICY) if callable(read_policy) else DEFAULT_DIRECTORY_POLICY
+        confirmed_policy
+        if isinstance(confirmed_policy, dict)
+        else (read_policy("directory", DEFAULT_DIRECTORY_POLICY) if callable(read_policy) else DEFAULT_DIRECTORY_POLICY)
     ) if run["source_slug"] == "directory" else None
     terminal = {"imported", "unchanged"}
     while True:

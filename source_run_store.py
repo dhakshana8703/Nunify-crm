@@ -301,7 +301,8 @@ class SqlSourceRuns:
         """Return reconciled counts from the latest run for a source without discarding history."""
         run = self.connection.execute("""
             SELECT r.id, r.input_name, r.trigger, r.state, r.queued_at, r.finished_at,
-                   EXISTS(SELECT 1 FROM file_upload_runs f WHERE f.run_id = r.id) AS is_upload
+                   EXISTS(SELECT 1 FROM file_upload_runs f WHERE f.run_id = r.id) AS is_upload,
+                   COALESCE((SELECT f.preview_stale FROM file_upload_runs f WHERE f.run_id = r.id), 0) AS preview_stale
             FROM source_runs r
             WHERE r.source_slug = ?
             ORDER BY r.id DESC LIMIT 1
@@ -351,6 +352,7 @@ class SqlSourceRuns:
             "state": run["state"],
             "queued_at": run["queued_at"],
             "finished_at": run["finished_at"],
+            "preview_stale": bool(run["preview_stale"]),
             "promoted": summary["created"] + summary["merged"],
             "not_promoted": (
                 summary["filtered"] + summary["duplicate"] + summary["invalid"]

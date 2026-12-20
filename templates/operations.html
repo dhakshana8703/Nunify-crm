@@ -142,6 +142,25 @@
           </li>
         {% else %}<li>No website crawl jobs yet.</li>{% endfor %}
       </ul>
+      {% if single_crawl_jobs %}
+        <details class="event-details">
+          <summary>Recent single-account crawls ({{ single_crawl_jobs|length }})</summary>
+          <ul class="workflow-list">
+            {% for job in single_crawl_jobs %}
+              <li>
+                <strong>Single-account crawl: <a class="text-link" href="{{ url_for('account_detail', account_id=job.target_account_id) }}">{{ job.target_account_name or ('Account #' ~ job.target_account_id) }}</a> - {{ 'Completed' if job.state == 'done' else job.state|capitalize }}</strong>
+                <p>{{ job.crawled }} crawled, {{ job.skipped }} skipped, {{ job.failed_accounts }} failed</p>
+                {% if job.error %}<p class="workflow-notice is-error">{{ job.error }}</p>{% endif %}
+                {% if (job.state == 'failed' or job.failed_accounts > 0) and not qualification_active %}
+                  <form class="workflow-form" method="post" action="{{ url_for('growth_ops.retry_crawl', job_id=job.id) }}">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button type="submit">Retry crawl</button>
+                  </form>
+                {% endif %}
+              </li>
+            {% endfor %}
+          </ul>
+        </details>
+      {% endif %}
     </div>
   </section>
   {% if current_user.role == 'admin' %}

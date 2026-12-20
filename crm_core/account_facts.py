@@ -335,7 +335,6 @@ def derive_account_facts(
     uploaded=(),
     crawl_signals=(),
     crawl_events=(),
-    overrides=None,
 ):
     listings = tuple(listings)
     uploaded = tuple(uploaded)
@@ -348,7 +347,7 @@ def derive_account_facts(
     if platform == "unknown" and uploaded:
         platform, detail, confidence = _uploaded_platform(uploaded)
     country, region = _location(listings, uploaded)
-    facts = {
+    return {
         "platform": platform,
         "platform_detail": detail,
         "platform_confidence": confidence,
@@ -358,12 +357,3 @@ def derive_account_facts(
         "country": country,
         "region": region,
     }
-    if isinstance(overrides, dict):
-        if "platform" in overrides and "platform_confidence" not in overrides:
-            facts["platform_confidence"] = "confirmed"
-            if "platform_detail" not in overrides:
-                facts["platform_detail"] = None
-        for key, value in overrides.items():
-            if key in facts:
-                facts[key] = value
-    return facts

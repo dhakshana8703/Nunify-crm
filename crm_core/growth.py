@@ -1,7 +1,10 @@
 """Qualification, outreach rules and credit-controlled enrichment use cases."""
 
 import calendar
+import inspect
 import re
+import threading
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 from datetime import date, datetime, timedelta, timezone
 from typing import Protocol
 from urllib.parse import urlsplit
@@ -26,6 +29,8 @@ QUALIFICATION_SCOPES = {
 }
 QUALIFICATION_BATCH_SIZE = 50
 CRAWL_BATCH_SIZE = 25
+CRAWL_LEASE_DURATION = timedelta(minutes=5)
+CRAWL_HEARTBEAT_INTERVAL = timedelta(minutes=1)
 WEBSITE_CRAWL_KIND = "website_crawl"
 ACCOUNT_STAGES = (
     "discovered", "qualified", "disqualified", "enriched", "assigned",
@@ -97,7 +102,7 @@ class GrowthStore(Protocol):
     def rules(self): ...
     def save_rules(self, config): ...
     def evidence(self, account_id): ...
-    def fit_evidence(self, account_id, *, day=None, headings=(), links=(), page_url=None, config=None): ...
+    def fit_evidence(self, account_id, *, day=None, config=None): ...
     def save_qualification(self, account_id, score, signals, observed, *, breakdown=None, rules_version=1,
                            refresh_facts=True): ...
     def work_state(self, account_id): ...
@@ -112,8 +117,12 @@ class GrowthStore(Protocol):
     def active_qualification_job(self, *, job_kind="qualification"): ...
     def any_active_qualification_job(self): ...
     def active_crawl_job(self): ...
+    def claim_crawl_job(self, token, observed_at, lease_until): ...
+    def renew_crawl_job(self, job_id, token, observed_at, lease_until): ...
+    def owns_crawl_job(self, job_id, token, *, observed_at=None): ...
+    def fail_crawl_job(self, job_id, token, message, *, finished_at=None): ...
     def create_qualification_job(self, user_id, scope, config, observed, day, planning,
-                                 *, job_kind="qualification", force_recrawl=False): ...
+                                 *, job_kind="qualification", force_recrawl=False, target_account_id=None): ...
     def qualification_candidates(self): ...
     def save_qualification_targets(self, job_id, account_ids): ...
     def qualification_status(self, job_id): ...
@@ -124,9 +133,8 @@ class GrowthStore(Protocol):
     def fail_qualification_batch(self, job, message): ...
     def record_job_account_outcome(self, job_id, account_id, outcome, observed_at): ...
     def save_account_crawl_outcome(self, account_id, outcome, observed_at): ...
-    def recompute_crawl_job_progress(self, job_id, *, cursor, finished_at): ...
+    def recompute_crawl_job_progress(self, job_id, *, cursor, finished_at, lease_token=None): ...
     def reset_failed_crawl_targets(self, job_id): ...
-    def record_manual_crawl_job(self, user_id, account_id, outcome, day, observed): ...
     def account(self, account_id, day): ...
     def account_relation(self, account, actor, observed): ...
     def restriction_for(self, account_id, person_id=None, *, candidate_email=None): ...
@@ -252,14 +260,11 @@ def qualification_target(candidate, scope, config):
 
 
 def score_qualification(store: GrowthStore, account, *, observed, day=None, config,
-                        headings=(), links=(), page_url=None, planning=(4, 9), update_stage=True,
-                        refresh_facts=True):
+                        planning=(4, 9), update_stage=True, refresh_facts=True):
     account_id = account["id"] if isinstance(account, dict) or hasattr(account, "__getitem__") else account
     cfg = merged_qualification_rules(config)
     eval_day = day or observed.date()
-    evidence = store.fit_evidence(
-        account_id, day=eval_day, headings=headings, links=links, page_url=page_url, config=cfg,
-    )
+    evidence = store.fit_evidence(account_id, day=eval_day, config=cfg)
     result = evaluate_account_fit(evidence, observed_on=eval_day, config=cfg, planning=planning)
     store.save_qualification(
         account_id,
@@ -454,6 +459,23 @@ def retry_website_crawl_job(store: GrowthStore, user, job_id, observed):
     store.audit(user["id"], None, "website_crawl_job_retried", {"job_id": job_id}, observed)
 
 
+def _crawler_accepts_stop_event(crawler_batch_fn) -> bool:
+    try:
+        params = inspect.signature(crawler_batch_fn).parameters
+    except (TypeError, ValueError):
+        return False
+    return "stop_event" in params
+
+
+def _resolve_heartbeat_interval(lease_duration: timedelta, heartbeat_interval: timedelta | None) -> timedelta:
+    if lease_duration.total_seconds() <= 0:
+        raise ValueError("Crawl lease duration must be positive.")
+    interval = heartbeat_interval if heartbeat_interval is not None else min(CRAWL_HEARTBEAT_INTERVAL, lease_duration / 3)
+    if interval.total_seconds() <= 0 or interval >= lease_duration:
+        raise ValueError("Crawl heartbeat interval must be positive and shorter than the lease duration.")
+    return interval
+
+
 def run_website_crawl_batch(
     store: GrowthStore,
     crawler_batch_fn,
@@ -462,21 +484,25 @@ def run_website_crawl_batch(
     limit: int = CRAWL_BATCH_SIZE,
     max_workers: int = 4,
     allow_private_hosts: bool = False,
+    lease_duration: timedelta = CRAWL_LEASE_DURATION,
+    heartbeat_interval: timedelta | None = None,
 ):
-    """Execute one crawl batch without holding DB transactions open across network fetches."""
+    """Execute one crawl batch with main-thread lease renewal and no DB locks across HTTP fetches."""
+    interval = _resolve_heartbeat_interval(lease_duration, heartbeat_interval)
+    interval_seconds = interval.total_seconds()
     job = None
+    token = uuid4().hex
     targets = []
     fetch_targets = []
     with store.atomic():
-        job = store.active_crawl_job()
+        now_dt = clock()
+        job = store.claim_crawl_job(token, now_dt, now_dt + lease_duration)
         if job is None:
             return None
         targets = store.crawl_job_targets(job, limit)
         if not targets:
-            now_dt = clock()
-            store.recompute_crawl_job_progress(job["id"], cursor=job["last_account_id"], finished_at=now_dt)
+            store.recompute_crawl_job_progress(job["id"], cursor=job["last_account_id"], finished_at=now_dt, lease_token=token)
             return job["id"]
-        now_dt = clock()
         for target in targets:
             account_id = target["account_id"]
             restriction = store.restriction_for(account_id)
@@ -500,25 +526,86 @@ def run_website_crawl_batch(
                 })
 
     outcomes = []
+    lost_lease = False
     if fetch_targets:
         crawl_cfg = merged_crawl_config(job.get("config"))
-        outcomes = crawler_batch_fn(
-            fetch_targets,
-            observed_at=clock(),
-            config=crawl_cfg,
-            max_workers=max_workers,
-            allow_private_hosts=allow_private_hosts,
-        )
+        stop_event = threading.Event()
+        crawl_kwargs = {
+            "observed_at": clock(),
+            "config": crawl_cfg,
+            "max_workers": max_workers,
+            "allow_private_hosts": allow_private_hosts,
+        }
+        if _crawler_accepts_stop_event(crawler_batch_fn):
+            crawl_kwargs["stop_event"] = stop_event
+        crawl_error = None
+        # Keep the DB connection strictly on the main thread while renewing the lease during HTTP fetches.
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(crawler_batch_fn, fetch_targets, **crawl_kwargs)
+            while True:
+                try:
+                    outcomes = future.result(timeout=interval_seconds)
+                    break
+                except FutureTimeoutError:
+                    if not lost_lease:
+                        renew_at = clock()
+                        with store.atomic():
+                            renewed = store.renew_crawl_job(job["id"], token, renew_at, renew_at + lease_duration)
+                        if not renewed:
+                            lost_lease = True
+                            stop_event.set()
+                    continue
+                except Exception as error:
+                    crawl_error = error
+                    break
+        if crawl_error is not None:
+            if not lost_lease:
+                fail_at = clock()
+                message = f"Website crawl failed ({type(crawl_error).__name__}). Retry to resume the unfinished batch."
+                with store.atomic():
+                    if store.owns_crawl_job(job["id"], token, observed_at=fail_at):
+                        store.fail_crawl_job(job["id"], token, message, finished_at=fail_at)
+            return job["id"]
+
+    if lost_lease:
+        return job["id"]
+
+    # Refresh ownership once before persisting outcomes so an expired lease cannot write results.
+    persist_start = clock()
+    with store.atomic():
+        if not store.renew_crawl_job(job["id"], token, persist_start, persist_start + lease_duration):
+            return job["id"]
 
     for outcome in outcomes:
         account_id = outcome["account_id"]
         saved_at = clock()
         try:
             with store.atomic():
+                if not store.owns_crawl_job(job["id"], token, observed_at=saved_at):
+                    lost_lease = True
+                    break
                 store.save_account_crawl_outcome(account_id, outcome, saved_at)
                 store.record_job_account_outcome(job["id"], account_id, outcome, saved_at)
+                if job.get("target_account_id") == account_id:
+                    store.audit(
+                        job["requested_by"],
+                        account_id,
+                        "website_crawl",
+                        {
+                            "job_id": job["id"],
+                            "status": outcome["status"],
+                            "pages_fetched": outcome.get("pages_fetched") or 0,
+                            "signals": len(outcome.get("signals") or ()),
+                            "force_recrawl": bool(job.get("force_recrawl")),
+                            "error": outcome.get("error") or "",
+                        },
+                        saved_at,
+                    )
         except Exception as exc:
             with store.atomic():
+                if not store.owns_crawl_job(job["id"], token, observed_at=saved_at):
+                    lost_lease = True
+                    break
                 store.record_job_account_outcome(
                     job["id"],
                     account_id,
@@ -532,21 +619,24 @@ def run_website_crawl_batch(
                     saved_at,
                 )
 
-    cursor = targets[-1]["account_id"]
-    with store.atomic():
-        store.recompute_crawl_job_progress(job["id"], cursor=cursor, finished_at=clock())
+    if not lost_lease:
+        cursor = targets[-1]["account_id"]
+        finished_at = clock()
+        with store.atomic():
+            if store.owns_crawl_job(job["id"], token, observed_at=finished_at):
+                store.recompute_crawl_job_progress(job["id"], cursor=cursor, finished_at=finished_at, lease_token=token)
     return job["id"]
 
 
-def crawl_single_account(
+def queue_single_account_crawl(
     store: GrowthStore,
     user,
     account,
-    crawler_fn,
+    observed,
     *,
-    clock,
+    planning=(4, 9),
     force_recrawl=False,
-    allow_private_hosts=False,
+    freshness_days=FRESHNESS_DAYS,
 ):
     if user["role"] not in STAFF:
         raise GrowthRestricted()
@@ -558,37 +648,37 @@ def crawl_single_account(
     domain = (account_dict.get("domain") or "").strip()
     if not domain:
         raise GrowthInvalid("This account does not have a website URL or domain.")
-    observed = clock()
-    if is_crawl_fresh(account_dict.get("website_crawled_at"), observed, force=force_recrawl):
+    if is_crawl_fresh(account_dict.get("website_crawled_at"), observed, freshness_days=freshness_days, force=force_recrawl):
         return {
             "status": "skipped_fresh",
             "message": "This website was already crawled within the last 90 days. Check Force re-crawl to run again.",
         }
+    if store.any_active_qualification_job():
+        return {
+            "status": "busy",
+            "message": "A qualification or crawl job is already active. Try again after it finishes.",
+        }
     crawl_cfg = merged_crawl_config(store.rules())
-    outcome = crawler_fn(
-        domain,
-        observed_at=observed,
-        config=crawl_cfg,
-        allow_private_hosts=allow_private_hosts,
+    job_id = store.create_qualification_job(
+        user["id"],
+        "all",
+        crawl_cfg,
+        observed,
+        local_day(user, observed),
+        planning,
+        job_kind=WEBSITE_CRAWL_KIND,
+        force_recrawl=force_recrawl,
+        target_account_id=account_id,
     )
-    saved_at = clock()
-    with store.atomic():
-        store.save_account_crawl_outcome(account_id, outcome, saved_at)
-        store.record_manual_crawl_job(user["id"], account_id, outcome, local_day(user, saved_at), saved_at)
-        store.audit(
-            user["id"],
-            account_id,
-            "website_crawl",
-            {
-                "status": outcome["status"],
-                "pages_fetched": outcome.get("pages_fetched") or 0,
-                "signals": len(outcome.get("signals") or ()),
-                "force_recrawl": bool(force_recrawl),
-                "error": outcome.get("error") or "",
-            },
-            saved_at,
-        )
-    return outcome
+    store.save_qualification_targets(job_id, [account_id])
+    store.audit(
+        user["id"],
+        account_id,
+        "website_crawl_queued",
+        {"job_id": job_id, "force_recrawl": bool(force_recrawl)},
+        observed,
+    )
+    return {"status": "queued", "job_id": job_id}
 
 
 def run_qualification_batch(store: GrowthStore, scorer, *, clock, limit):
@@ -738,19 +828,6 @@ def queue_enrichment(store: GrowthStore, account, person_id, user, *, observed, 
 def request_enrichment(store: GrowthStore, account, person_id, user, *, observed, previous_search_id=None):
     return queue_enrichment(store, account, person_id, user, observed=observed, manual_request=True,
                             previous_search_id=previous_search_id)
-
-
-def manual_qualification(store: GrowthStore, account, user, scorer, *, clock):
-    config = store.rules()
-    observed = clock()
-    score = scorer(account, observed=observed, day=local_day(user, observed), config=config)
-    store.audit(user["id"], account["id"], "qualification", {"score": score}, clock())
-    if config["auto_enabled"] and score >= config["auto_at"]:
-        try:
-            queue_enrichment(store, account, None, user, observed=clock(), auto=True)
-        except GrowthConflict as error:
-            return str(error)
-    return None
 
 
 def retry_enrichment(store: GrowthStore, user, job_id, observed):

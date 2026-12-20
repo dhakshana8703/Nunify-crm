@@ -6,7 +6,6 @@ import re
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import date
-from urllib.parse import urlsplit
 
 from crm_core.calendar_dates import offset_months, verified_event_date
 
@@ -182,25 +181,6 @@ def score_platform_signal(
         "reason": reason,
         "url": None,
     }
-
-
-def detect_link_platform(links, platform_domains: dict[str, str], page_url: str | None = None) -> tuple[str, str | None, str | None] | None:
-    """Detect a known registration platform from raw links without hardcoding vendor domains."""
-    for link in links or ():
-        if not isinstance(link, str) or not link.startswith(("https://", "http://")):
-            continue
-        try:
-            host = (urlsplit(link).hostname or "").casefold()
-        except ValueError:
-            continue
-        if not host:
-            continue
-        for domain, name in (platform_domains or {}).items():
-            clean = domain.strip().casefold()
-            if clean and (host == clean or host.endswith("." + clean)):
-                kind = "cvent" if name.strip().casefold() == "cvent" else "other_detected"
-                return kind, name.strip(), page_url
-    return None
 
 
 def matches_conference_terms(titles: list[tuple[str, str | None]], terms: list[str] | tuple[str, ...]) -> tuple[str, str | None] | None:

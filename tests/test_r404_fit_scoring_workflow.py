@@ -15,6 +15,7 @@ from crm_core.account_merge import apply_merge, plan_merge
 from crm_core.ingest import evaluate_intake
 from crm_core.website_crawl import CrawlPage, extract_website_evidence
 from crm_store import connect
+from growth_ops import qualify as qualify_account_score, rules as qualification_rules
 from growth_store import SqlGrowthStore
 from ingest_store import SourceStore
 from test_postgres_pilot import PostgresDatabase, TEST_URL
@@ -32,6 +33,11 @@ class R404WorkflowTest(unittest.TestCase):
 
     def database_target(self):
         return self.directory / "r404.sqlite3"
+
+    def _score_account(self, account_id):
+        with closing(connect(self.database)) as db, transaction(db):
+            account = db.execute("SELECT * FROM accounts WHERE id = ?", (account_id,)).fetchone()
+            return qualify_account_score(db, dict(account), observed=self.now, config=qualification_rules(db))
 
     def _start_app(self):
         app = create_app(self.database, demo=True)
@@ -189,9 +195,9 @@ class R404WorkflowTest(unittest.TestCase):
         admin = self._login(app, "admin@example.test", "/operations")
 
         # Initial scoring on unassigned assoc_id gives 8 points -> Disqualified (Low fit)
-        self.assertEqual(self._post(manager, f"/accounts/{assoc_id}/qualify").status_code, 303)
-        self.assertEqual(self._post(manager, f"/accounts/{owned_id}/qualify").status_code, 303)
-        self.assertEqual(self._post(manager, f"/accounts/{agency_id}/qualify").status_code, 303)
+        self._score_account(assoc_id)
+        self._score_account(owned_id)
+        self._score_account(agency_id)
 
         page_low = manager.get(f"/accounts/{assoc_id}").data
         self.assertIn(b"8 points", page_low)
@@ -357,13 +363,13 @@ class R404WorkflowTest(unittest.TestCase):
         ae = self._login(app, "ae@example.test", "/handoffs")
 
         # Score unassigned account (<40 -> Disqualified low_fit)
-        self.assertEqual(self._post(manager, f"/accounts/{unassigned_id}/qualify").status_code, 303)
-        self.assertEqual(self._post(manager, f"/accounts/{owned_id}/qualify").status_code, 303)
+        self._score_account(unassigned_id)
+        self._score_account(owned_id)
 
-        # Permissions: SDR and AE cannot override fit or manually score or view other reps' accounts
+        # Permissions: SDR and AE cannot override fit or view other reps' accounts; legacy /qualify route is gone
         self.assertEqual(self._post(riya, f"/accounts/{owned_id}/qualification-override", decision="qualified").status_code, 403)
         self.assertEqual(self._post(ae, f"/accounts/{owned_id}/qualification-override", decision="qualified").status_code, 403)
-        self.assertEqual(self._post(riya, f"/accounts/{owned_id}/qualify").status_code, 403)
+        self.assertEqual(self._post(manager, f"/accounts/{owned_id}/qualify").status_code, 404)
         self.assertEqual(riya.get(f"/accounts/{owned_id}").status_code, 200)
         self.assertEqual(jordan.get(f"/accounts/{owned_id}").status_code, 403)
 
@@ -421,7 +427,7 @@ class R404WorkflowTest(unittest.TestCase):
 
         admin = self._login(app, "admin@example.test", "/operations")
         manager = self._login(app, "manager@example.test", "/operations")
-        self.assertEqual(self._post(manager, f"/accounts/{agency_id}/qualify").status_code, 303)
+        self._score_account(agency_id)
 
         with closing(connect(self.database, read_only=True)) as db:
             self.assertEqual(db.execute("SELECT score FROM qualifications WHERE account_id = ?", (agency_id,)).fetchone()[0], 10)
@@ -533,7 +539,7 @@ class R404WorkflowTest(unittest.TestCase):
 
         # Score the 3 accounts and set an obsolete Manager override (Qualified) on the 8-point account.
         for acc_id in (low_id, high_id, owned_id):
-            self.assertEqual(self._post(manager, f"/accounts/{acc_id}/qualify").status_code, 303)
+            self._score_account(acc_id)
         self.assertEqual(self._post(manager, f"/accounts/{low_id}/qualification-override", decision="qualified").status_code, 303)
 
         # Suppress all 4 domains.

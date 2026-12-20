@@ -35,7 +35,7 @@ from source_worker_service import work_one as work_source_run
 from source_worker_store import SourceWorkerStore
 from workflow_store import timestamp, transaction, utcnow
 from file_upload_store import (
-    account_attributes as read_upload_attributes, configured_upload_run_ids, ensure_directory_template,
+    account_attributes as read_upload_attributes, ensure_directory_template, mark_upload_runs_preview_stale,
     error_rows as upload_error_rows, matching_content, queue_confirmed_run,
     register_source as register_upload_source, row_states as upload_row_states,
     run_config as file_upload_config, run_summary as file_upload_summary, save_mapping as persist_upload_mapping,
@@ -343,7 +343,7 @@ def _save_directory_policy_form(connection, form):
         store.record(g.crm_user["id"], "source_policy_changed", {
             "source": "directory", "before": before, "after": policy,
         })
-    return policy
+    return policy, changed
 
 
 def _file_upload_preview(connection, run_id, filters=None):
@@ -604,10 +604,6 @@ def preview_upload(run_id):
             config = file_upload_config(connection, run_id)
             if config is None or run["state"] in {"queued", "running"}:
                 abort(409, "This upload cannot be previewed while its worker is active.")
-            if run["source_slug"] == "directory" and any(
-                field in request.form for field in ("types", "min_members", "include", "exclude")
-            ):
-                _save_directory_policy_form(connection, request.form)
             filters = []
             for index in (1, 2):
                 column = request.form.get(f"filter_{index}_column", "")
@@ -636,24 +632,21 @@ def preview_upload(run_id):
 @bp.post("/sources/directory/policy")
 def save_directory_policy():
     connection = _admin_db()
+    stale_count = 0
     try:
         with transaction(connection):
             _admin_db(connection)
-            _save_directory_policy_form(connection, request.form)
-            run_ids = configured_upload_run_ids(connection, "directory")
-            store = SqlSourceRuns(connection)
-            for run_id in run_ids:
-                preview, _config, source_slug = _file_upload_preview(connection, run_id)
-                store.record(g.crm_user["id"], "source_upload_previewed", {
-                    "run_id": run_id, "source_slug": source_slug,
-                    "selected_count": sum(1 for _row, (_category, _detail, selected) in preview["rows"].items() if selected),
-                    "filtered_count": preview["filtered"], "preview_counts": preview["counts"],
-                })
+            _policy, changed = _save_directory_policy_form(connection, request.form)
+            if changed:
+                stale_count = mark_upload_runs_preview_stale(connection, "directory")
     except ValueError as error:
         flash(str(error), "error")
         return redirect(url_for("source_ops.index"), code=303)
-    if run_ids:
-        flash(f"Directory promotion filter saved. Re-evaluated {len(run_ids)} staged run(s) ready for confirmation.", "success")
+    if stale_count:
+        flash(
+            f"Directory promotion filter saved. {stale_count} staged run(s) marked as needing re-preview before promotion.",
+            "success",
+        )
     else:
         flash("Directory promotion filter saved.", "success")
     return redirect(url_for("source_ops.index"), code=303)
@@ -664,19 +657,6 @@ def queue(slug):
     connection = _admin_db()
     connector = _require_saved_export(slug)
     return _queue_saved_export(connection, slug, connector, _saved_source_policy(connection, slug, connector))
-
-
-@bp.post("/sources/directory/export")
-def queue_directory_export():
-    connection = _admin_db()
-    connector = _require_saved_export("directory")
-    defaults = _saved_source_policy(connection, "directory", connector)
-    try:
-        policy = source_runs.listing_policy(defaults, request.form.get("min_members", defaults["min_members"]),
-                                            {field: request.form.get(field) for field in ("types", "include", "exclude")})
-    except ValueError as error:
-        abort(400, str(error))
-    return _queue_saved_export(connection, "directory", connector, policy, save_policy=True)
 
 
 def _queue_saved_export(connection, source, connector, policy, *, save_policy=False):
@@ -711,6 +691,8 @@ def queue_run(run_id):
                     abort(409, "This file upload is already queued or running.")
                 if not config["configured"]:
                     abort(409, "Save a valid column mapping before promoting this upload.")
+                if config.get("preview_stale"):
+                    abort(409, "Directory promotion rules changed since this preview. Recalculate and review the preview before confirming promotion.")
                 validate_mapping(config["headers"], config["mapping"])
                 preview, config, source_slug = _file_upload_preview(connection, run_id, config["filters"])
                 selected_count = sum(1 for _row, (_category, _detail, selected) in preview["rows"].items() if selected)
@@ -720,7 +702,8 @@ def queue_run(run_id):
                 if config["duplicate_run_id"] and request.form.get("allow_duplicate_file") != "yes":
                     warning = f"This file has the same contents as run #{config['duplicate_run_id']}. Review the warning and confirm again to continue."
                 else:
-                    if confirm_file_upload(connection, run_id, config["filters"]):
+                    confirmed_policy = _saved_directory_policy(connection) if source_slug == "directory" else None
+                    if confirm_file_upload(connection, run_id, config["filters"], policy=confirmed_policy):
                         if not queue_confirmed_run(connection, run_id, timestamp(utcnow())):
                             abort(409, "This upload has already been queued or processed.")
                         SqlSourceRuns(connection).record(g.crm_user["id"], "source_upload_confirmed", {
@@ -728,7 +711,7 @@ def queue_run(run_id):
                             "selected_count": selected_count,
                         })
                     else:
-                        abort(409, "Save a valid column mapping before promoting this upload.")
+                        abort(409, "Recalculate and review the preview before promoting this upload.")
     except source_runs.SourceRunConflict as error:
         abort(409, str(error))
     if warning:

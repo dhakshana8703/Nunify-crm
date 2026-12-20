@@ -24,6 +24,9 @@
       {% if upload_duplicate %}
         <p class="workflow-notice is-error" role="alert">This file has the same contents as <a href="{{ url_for('source_ops.run_detail', run_id=upload_duplicate.run_id) }}">run #{{ upload_duplicate.run_id }}</a> ({{ upload_duplicate.input_name }}). Review the previous run and explicitly confirm before promoting this replay.</p>
       {% endif %}
+      {% if upload_config.preview_stale %}
+        <p class="workflow-notice is-error" role="alert">Directory promotion rules changed since this preview. Click Recalculate preview to refresh counts before confirming promotion.</p>
+      {% endif %}
       {% if upload_config.preview_counts %}
         <h3>Preview counts</h3>
         <ul>
@@ -95,12 +98,14 @@
           {{ csrf() }}
           <p>Filters control which rows the worker promotes. Other rows remain in staging and can be selected later.</p>
           {% if directory_policy %}
-            <fieldset><legend>Directory promotion policy</legend>
-              <p>Excluded categories always win over included categories, and category terms apply only to the category field.</p>
-              <label>Listing types, separated by commas <input name="types" value="{{ directory_policy.types|join(', ') }}"></label>
-              <label>Minimum members <input type="number" name="min_members" min="1" max="100000000" value="{{ directory_policy.min_members }}" required></label>
-              <label>Include category terms <input name="include" value="{{ directory_policy.include|join(', ') }}"></label>
-              <label>Exclude category terms <input name="exclude" value="{{ directory_policy.exclude|join(', ') }}"></label>
+            <fieldset><legend>Effective Directory promotion policy</legend>
+              <p>Excluded categories always win over included categories, and category terms apply only to the category field. <a class="text-link" href="{{ url_for('source_ops.index') }}#directory-policy-heading">Edit global policy on Sources</a>.</p>
+              <dl class="evidence-list">
+                <div><dt>Listing types</dt><dd>{{ directory_policy.types|join(', ') or 'None' }}</dd></div>
+                <div><dt>Minimum members</dt><dd>{{ directory_policy.min_members }}</dd></div>
+                <div><dt>Include category terms</dt><dd>{{ directory_policy.include|join(', ') or 'Any' }}</dd></div>
+                <div><dt>Exclude category terms</dt><dd>{{ directory_policy.exclude|join(', ') or 'None' }}</dd></div>
+              </dl>
             </fieldset>
             <details><summary>Optional extra column filters</summary>
           {% endif %}
@@ -131,7 +136,7 @@
           {{ csrf() }}
           {% if upload_duplicate %}<label class="workflow-checkbox"><input type="checkbox" name="allow_duplicate_file" value="yes" required> I reviewed the earlier run and want to process this same file again.</label>{% endif %}
           <p>The worker rechecks current suppression and account matching. New accounts and contacts are not written until you confirm here.</p>
-          <button class="button button-primary" type="submit">{% if upload_config.confirmed %}Retry or promote selected rows{% else %}Confirm and promote selected rows{% endif %}</button>
+          <button class="button button-primary" type="submit"{% if upload_config.preview_stale %} disabled{% endif %}>{% if upload_config.confirmed %}Retry or promote selected rows{% else %}Confirm and promote selected rows{% endif %}</button>
         </form>
       </section>
     {% endif %}

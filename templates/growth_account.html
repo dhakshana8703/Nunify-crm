@@ -72,11 +72,15 @@
           </ul>
         {% endif %}
         {% if growth.can_approve and not work.blocked %}
-          <form class="workflow-inline" method="post" action="{{ url_for('growth_ops.crawl_account', account_id=account.id) }}">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-            <label><input type="checkbox" name="force_recrawl" value="1"> Force re-crawl</label>
-            <button class="button button-small" type="submit">Crawl website</button>
-          </form>
+          {% if crawl.queued %}
+            <p>Website crawl is queued for background processing.</p>
+          {% else %}
+            <form class="workflow-inline" method="post" action="{{ url_for('growth_ops.crawl_account', account_id=account.id) }}">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <label><input type="checkbox" name="force_recrawl" value="1"> Force re-crawl</label>
+              <button class="button button-small" type="submit">Crawl website</button>
+            </form>
+          {% endif %}
         {% endif %}
       </div>
     {% endif %}
@@ -91,15 +95,6 @@
           {% endif %}
         </form>
       </div>
-      <details class="event-details">
-        <summary>Review fit and saved website evidence</summary>
-        <form class="workflow-form" method="post" enctype="multipart/form-data" action="{{ url_for('growth_ops.qualify_account', account_id=account.id) }}">
-          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-          <label>Evidence URL <input type="url" name="evidence_url"></label>
-          <label>Saved HTML (optional) <input type="file" name="evidence" accept=".html,.htm,text/html"></label>
-          <button type="submit">Score account</button>
-        </form>
-      </details>
     {% endif %}
     {% if growth.can_enrich and work.can_work and not work.blocked %}
       {% if growth.apollo and not growth.apollo.ready %}

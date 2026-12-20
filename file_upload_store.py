@@ -22,11 +22,13 @@ CREATE TABLE IF NOT EXISTS file_upload_runs (
     defaults_json TEXT NOT NULL,
     keep_columns_json TEXT NOT NULL,
     filters_json TEXT NOT NULL DEFAULT '[]',
+    policy_json TEXT,
     preview_counts_json TEXT NOT NULL DEFAULT '{}',
     preview_samples_json TEXT NOT NULL DEFAULT '{}',
     duplicate_run_id INTEGER REFERENCES source_runs(id),
     configured INTEGER NOT NULL DEFAULT 0 CHECK (configured IN (0, 1)),
     confirmed INTEGER NOT NULL DEFAULT 0 CHECK (confirmed IN (0, 1)),
+    preview_stale INTEGER NOT NULL DEFAULT 0 CHECK (preview_stale IN (0, 1)),
     last_row INTEGER NOT NULL DEFAULT 0,
     staged_count INTEGER NOT NULL DEFAULT 0,
     selected_count INTEGER NOT NULL DEFAULT 0,
@@ -100,6 +102,10 @@ def migrate_file_upload(connection):
         connection.execute("ALTER TABLE file_upload_runs ADD COLUMN created_count INTEGER NOT NULL DEFAULT 0")
     if "merged_count" not in upload_columns:
         connection.execute("ALTER TABLE file_upload_runs ADD COLUMN merged_count INTEGER NOT NULL DEFAULT 0")
+    if "preview_stale" not in upload_columns:
+        connection.execute("ALTER TABLE file_upload_runs ADD COLUMN preview_stale INTEGER NOT NULL DEFAULT 0 CHECK (preview_stale IN (0, 1))")
+    if "policy_json" not in upload_columns:
+        connection.execute("ALTER TABLE file_upload_runs ADD COLUMN policy_json TEXT")
     admin = connection.execute("SELECT id FROM users WHERE role = 'admin' AND active = 1 ORDER BY id LIMIT 1").fetchone()
     if admin is not None:
         ensure_directory_template(connection, admin["id"])
@@ -175,6 +181,8 @@ def run_config(connection, run_id):
                       ("filters_json", "filters"), ("preview_counts_json", "preview_counts"),
                       ("preview_samples_json", "preview_samples")):
         result[key] = json.loads(result.pop(name))
+    raw_policy = result.pop("policy_json", None)
+    result["policy"] = json.loads(raw_policy) if raw_policy else None
     return result
 
 
@@ -266,21 +274,23 @@ def mark_preview(connection, run_id, results, counts, samples, filters):
           for row_number, (category, detail, selected) in results.items()))
     connection.execute("""
         UPDATE file_upload_runs SET preview_counts_json = ?, preview_samples_json = ?, filters_json = ?,
-            configured = 1, selected_count = ?, updated_at = ? WHERE run_id = ?
+            configured = 1, preview_stale = 0, selected_count = ?, updated_at = ? WHERE run_id = ?
     """, (compact(counts), compact(samples), compact(filters), sum(1 for _row, (_category, _detail, selected) in results.items() if selected),
           timestamp(), run_id))
 
 
-def configured_upload_run_ids(connection, source_slug):
-    """Return configured upload runs that are idle and safe to re-preview."""
-    rows = connection.execute("""
-        SELECT f.run_id
-        FROM file_upload_runs f
-        JOIN source_runs r ON r.id = f.run_id
-        WHERE r.source_slug = ? AND f.configured = 1 AND r.state IN ('ready', 'complete', 'partial', 'failed')
-        ORDER BY f.run_id DESC
-    """, (source_slug,)).fetchall()
-    return [row["run_id"] for row in rows]
+def mark_upload_runs_preview_stale(connection, source_slug):
+    """Mark idle configured upload runs as needing re-preview without scanning staged rows."""
+    changed = connection.execute("""
+        UPDATE file_upload_runs
+        SET preview_stale = 1, updated_at = ?
+        WHERE configured = 1
+          AND run_id IN (
+              SELECT id FROM source_runs
+              WHERE source_slug = ? AND state IN ('ready', 'complete', 'partial', 'failed')
+          )
+    """, (timestamp(), source_slug))
+    return int(changed.rowcount or 0)
 
 
 def save_mapping(connection, run_id, mapping, defaults, keep_columns, actor_id):
@@ -295,11 +305,11 @@ def save_filters(connection, run_id, filters):
                        (compact(filters), timestamp(), run_id))
 
 
-def confirm(connection, run_id, filters):
+def confirm(connection, run_id, filters, *, policy=None):
     changed = connection.execute("""
-        UPDATE file_upload_runs SET filters_json = ?, confirmed = 1, last_row = 0,
-            updated_at = ? WHERE run_id = ? AND configured = 1
-    """, (compact(filters), timestamp(), run_id))
+        UPDATE file_upload_runs SET filters_json = ?, policy_json = ?, confirmed = 1, last_row = 0,
+            updated_at = ? WHERE run_id = ? AND configured = 1 AND preview_stale = 0
+    """, (compact(filters), compact(policy) if policy is not None else None, timestamp(), run_id))
     return bool(changed.rowcount)
 
 

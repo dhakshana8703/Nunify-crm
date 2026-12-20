@@ -141,10 +141,8 @@ def _refresh(connection, day, account_ids):
             return 0
         selected = "AND a.id IN (SELECT value FROM json_each(?))"
         params = (json.dumps(ids),)
-    existing_cols = _columns(connection)
-    select_overrides = ", a.fact_overrides_json" if "fact_overrides_json" in existing_cols else ""
     accounts = connection.execute(f"""
-        SELECT a.id, {", ".join(f"a.{name}" for name in FACT_COLUMNS)}{select_overrides}
+        SELECT a.id, {", ".join(f"a.{name}" for name in FACT_COLUMNS)}
         FROM accounts a WHERE a.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM account_merges WHERE from_id = a.id)
         {selected} ORDER BY a.id
     """, params).fetchall()
@@ -158,14 +156,12 @@ def _refresh(connection, day, account_ids):
         account_id = account["id"]
         previous_day = account["facts_as_of"]
         as_of = date.fromisoformat(previous_day) if previous_day and previous_day > day.isoformat() else day
-        overrides = _decode(account["fact_overrides_json"], {}) if "fact_overrides_json" in account.keys() else None
         values = derive_account_facts(
             observed_on=as_of, events=events[account_id], listings=listings[account_id],
             qualification=qualifications.get(account_id), cvent_roster=account_id in roster,
             uploaded=uploaded[account_id],
             crawl_signals=crawl_signals[account_id],
             crawl_events=crawl_events[account_id],
-            overrides=overrides,
         )
         values["facts_as_of"] = as_of.isoformat()
         if any(account[name] != values[name] for name in FACT_COLUMNS):
@@ -210,8 +206,6 @@ def initialize_account_facts(connection, *, observed=None):
         for name, definition in FACT_COLUMNS.items():
             if name not in existing:
                 connection.execute(f"ALTER TABLE accounts ADD COLUMN {name} {definition}")
-        if "fact_overrides_json" not in existing:
-            connection.execute("ALTER TABLE accounts ADD COLUMN fact_overrides_json TEXT NOT NULL DEFAULT '{}'")
         changed = not FACT_COLUMNS.keys() <= existing
         if changed and getattr(connection, "dialect", "sqlite") == "postgresql":
             connection.execute("ALTER TABLE accounts ALTER COLUMN organization_type SET DEFAULT 'Unknown'")

@@ -4,19 +4,18 @@ import csv
 import io
 import json
 from contextlib import contextmanager
-from html.parser import HTMLParser
 
 from flask import Blueprint, Response, abort, current_app, flash, redirect, render_template, request, url_for
 
 from crm_core.growth import (
     CRAWL_BATCH_SIZE, DEFAULT_RULES, QUALIFICATION_BATCH_SIZE, QUALIFICATION_SCOPES, WEBSITE_CRAWL_KIND,
     WEIGHT_LABELS, GrowthConflict, GrowthInvalid, GrowthMissing, GrowthRestricted, account_credit_access,
-    add_suppression_rules, audited_source_report, change_daily_quota, change_qualification_rules, crawl_single_account,
-    enrich_next, fit_satisfies, local_day, manual_qualification, queue_enrichment, queue_qualification_job,
-    queue_website_crawl_job, remove_suppression_rule, request_enrichment, require_admin, retry_enrichment,
-    retry_qualification_job, retry_website_crawl_job, run_nightly_fit_recalculation, run_qualification_batch,
-    run_website_crawl_batch, repeatable_search_id, score_qualification, select_credit_job,
-    set_qualification_override, unlock_unavailable,
+    add_suppression_rules, audited_source_report, change_daily_quota, change_qualification_rules,
+    enrich_next, fit_satisfies, local_day, queue_enrichment, queue_qualification_job,
+    queue_single_account_crawl, queue_website_crawl_job, remove_suppression_rule, request_enrichment,
+    require_admin, retry_enrichment, retry_qualification_job, retry_website_crawl_job,
+    run_nightly_fit_recalculation, run_qualification_batch, run_website_crawl_batch, repeatable_search_id,
+    score_qualification, select_credit_job, set_qualification_override, unlock_unavailable,
 )
 from crm_core.hubspot_delivery import SafeHubSpotFailure
 from crm_core.hubspot_sync import sync_hubspot_suppression
@@ -24,7 +23,7 @@ from crm_core.suppression_metadata import REASON_LABELS
 from growth_store import OfflineApollo, SqlGrowthStore, initialize
 from hubspot_sync_provider import HubSpotInboundProvider
 from hubspot_sync_store import SqlHubSpotSyncStore
-from website_crawler import crawl_account_website, crawl_batch_targets
+from website_crawler import crawl_batch_targets
 from worker_status import last_pass
 from workflow_store import utcnow
 from workflow_web import account_required, current_user_for_write, db, list_params, now, staff_required, submitted
@@ -51,39 +50,10 @@ def _errors():
         abort(404)
 
 
-class PageEvidence(HTMLParser):
-    def __init__(self):
-        super().__init__()
-        self.headings = []
-        self.links = []
-        self.heading = None
-
-    def handle_starttag(self, tag, attrs):
-        if tag in {"title", "h1", "h2", "h3"}:
-            self.heading = tag
-        if tag == "a":
-            link = dict(attrs).get("href", "")
-            if link:
-                self.links.append(link)
-
-    def handle_endtag(self, tag):
-        if tag == self.heading:
-            self.heading = None
-
-    def handle_data(self, data):
-        if self.heading and data.strip():
-            self.headings.append(data.strip())
-
-
 def qualify(
-    connection, account, *, observed, day=None, config, page=None, page_url=None,
-    planning=(4, 9), update_stage=True,
+    connection, account, *, observed, day=None, config, planning=(4, 9), update_stage=True,
 ):
-    parsed = PageEvidence()
-    if page:
-        parsed.feed(page)
     return score_qualification(SqlGrowthStore(connection), account, observed=observed, day=day, config=config,
-                               headings=parsed.headings, links=parsed.links, page_url=page_url,
                                planning=planning, update_stage=update_stage)
 
 
@@ -98,13 +68,19 @@ def qualify_batch(connection, *, clock=utcnow):
     return run_qualification_batch(SqlGrowthStore(connection), scorer, clock=clock, limit=QUALIFICATION_BATCH_SIZE)
 
 
-def crawl_batch(connection, *, clock=utcnow, crawler=None, allow_private_hosts=False):
+def crawl_batch(connection, *, clock=utcnow, crawler=None, allow_private_hosts=False,
+                lease_duration=None, heartbeat_interval=None):
+    options = {"allow_private_hosts": allow_private_hosts}
+    if lease_duration is not None:
+        options["lease_duration"] = lease_duration
+    if heartbeat_interval is not None:
+        options["heartbeat_interval"] = heartbeat_interval
     return run_website_crawl_batch(
         SqlGrowthStore(connection),
         crawler if crawler is not None else crawl_batch_targets,
         clock=clock,
         limit=CRAWL_BATCH_SIZE,
-        allow_private_hosts=allow_private_hosts,
+        **options,
     )
 
 
@@ -114,6 +90,7 @@ def crawl_context(connection, account_id):
         "summary": store.account_crawl_summary(account_id),
         "signals": store.account_signals(account_id),
         "events": store.account_events(account_id),
+        "queued": store.active_crawl_for_account(account_id),
     }
 
 
@@ -225,13 +202,17 @@ def index():
     all_jobs = [dict(row) for row in store.qualification_jobs()]
     scoring_jobs = [job for job in all_jobs if job.get("job_kind", "qualification") == "qualification"]
     crawl_jobs = []
+    single_crawl_jobs = []
     for job in all_jobs:
         if job.get("job_kind") == WEBSITE_CRAWL_KIND:
             job["failed_outcomes"] = [
                 item for item in store.job_account_outcomes(job["id"])
                 if item["status"] in {"failed", "partial"}
             ]
-            crawl_jobs.append(job)
+            if job.get("target_account_id") is not None:
+                single_crawl_jobs.append(job)
+            else:
+                crawl_jobs.append(job)
     return render_template(
         "operations.html", **context, selected=selected, workload=store.workload(observed),
         apollo=apollo_web_status(),
@@ -240,6 +221,7 @@ def index():
         funnel=store.source_funnel(viewer["id"] if viewer["role"] == "manager" else None),
         qualification_jobs=scoring_jobs,
         crawl_jobs=crawl_jobs,
+        single_crawl_jobs=single_crawl_jobs,
         weight_labels=WEIGHT_LABELS,
         nightly_fit_status=store.nightly_recalculation_state(),
         qualification_scopes=QUALIFICATION_SCOPES, qualification_active=bool(store.any_active_qualification_job()),
@@ -301,23 +283,17 @@ def crawl_account(account_id):
     connection = db()
     store = SqlGrowthStore(connection)
     force_recrawl = request.form.get("force_recrawl") == "1"
-    crawler_fn = current_app.config.get("WEBSITE_CRAWLER") or crawl_account_website
-    allow_private = bool(current_app.config.get("WEBSITE_ALLOW_PRIVATE_HOSTS", False))
-    with _errors():
+    planning = (current_app.config["PLANNING_MONTHS_MIN"], current_app.config["PLANNING_MONTHS_MAX"])
+    with _errors(), store.atomic():
         user = staff_required(connection=connection)
         account = account_required(account_id)
-        outcome = crawl_single_account(
-            store, user, account, crawler_fn, clock=now,
-            force_recrawl=force_recrawl, allow_private_hosts=allow_private,
+        outcome = queue_single_account_crawl(
+            store, user, account, now(), planning=planning, force_recrawl=force_recrawl,
         )
-    if outcome["status"] == "skipped_fresh":
+    if outcome["status"] in {"skipped_fresh", "busy"}:
         flash(outcome["message"], "error")
-    elif outcome["status"] == "ok":
-        flash(f"Website crawl complete ({len(outcome.get('signals') or ())} signals found).", "success")
-    elif outcome["status"] == "partial":
-        flash(f"Website crawl completed with subpage issues: {outcome.get('error')}", "error")
     else:
-        flash(f"Website crawl failed: {outcome.get('error')}", "error")
+        flash("Website crawl queued for background processing.", "success")
     return redirect(url_for("account_detail", account_id=account_id), code=303)
 
 
@@ -353,33 +329,6 @@ def set_quota(user_id):
     flash("Daily unlock quota updated.", "success")
     target = "team.index" if request.form.get("return_to") == "team" else "growth_ops.index"
     return redirect(url_for(target), code=303)
-
-
-@bp.post("/accounts/<int:account_id>/qualify")
-def qualify_account(account_id):
-    staff_required()
-    upload = request.files.get("evidence")
-    page_url = submitted("evidence_url", max_length=1000)
-    page = None
-    if upload and upload.filename:
-        raw = upload.read(1_000_001)
-        if len(raw) > 1_000_000 or not page_url.startswith(("https://", "http://")):
-            abort(400, "Provide an HTTP evidence URL and a saved HTML file up to 1 MB.")
-        page = raw.decode("utf-8", errors="replace")
-    connection = db()
-    store = SqlGrowthStore(connection)
-
-    def scorer(account, **options):
-        return qualify(connection, account, page=page, page_url=page_url, **options)
-
-    with store.atomic():
-        user = staff_required(connection=connection)
-        account = account_required(account_id)
-        warning = manual_qualification(store, account, user, scorer, clock=now)
-    if warning:
-        flash(warning, "error")
-    flash("Qualification saved.", "success")
-    return redirect(url_for("account_detail", account_id=account_id), code=303)
 
 
 @bp.post("/accounts/<int:account_id>/qualification-override")

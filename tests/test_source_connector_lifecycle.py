@@ -172,7 +172,7 @@ class SourceConnectorLifecycleTest(unittest.TestCase):
             with self.subTest(route=route):
                 self.assertEqual(self.post(admin, route).status_code, 409)
 
-        listing = self.run_path(self.post(admin, "/sources/directory/export"))
+        listing = self.run_path(self.post(admin, "/sources/directory/queue"))
         self.assert_worked(attached, listing)
         self.run_path(self.post(admin, listing + "/queue"))
         self.assert_worked(attached, listing)
@@ -203,7 +203,7 @@ class SourceConnectorLifecycleTest(unittest.TestCase):
         self.clock += timedelta(days=1)
 
         admin = self.sign_in(self.start_app("cvent"), "admin")
-        self.assertEqual(self.post(admin, "/sources/directory/export").status_code, 409)
+        self.assertEqual(self.post(admin, "/sources/directory/queue").status_code, 409)
         self.assertEqual(self.post(admin, "/sources/directory/schedule").status_code, 409)
         self.assertNotIn(b"Stage association export", admin.get("/sources").data)
         preview = self.run_path(self.post(admin, "/sources/cvent/queue"))

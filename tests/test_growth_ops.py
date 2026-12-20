@@ -54,15 +54,17 @@ class GrowthOpsTest(unittest.TestCase):
         return client.post(url, data={"csrf_token": token, **data})
 
     def _assign_and_qualify(self):
+        from growth_ops import qualify, rules
+        from workflow_store import transaction
+
         with closing(connect(self.database)) as connection:
             self.owner = connection.execute("SELECT id FROM users WHERE email = 'riya@example.test'").fetchone()[0]
         assigned = self._post(self.manager, f"/assignment/{self.aarp}", owner_id=self.owner, revision=0)
         self.assertEqual(assigned.status_code, 303)
-        evidence = io.BytesIO(b"<html><h1>Annual Meeting</h1><a href='https://web.cvent.com/event/demo'>Register</a></html>")
-        qualified = self._post(self.manager, f"/accounts/{self.aarp}/qualify",
-                               evidence=(evidence, "saved-event.html"), evidence_url="https://aarp.org/events")
-        self.assertEqual(qualified.status_code, 303)
-        self.assertIn(b"Registration platform - Cvent", self.manager.get(qualified.location).data)
+        with closing(connect(self.database)) as connection, transaction(connection):
+            account = connection.execute("SELECT * FROM accounts WHERE id = ?", (self.aarp,)).fetchone()
+            qualify(connection, dict(account), observed=self._now(), config=rules(connection))
+        self.assertIn(b"Registration platform - Cvent", self.manager.get(f"/accounts/{self.aarp}").data)
         return f"/accounts/{self.aarp}/enrich"
 
     def _worker(self, provider):

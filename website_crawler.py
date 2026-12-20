@@ -413,6 +413,7 @@ def crawl_batch_targets(
     config=None,
     max_workers: int = DEFAULT_CONCURRENCY,
     allow_private_hosts: bool = False,
+    stop_event: threading.Event | None = None,
 ) -> list[dict]:
     """Crawl a small target batch concurrently outside DB locks, returning ordered per-account results."""
     if not targets:
@@ -422,8 +423,11 @@ def crawl_batch_targets(
     use_fetcher = fetcher if fetcher is not None else HttpWebsiteFetcher(allow_private_hosts=allow_private_hosts)
 
     if worker_count == 1:
-        return [
-            {
+        outcomes = []
+        for item in targets:
+            if stop_event is not None and stop_event.is_set():
+                break
+            outcomes.append({
                 "account_id": item["account_id"],
                 **crawl_account_website(
                     item["website_url"],
@@ -432,21 +436,24 @@ def crawl_batch_targets(
                     config=config,
                     allow_private_hosts=allow_private_hosts,
                 ),
-            }
-            for item in targets
-        ]
+            })
+        return outcomes
+
+    def _run_item(item: dict) -> dict | None:
+        if stop_event is not None and stop_event.is_set():
+            return None
+        return crawl_account_website(
+            item["website_url"],
+            fetcher=use_fetcher,
+            observed_at=now_dt,
+            config=config,
+            allow_private_hosts=allow_private_hosts,
+        )
 
     results_by_id: dict[int, dict] = {}
     with ThreadPoolExecutor(max_workers=worker_count) as pool:
         futures = {
-            pool.submit(
-                crawl_account_website,
-                item["website_url"],
-                fetcher=use_fetcher,
-                observed_at=now_dt,
-                config=config,
-                allow_private_hosts=allow_private_hosts,
-            ): item["account_id"]
+            pool.submit(_run_item, item): item["account_id"]
             for item in targets
         }
         for future in as_completed(futures):
@@ -466,6 +473,7 @@ def crawl_batch_targets(
                     "event": None,
                     "summary": {},
                 }
-            results_by_id[account_id] = {"account_id": account_id, **outcome}
+            if outcome is not None:
+                results_by_id[account_id] = {"account_id": account_id, **outcome}
 
-    return [results_by_id[item["account_id"]] for item in targets]
+    return [results_by_id[item["account_id"]] for item in targets if item["account_id"] in results_by_id]

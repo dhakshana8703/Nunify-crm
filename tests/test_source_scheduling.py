@@ -129,7 +129,7 @@ class ScheduledSourceTest(unittest.TestCase):
         due_at = utc_at(2026, 11, 20, 12)
         self.configure(observed_at, cadence="daily", timezone="UTC", local_time="12:00")
         self.save_listings(1)
-        queued = self.post(self.admin, "/sources/directory/export")
+        queued = self.post(self.admin, "/sources/directory/queue")
         self.assertEqual(queued.status_code, 303)
         active_run_id = int(queued.location.rsplit("/", 1)[1])
         self.assertEqual(self.work_at(due_at), active_run_id)

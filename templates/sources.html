@@ -27,7 +27,7 @@
             <p>CSV, XLSX, XLS and JSON uploads</p>
           {% endif %}
           {% if source.slug == 'directory' and directory_latest %}
-            <p class="directory-latest-counts">Latest run #{{ directory_latest.run_id }} ({{ directory_latest.input_name }} - {{ label(directory_latest.state) }}): {{ directory_latest.staged }} staged · {{ directory_latest.created }} promoted · {{ directory_latest.merged }} merged with existing · {% if directory_latest.unchanged %}{{ directory_latest.unchanged }} unchanged · {% endif %}{{ directory_latest.suppressed }} suppressed · {{ directory_latest.not_promoted }} not promoted{% if directory_latest.filtered or directory_latest.duplicate or directory_latest.invalid or directory_latest.review or directory_latest.awaiting %} ({{ directory_latest.filtered }} filtered, {{ directory_latest.duplicate }} duplicate, {{ directory_latest.invalid }} invalid, {{ directory_latest.review }} review{% if directory_latest.awaiting %}, {{ directory_latest.awaiting }} awaiting confirmation{% endif %}){% endif %}</p>
+            <p class="directory-latest-counts">Latest run #{{ directory_latest.run_id }} ({{ directory_latest.input_name }} - {{ label(directory_latest.state) }}): {{ directory_latest.staged }} staged · {{ directory_latest.created }} promoted · {{ directory_latest.merged }} merged with existing · {% if directory_latest.unchanged %}{{ directory_latest.unchanged }} unchanged · {% endif %}{{ directory_latest.suppressed }} suppressed · {{ directory_latest.not_promoted }} not promoted{% if directory_latest.filtered or directory_latest.duplicate or directory_latest.invalid or directory_latest.review or directory_latest.awaiting %} ({{ directory_latest.filtered }} filtered, {{ directory_latest.duplicate }} duplicate, {{ directory_latest.invalid }} invalid, {{ directory_latest.review }} review{% if directory_latest.awaiting %}, {{ directory_latest.awaiting }} awaiting confirmation{% endif %}){% endif %}{% if directory_latest.preview_stale %} · <strong>Policy changed - recalculate preview</strong>{% endif %}</p>
           {% endif %}
         </div>
         {% if saved_source and source.slug in saved_exports %}
@@ -97,35 +97,17 @@
   </div>
 </section>
 {% endif %}
-{% if 'directory' in saved_exports %}
-<section class="source-panel workflow-section" aria-labelledby="directory-export-heading">
-  <header class="panel-header"><h2 id="directory-export-heading">Saved association export</h2></header>
-  <form class="workflow-form workflow-panel-body" method="post" action="{{ url_for('source_ops.queue_directory_export') }}">
-    {{ csrf() }}
-    <p>Preview <code>all_associations.json</code> from the configured directory source folder. Promotion filters apply to this preview and future scheduled runs.</p>
-    <details>
-      <summary>Promotion filters</summary>
-      <label>Listing types, separated by commas <input name="types" value="{{ directory_defaults.types|join(', ') }}"></label>
-      <label>Minimum members <input type="number" name="min_members" min="1" max="100000000" value="{{ directory_defaults.min_members }}" required></label>
-      <label>Include category terms <input name="include" value="{{ directory_defaults.include|join(', ') }}"></label>
-      <label>Exclude category terms <input name="exclude" value="{{ directory_defaults.exclude|join(', ') }}"></label>
-    </details>
-    <div><button class="button button-primary" type="submit">Stage association export</button></div>
-  </form>
-</section>
-{% endif %}
-
 {% if directory_defaults %}
 <section class="source-panel workflow-section" aria-labelledby="directory-policy-heading">
   <header class="panel-header"><h2 id="directory-policy-heading">Directory of Associations promotion filter</h2></header>
   <form class="workflow-form workflow-panel-body" method="post" action="{{ url_for('source_ops.save_directory_policy') }}">
     {{ csrf() }}
-    <p>Control which Directory listings qualify for promotion. Excluded categories always take priority over included categories, and non-qualifying rows stay in staging so you can re-evaluate them after updating these rules.</p>
+    <p>Control which Directory listings qualify for promotion. Excluded categories always take priority over included categories. Saving marks staged runs as needing re-preview so you can refresh counts before confirming promotion without re-uploading.</p>
     <label>Listing types, separated by commas <input name="types" value="{{ directory_defaults.types|join(', ') }}"></label>
     <label>Minimum members <input type="number" name="min_members" min="1" max="100000000" value="{{ directory_defaults.min_members }}" required></label>
     <label>Include category terms <input name="include" value="{{ directory_defaults.include|join(', ') }}"></label>
     <label>Exclude category terms <input name="exclude" value="{{ directory_defaults.exclude|join(', ') }}"></label>
-    <div><button class="button" type="submit">Save filter and re-evaluate staged runs</button></div>
+    <div><button class="button" type="submit">Save filter</button></div>
   </form>
 </section>
 {% endif %}

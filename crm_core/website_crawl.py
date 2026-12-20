@@ -7,7 +7,6 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from html.parser import HTMLParser
-from typing import Protocol
 from urllib.parse import urljoin, urlsplit
 
 from organization_identity import matches_domain, organization_host, root_domain, text_value, web_url
@@ -245,10 +244,6 @@ _ATTENDANCE_WORDS = re.compile(
     r"\b(?:attend(?:ed|ing|ees?|ance)?|delegates?|speakers?|visitors?|sessions?|registrants?)\b",
     re.IGNORECASE,
 )
-
-
-class WebsiteFetchProvider(Protocol):
-    def fetch_page(self, url: str) -> dict: ...
 
 
 @dataclass(frozen=True)

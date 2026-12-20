@@ -106,6 +106,11 @@ class SqlAccountMergeStore:
         self._merge_qualifications(winner, plan["qualification"])
         if plan["counts"]["qualification_job_accounts"]:
             self._repoint_completed_batches(winner, losers)
+        if losers and self._has_table("qualification_jobs") and "target_account_id" in self._table_columns("qualification_jobs"):
+            self.connection.execute(
+                "UPDATE qualification_jobs SET target_account_id = ? WHERE target_account_id IN (SELECT value FROM json_each(?))",
+                (winner, json.dumps(losers)),
+            )
         self.connection.executemany(
             "INSERT INTO account_merges(from_id, to_id, merged_at) VALUES (?, ?, ?)",
             [(loser, winner, timestamp(observed)) for loser in losers],

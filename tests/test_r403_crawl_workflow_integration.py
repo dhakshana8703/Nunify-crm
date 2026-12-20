@@ -1,6 +1,7 @@
 import json
 import re
 import shutil
+import threading
 import unittest
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
@@ -14,7 +15,7 @@ from crm_core.website_crawl import CrawlPage, extract_website_evidence
 from crm_store import connect
 from growth_ops import crawl_batch
 from test_postgres_pilot import PostgresDatabase, TEST_URL
-from workflow_store import DEMO_PASSWORD, save_suppression_rule, transaction
+from workflow_store import DEMO_PASSWORD, save_suppression_rule, timestamp, transaction
 
 
 class CrawlWorkflowIntegrationTest(unittest.TestCase):
@@ -259,31 +260,407 @@ class CrawlWorkflowIntegrationTest(unittest.TestCase):
     def test_single_account_manual_crawl_freshness_force_and_suppression(self):
         manager = self.login("manager@example.test", "/operations")
         calls = []
+        fail_once = {"flag": False}
 
-        def fake_single(url, *, observed_at, config=None, allow_private_hosts=False):
-            calls.append(url)
-            ext = extract_website_evidence([CrawlPage("https://medassoc.example", """
-                <html><body><h1>2027 MedAssoc Forum</h1><p>Membership of 15,000.</p></body></html>
-            """)], website_url="https://medassoc.example", observed_at=observed_at, config=config)
-            return {"status": "ok", "pages_fetched": 1, "retryable": False, "error": "", **ext}
+        def fake_batch(targets, *, observed_at, config=None, max_workers=4, allow_private_hosts=False):
+            results = []
+            for item in targets:
+                calls.append(item["website_url"])
+                if fail_once["flag"]:
+                    results.append({
+                        "account_id": item["account_id"], "status": "failed", "retryable": True,
+                        "error_code": "network_error", "error": "Temporary timeout.", "pages_fetched": 0,
+                    })
+                else:
+                    ext = extract_website_evidence([CrawlPage("https://medassoc.example", """
+                        <html><body><h1>2027 MedAssoc Forum</h1><p>Membership of 15,000.</p></body></html>
+                    """)], website_url="https://medassoc.example", observed_at=observed_at, config=config)
+                    results.append({"account_id": item["account_id"], "status": "ok", "pages_fetched": 1, "retryable": False, "error": "", **ext})
+            return results
 
-        self.app.config["WEBSITE_CRAWLER"] = fake_single
-        # First manual crawl succeeds
+        # First manual crawl queues a genuine single-account job without making any HTTP call inside Flask.
         res1 = self.post(manager, f"/accounts/{self.dir_acc}/crawl")
         self.assertEqual(res1.status_code, 303)
-        self.assertEqual(len(calls), 1)
-        # Immediate repeat without force_recrawl respects 90-day freshness window and skips HTTP fetch
+        self.assertEqual(calls, [])
+        self.assertIn(b"Website crawl is queued for background processing.", manager.get(f"/accounts/{self.dir_acc}").data)
+
+        # Duplicate enqueue while queued is refused cleanly without adding a second job.
+        busy = self.post(manager, f"/accounts/{self.cvent_acc}/crawl")
+        self.assertEqual(busy.status_code, 303)
+        with closing(connect(self.database, read_only=True)) as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM qualification_jobs").fetchone()[0], 1)
+            job = conn.execute(
+                "SELECT state, total, target_account_id, force_recrawl FROM qualification_jobs WHERE id = 1",
+            ).fetchone()
+            self.assertEqual(tuple(job), ("queued", 1, self.dir_acc, 0))
+
+        # Operations distinguishes single-account crawl from batch "All sources" jobs.
+        ops_html = manager.get("/operations").data
+        self.assertIn(b"Single-account crawl:", ops_html)
+        self.assertIn(b"MedAssoc Group", ops_html)
+        self.assertIn(b"No website crawl jobs yet.", ops_html)
+
+        # Worker executes the queued single-account crawl outside DB locks and audits completion.
+        with closing(connect(self.database)) as conn, patch("worker.workflow_store.utcnow", return_value=self.now):
+            _, _, _, job_id = worker.run_pass(conn, Path("."), Path("."), crawler=fake_batch)
+            self.assertEqual(job_id, 1)
+        self.assertEqual(calls, ["medassoc.example"])
+        with closing(connect(self.database, read_only=True)) as conn:
+            self.assertEqual(
+                conn.execute("SELECT COUNT(*) FROM audit_events WHERE account_id = ? AND action IN ('website_crawl_queued', 'website_crawl')",
+                             (self.dir_acc,)).fetchone()[0],
+                2,
+            )
+            self.assertEqual(
+                conn.execute("SELECT members, website_crawl_status FROM accounts WHERE id = ?", (self.dir_acc,)).fetchone()["members"],
+                15000,
+            )
+
+        # Immediate repeat without force_recrawl respects 90-day freshness window and skips enqueueing.
         res2 = self.post(manager, f"/accounts/{self.dir_acc}/crawl")
         self.assertEqual(res2.status_code, 303)
-        self.assertEqual(len(calls), 1)
-        # With force_recrawl=1 runs cleanly
+        with closing(connect(self.database, read_only=True)) as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM qualification_jobs").fetchone()[0], 1)
+
+        # With force_recrawl=1, queues job #2, simulate failure, retry via Operations, then succeed.
+        fail_once["flag"] = True
         res3 = self.post(manager, f"/accounts/{self.dir_acc}/crawl", force_recrawl="1")
         self.assertEqual(res3.status_code, 303)
+        with closing(connect(self.database)) as conn:
+            self.assertEqual(crawl_batch(conn, clock=lambda: self.now, crawler=fake_batch), 2)
         self.assertEqual(len(calls), 2)
-        # Suppressed account blocked
+        fail_once["flag"] = False
+        self.assertEqual(self.post(manager, "/operations/crawl-jobs/2/retry").status_code, 303)
+        with closing(connect(self.database)) as conn:
+            self.assertEqual(crawl_batch(conn, clock=lambda: self.now, crawler=fake_batch), 2)
+        self.assertEqual(len(calls), 3)
+
+        # Suppressed account blocked with 409 before enqueueing.
         res4 = self.post(manager, f"/accounts/{self.blocked_acc}/crawl")
         self.assertEqual(res4.status_code, 409)
-        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(calls), 3)
+
+    def test_deleted_and_merged_pending_crawl_targets_complete_cleanly(self):
+        manager = self.login("manager@example.test", "/operations")
+        self.assertEqual(self.post(manager, "/operations/crawl-jobs", scope="directory").status_code, 303)
+        with closing(connect(self.database)) as conn, transaction(conn):
+            loser = conn.execute(
+                "INSERT INTO accounts(identity_key, name, domain, organization_type) VALUES ('merge:l', 'Loser Assoc', 'loser.example', 'Association')",
+            ).lastrowid
+            # Keep only the soft-deleted target and merged loser target on this job for a deterministic check.
+            conn.execute("DELETE FROM qualification_job_accounts WHERE job_id = 1 AND account_id != ?", (self.dir_acc,))
+            conn.execute("UPDATE accounts SET deleted_at = ? WHERE id = ?", (timestamp(self.now), self.dir_acc))
+            conn.execute("INSERT INTO account_merges(from_id, to_id, merged_at) VALUES (?, ?, ?)", (loser, self.cvent_acc, timestamp(self.now)))
+            conn.execute("INSERT INTO qualification_job_accounts(job_id, account_id) VALUES (1, ?)", (loser,))
+            conn.execute("UPDATE qualification_jobs SET total = (SELECT COUNT(*) FROM qualification_job_accounts WHERE job_id = 1) WHERE id = 1")
+
+        def should_not_fetch(targets, **_kwargs):
+            raise AssertionError(f"Unavailable targets must not be fetched: {targets}")
+
+        with closing(connect(self.database)) as conn:
+            self.assertEqual(crawl_batch(conn, clock=lambda: self.now, crawler=should_not_fetch), 1)
+        with closing(connect(self.database, read_only=True)) as conn:
+            job = conn.execute("SELECT state, processed, total, skipped, lease_until, lease_token FROM qualification_jobs WHERE id = 1").fetchone()
+            self.assertEqual((job["state"], job["processed"], job["total"], job["skipped"]), ("done", 2, 2, 2))
+            self.assertIsNone(job["lease_until"])
+            self.assertIsNone(job["lease_token"])
+            statuses = {
+                row["account_id"]: (row["status"], row["error_code"])
+                for row in conn.execute("SELECT account_id, status, error_code FROM qualification_job_accounts WHERE job_id = 1").fetchall()
+            }
+            self.assertEqual(statuses[self.dir_acc], ("skipped", "account_unavailable"))
+            self.assertEqual(statuses[loser], ("skipped", "account_unavailable"))
+
+    def test_concurrent_workers_claim_crawl_job_once_and_recover_expired_lease(self):
+        manager = self.login("manager@example.test", "/operations")
+        self.assertEqual(self.post(manager, f"/accounts/{self.dir_acc}/crawl").status_code, 303)
+
+        entered = threading.Event()
+        release = threading.Event()
+        fetch_calls = []
+        call_lock = threading.Lock()
+        results = []
+
+        def blocking_crawler(targets, **_kwargs):
+            with call_lock:
+                fetch_calls.append([t["account_id"] for t in targets])
+            entered.set()
+            release.wait(timeout=5)
+            return [{
+                "account_id": t["account_id"], "status": "ok", "pages_fetched": 1,
+                "retryable": False, "error": "", "signals": [], "events": [],
+            } for t in targets]
+
+        def run_worker(name):
+            with closing(connect(self.database)) as conn:
+                results.append((name, crawl_batch(conn, clock=lambda: self.now, crawler=blocking_crawler)))
+
+        w1 = threading.Thread(target=run_worker, args=("W1",))
+        w1.start()
+        self.assertTrue(entered.wait(timeout=5))
+        # While W1 holds the lease mid-fetch, W2 cannot claim or fetch the same account.
+        w2 = threading.Thread(target=run_worker, args=("W2",))
+        w2.start()
+        w2.join(timeout=5)
+        release.set()
+        w1.join(timeout=5)
+
+        self.assertEqual(len(fetch_calls), 1)
+        self.assertEqual(dict(results), {"W1": 1, "W2": None})
+        with closing(connect(self.database, read_only=True)) as conn:
+            job = conn.execute("SELECT state, lease_until, lease_token FROM qualification_jobs WHERE id = 1").fetchone()
+            self.assertEqual((job["state"], job["lease_until"], job["lease_token"]), ("done", None, None))
+            qja = conn.execute("SELECT status, attempts FROM qualification_job_accounts WHERE job_id = 1").fetchone()
+            self.assertEqual((qja["status"], qja["attempts"]), ("ok", 1))
+            audits = conn.execute("SELECT COUNT(*) FROM audit_events WHERE action = 'website_crawl'").fetchone()[0]
+            self.assertEqual(audits, 1)
+
+        # Simulate an abandoned running lease past expiry and verify the next worker reclaims and finishes it.
+        self.assertEqual(self.post(manager, f"/accounts/{self.dir_acc}/crawl", force_recrawl="1").status_code, 303)
+        with closing(connect(self.database)) as conn, transaction(conn):
+            conn.execute(
+                "UPDATE qualification_jobs SET state = 'running', lease_until = ?, lease_token = 'crashed' WHERE id = 2",
+                (timestamp(self.now - timedelta(minutes=6)),),
+            )
+        recovered_calls = []
+
+        def recover_crawler(targets, **_kwargs):
+            recovered_calls.append([t["account_id"] for t in targets])
+            return [{
+                "account_id": t["account_id"], "status": "ok", "pages_fetched": 1,
+                "retryable": False, "error": "", "signals": [], "events": [],
+            } for t in targets]
+
+        with closing(connect(self.database)) as conn:
+            self.assertEqual(crawl_batch(conn, clock=lambda: self.now, crawler=recover_crawler), 2)
+        self.assertEqual(recovered_calls, [[self.dir_acc]])
+
+    def test_unexpected_crawler_exception_marks_job_failed_and_allows_retry(self):
+        manager = self.login("manager@example.test", "/operations")
+        self.assertEqual(self.post(manager, f"/accounts/{self.dir_acc}/crawl").status_code, 303)
+        threads_before = {t.ident for t in threading.enumerate()}
+
+        def exploding_crawler(_targets, **_kwargs):
+            raise RuntimeError("boom")
+
+        with closing(connect(self.database)) as conn:
+            self.assertEqual(crawl_batch(conn, clock=lambda: self.now, crawler=exploding_crawler), 1)
+        threads_after = {t.ident for t in threading.enumerate()}
+        self.assertEqual(threads_after - threads_before, set())
+        with closing(connect(self.database, read_only=True)) as conn:
+            failed = conn.execute(
+                "SELECT state, error, lease_until, lease_token FROM qualification_jobs WHERE id = 1",
+            ).fetchone()
+            self.assertEqual(failed["state"], "failed")
+            self.assertIn("RuntimeError", failed["error"])
+            self.assertIsNone(failed["lease_until"])
+            self.assertIsNone(failed["lease_token"])
+
+        # Existing retry flow re-queues and finishes cleanly.
+        self.assertEqual(self.post(manager, "/operations/crawl-jobs/1/retry").status_code, 303)
+        with closing(connect(self.database)) as conn:
+            self.assertEqual(
+                crawl_batch(
+                    conn,
+                    clock=lambda: self.now,
+                    crawler=lambda targets, **_kw: [{
+                        "account_id": t["account_id"], "status": "ok", "pages_fetched": 1,
+                        "retryable": False, "error": "", "signals": [], "events": [],
+                    } for t in targets],
+                ),
+                1,
+            )
+        with closing(connect(self.database, read_only=True)) as conn:
+            self.assertEqual(conn.execute("SELECT state FROM qualification_jobs WHERE id = 1").fetchone()[0], "done")
+
+    def test_account_merge_repoints_single_crawl_target_account_id(self):
+        from account_merge_store import SqlAccountMergeStore
+        from crm_core.account_merge import plan_merge
+
+        manager = self.login("manager@example.test", "/operations")
+        with closing(connect(self.database)) as conn, transaction(conn):
+            admin_id = conn.execute("SELECT id FROM users WHERE email = 'admin@example.test'").fetchone()[0]
+            loser = conn.execute(
+                "INSERT INTO accounts(identity_key, name, domain, organization_type) VALUES ('dup:cvent', 'Dup Assoc', 'cventassoc.example', 'Association')",
+            ).lastrowid
+        self.assertEqual(self.post(manager, f"/accounts/{loser}/crawl").status_code, 303)
+        with closing(connect(self.database)) as conn:
+            crawl_batch(conn, clock=lambda: self.now, crawler=lambda targets, **_kw: [{
+                "account_id": t["account_id"], "status": "ok", "pages_fetched": 1,
+                "retryable": False, "error": "", "signals": [], "events": [],
+            } for t in targets])
+        with closing(connect(self.database)) as conn, transaction(conn):
+            store = SqlAccountMergeStore(conn)
+            plan = plan_merge(store, [self.cvent_acc, loser])
+            store.merge(plan, actor_id=admin_id, observed=self.now)
+            target = conn.execute("SELECT target_account_id FROM qualification_jobs WHERE id = 1").fetchone()[0]
+            self.assertEqual(target, self.cvent_acc)
+
+    def test_long_running_crawl_renews_lease_and_blocks_reclaim(self):
+        manager = self.login("manager@example.test", "/operations")
+        self.assertEqual(self.post(manager, f"/accounts/{self.dir_acc}/crawl").status_code, 303)
+
+        started = threading.Event()
+        release = threading.Event()
+        calls = []
+
+        def slow_crawler(targets, **_kwargs):
+            calls.append([t["account_id"] for t in targets])
+            started.set()
+            release.wait(timeout=5)
+            return [{
+                "account_id": t["account_id"], "status": "ok", "pages_fetched": 1,
+                "retryable": False, "error": "", "signals": [], "events": [],
+            } for t in targets]
+
+        worker_result = []
+        lease_duration = timedelta(milliseconds=350)
+        heartbeat_interval = timedelta(milliseconds=70)
+        real_clock = lambda: datetime.now(timezone.utc)
+
+        def run_worker_a():
+            with closing(connect(self.database)) as conn:
+                worker_result.append(
+                    crawl_batch(
+                        conn,
+                        clock=real_clock,
+                        crawler=slow_crawler,
+                        lease_duration=lease_duration,
+                        heartbeat_interval=heartbeat_interval,
+                    )
+                )
+
+        t_a = threading.Thread(target=run_worker_a)
+        t_a.start()
+        self.assertTrue(started.wait(timeout=5))
+
+        with closing(connect(self.database, read_only=True)) as conn:
+            initial = conn.execute(
+                "SELECT state, lease_until, lease_token FROM qualification_jobs WHERE id = 1",
+            ).fetchone()
+            self.assertEqual(initial["state"], "running")
+            initial_until = datetime.fromisoformat(initial["lease_until"])
+            initial_token = initial["lease_token"]
+
+        # Wait strictly past the original lease expiry while Worker A's heartbeat keeps renewing.
+        deadline = initial_until + timedelta(milliseconds=120)
+        while datetime.now(timezone.utc) < deadline:
+            threading.Event().wait(0.03)
+
+        with closing(connect(self.database, read_only=True)) as conn:
+            renewed = conn.execute(
+                "SELECT state, lease_until, lease_token FROM qualification_jobs WHERE id = 1",
+            ).fetchone()
+            self.assertEqual(renewed["state"], "running")
+            self.assertEqual(renewed["lease_token"], initial_token)
+            self.assertGreater(datetime.fromisoformat(renewed["lease_until"]), initial_until)
+
+        # Worker B cannot reclaim while Worker A is healthy and renewing past the original expiry.
+        with closing(connect(self.database)) as conn:
+            self.assertIsNone(
+                crawl_batch(
+                    conn,
+                    clock=real_clock,
+                    crawler=lambda _targets, **_kw: (_ for _ in ()).throw(AssertionError("Worker B must not crawl")),
+                    lease_duration=lease_duration,
+                    heartbeat_interval=heartbeat_interval,
+                )
+            )
+
+        release.set()
+        t_a.join(timeout=5)
+        self.assertFalse(t_a.is_alive())
+        self.assertEqual(worker_result, [1])
+        self.assertEqual(calls, [[self.dir_acc]])
+        with closing(connect(self.database, read_only=True)) as conn:
+            done = conn.execute(
+                "SELECT state, lease_until, lease_token FROM qualification_jobs WHERE id = 1",
+            ).fetchone()
+            self.assertEqual((done["state"], done["lease_until"], done["lease_token"]), ("done", None, None))
+
+    def test_expired_and_stale_lease_token_cannot_renew_or_persist(self):
+        from growth_store import SqlGrowthStore
+
+        manager = self.login("manager@example.test", "/operations")
+        self.assertEqual(self.post(manager, f"/accounts/{self.dir_acc}/crawl").status_code, 303)
+
+        # 1. Expired lease cannot be revived by its previous owner even before another worker reclaims.
+        t0 = self.now
+        with closing(connect(self.database)) as conn, transaction(conn):
+            store = SqlGrowthStore(conn)
+            claimed_a = store.claim_crawl_job("token-a", t0, t0 + timedelta(seconds=10))
+            self.assertIsNotNone(claimed_a)
+            self.assertFalse(store.renew_crawl_job(1, "token-a", t0 + timedelta(seconds=11), t0 + timedelta(seconds=21)))
+            self.assertFalse(store.owns_crawl_job(1, "token-a", observed_at=t0 + timedelta(seconds=11)))
+
+            # 2. Worker B reclaims the expired job with token-b; Worker A cannot renew or recompute progress.
+            claimed_b = store.claim_crawl_job("token-b", t0 + timedelta(seconds=11), t0 + timedelta(seconds=21))
+            self.assertIsNotNone(claimed_b)
+            self.assertEqual(claimed_b["lease_token"], "token-b")
+            self.assertFalse(store.renew_crawl_job(1, "token-a", t0 + timedelta(seconds=12), t0 + timedelta(seconds=22)))
+            self.assertFalse(store.owns_crawl_job(1, "token-a", observed_at=t0 + timedelta(seconds=12)))
+            self.assertFalse(store.recompute_crawl_job_progress(1, cursor=self.dir_acc, finished_at=t0 + timedelta(seconds=12), lease_token="token-a"))
+            store.fail_crawl_job(1, "token-a", "stale failure", finished_at=t0 + timedelta(seconds=12))
+
+            row = conn.execute("SELECT state, lease_token, error FROM qualification_jobs WHERE id = 1").fetchone()
+            self.assertEqual((row["state"], row["lease_token"], row["error"]), ("running", "token-b", None))
+
+        # 3. End-to-end: Worker A loses ownership mid-crawl; heartbeat stops further crawling and A writes nothing.
+        with closing(connect(self.database)) as conn, transaction(conn):
+            conn.execute("UPDATE qualification_jobs SET state = 'queued', lease_until = NULL, lease_token = NULL WHERE id = 1")
+
+        entered = threading.Event()
+        release = threading.Event()
+        stop_observed = threading.Event()
+
+        def stale_crawler(targets, *, stop_event, **_kwargs):
+            entered.set()
+            if stop_event.wait(timeout=5):
+                stop_observed.set()
+            release.wait(timeout=5)
+            ext = extract_website_evidence([CrawlPage("https://medassoc.example", """
+                <html><body><h1>Stale Forum</h1><p>Membership of 99,999.</p></body></html>
+            """)], website_url="https://medassoc.example", observed_at=t0)
+            return [{"account_id": t["account_id"], "status": "ok", "pages_fetched": 1, "retryable": False, "error": "", **ext} for t in targets]
+
+        with closing(connect(self.database, read_only=True)) as conn:
+            members_before = conn.execute("SELECT members FROM accounts WHERE id = ?", (self.dir_acc,)).fetchone()[0]
+            audits_before = conn.execute("SELECT COUNT(*) FROM audit_events WHERE action = 'website_crawl'").fetchone()[0]
+
+        def run_stale_a():
+            with closing(connect(self.database)) as conn:
+                crawl_batch(
+                    conn,
+                    clock=lambda: datetime.now(timezone.utc),
+                    crawler=stale_crawler,
+                    lease_duration=timedelta(milliseconds=250),
+                    heartbeat_interval=timedelta(milliseconds=60),
+                )
+
+        t_a = threading.Thread(target=run_stale_a)
+        t_a.start()
+        self.assertTrue(entered.wait(timeout=5))
+
+        # Simulate Worker B stealing ownership with token-b before Worker A's next heartbeat.
+        with closing(connect(self.database)) as conn, transaction(conn):
+            future_iso = (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat(timespec="microseconds")
+            conn.execute(
+                "UPDATE qualification_jobs SET state = 'running', lease_until = ?, lease_token = 'token-b' WHERE id = 1",
+                (future_iso,),
+            )
+
+        self.assertTrue(stop_observed.wait(timeout=5))
+        release.set()
+        t_a.join(timeout=5)
+        self.assertFalse(t_a.is_alive())
+
+        with closing(connect(self.database, read_only=True)) as conn:
+            job = conn.execute("SELECT state, lease_token FROM qualification_jobs WHERE id = 1").fetchone()
+            self.assertEqual((job["state"], job["lease_token"]), ("running", "token-b"))
+            members_after = conn.execute("SELECT members FROM accounts WHERE id = ?", (self.dir_acc,)).fetchone()[0]
+            audits_after = conn.execute("SELECT COUNT(*) FROM audit_events WHERE action = 'website_crawl'").fetchone()[0]
+            self.assertEqual(members_after, members_before)
+            self.assertEqual(audits_after, audits_before)
 
 
 @unittest.skipUnless(TEST_URL, "Set CRM_TEST_POSTGRES_URL to run PostgreSQL R4-03 workflow tests.")

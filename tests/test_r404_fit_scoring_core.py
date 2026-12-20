@@ -5,7 +5,6 @@ from crm_core.fit_scoring import (
     DEFAULT_QUALIFIED_AT,
     DEFAULT_SCORING_WEIGHTS,
     FitEvidence,
-    detect_link_platform,
     evaluate_account_fit,
     merged_scoring_weights,
     score_platform_signal,
@@ -188,18 +187,6 @@ class FitScoringCoreTest(unittest.TestCase):
             validate_scoring_weights(dict(DEFAULT_SCORING_WEIGHTS, agency_multiplier=True), 40)
         with self.assertRaises(ValueError):
             validate_scoring_weights(DEFAULT_SCORING_WEIGHTS, -5)
-
-    def test_detect_link_platform_uses_config_domains(self):
-        domains = {"cvent.com": "Cvent", "swoogo.com": "Swoogo"}
-        self.assertEqual(
-            detect_link_platform(["https://events.swoogo.com/demo"], domains, "https://assoc.org"),
-            ("other_detected", "Swoogo", "https://assoc.org"),
-        )
-        self.assertEqual(
-            detect_link_platform(["https://web.cvent.com/e/1"], domains, "https://assoc.org"),
-            ("cvent", "Cvent", "https://assoc.org"),
-        )
-        self.assertIsNone(detect_link_platform(["https://facebook.com/assoc"], domains))
 
 
 if __name__ == "__main__":
