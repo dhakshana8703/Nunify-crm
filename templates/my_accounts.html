@@ -40,6 +40,13 @@
             {% endfor %}
           </select>
         </label>
+        <label>Source
+          <select name="source">
+            {% for value, text in source_options %}
+              <option value="{{ value }}"{% if source == value %} selected{% endif %}>{{ text }}</option>
+            {% endfor %}
+          </select>
+        </label>
         <label>Organization type
           <select name="org_type">
             <option value="">All types</option>
@@ -90,7 +97,7 @@
           </dl>
         </li>
       {% else %}
-        {% if sdr_list and selected == 'owned' and not (search or stage or org_type or event_window) %}
+        {% if sdr_list and selected == 'owned' and not (search or stage or org_type or event_window or (source and source != 'all')) %}
           <li class="empty-state">Ask your manager to assign your first account. It will appear here.</li>
         {% else %}
           <li class="empty-state">No accounts match these filters.</li>

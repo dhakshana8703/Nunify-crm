@@ -177,8 +177,23 @@ a.credit-badge:hover { text-decoration: underline; }
 .account-source-tags {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.35rem;
+  gap: 0.45rem 0.6rem;
   padding: 0;
   margin: 0.45rem 0 0;
   list-style: none;
+}
+
+.account-source-tag {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.35rem;
+}
+
+.account-source-tag .source-label {
+  margin-bottom: 0;
+}
+
+.source-first-seen {
+  color: var(--muted);
+  font-size: 0.8rem;
 }

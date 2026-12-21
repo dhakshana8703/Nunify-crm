@@ -18,7 +18,7 @@
               {% else %}{{ account.domain }}{% endif %}
             </p>
           {% endif %}
-          {{ source_tags(account_sources) }}
+          {{ source_tags(account_sources, show_first_seen=true) }}
         </div>
       </div>
       <dl class="account-meta">

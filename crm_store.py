@@ -51,6 +51,7 @@ CREATE TABLE IF NOT EXISTS source_records (
     review_reason TEXT,
     details_json TEXT NOT NULL,
     raw_json TEXT NOT NULL,
+    first_seen_at TEXT,
     UNIQUE (source, source_id),
     CHECK ((account_id IS NULL) = (review_reason IS NOT NULL))
 );
@@ -110,6 +111,9 @@ def initialize(database_path):
             columns = {row[1] for row in connection.execute("PRAGMA table_info(accounts)")}
             if "deleted_at" not in columns:
                 connection.execute("ALTER TABLE accounts ADD COLUMN deleted_at TEXT")
+            sr_columns = {row[1] for row in connection.execute("PRAGMA table_info(source_records)")}
+            if "first_seen_at" not in sr_columns:
+                connection.execute("ALTER TABLE source_records ADD COLUMN first_seen_at TEXT")
 
 
 def has_accounts(connection):
@@ -286,10 +290,13 @@ class SqlSeedSnapshot:
         """, (source, source_id)).fetchone()
 
     def write_record(self, record, account_id):
+        from workflow_store import timestamp
+
+        first_seen = timestamp() if account_id is not None else None
         result = self.connection.execute("""
             INSERT INTO source_records (
-                source, source_id, source_url, source_file, account_id, review_reason, details_json, raw_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                source, source_id, source_url, source_file, account_id, review_reason, details_json, raw_json, first_seen_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT (source, source_id) DO UPDATE SET
                 source_url = excluded.source_url,
                 source_file = excluded.source_file,
@@ -303,7 +310,7 @@ class SqlSeedSnapshot:
                OR source_records.raw_json IS NOT excluded.raw_json
         """, (record["source"], record["source_id"], record["source_url"], record["source_file"], account_id,
               record["reason"], json.dumps(record["details"], sort_keys=True, ensure_ascii=False),
-              json.dumps(record["raw"], sort_keys=True, ensure_ascii=False)))
+              json.dumps(record["raw"], sort_keys=True, ensure_ascii=False), first_seen))
         if result.rowcount and account_id is not None:
             self.changed_accounts.add(account_id)
         return result.rowcount

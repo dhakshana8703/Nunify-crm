@@ -377,12 +377,17 @@ def my_accounts():
         rows = [row for row in rows if row["relation"] == selected.capitalize()]
     sdr_list = is_sdr and not pool
     if sdr_list:
+        visible_sources = account_sources(db(), (row["id"] for row in rows))
         metrics = SqlMyAccountMetrics(db()).for_accounts((row["id"] for row in rows), observed)
-        rows, context = filter_my_accounts(rows, metrics, request.args, day=day, timezone_name=user["timezone"])
+        rows, context = filter_my_accounts(
+            rows, metrics, request.args, day=day, timezone_name=user["timezone"],
+            sources_by_account=visible_sources, source_options=ASSIGNMENT_SOURCES,
+        )
         context["items"], context["pagination"] = page_items(rows)
+        visible_sources = {row["id"]: visible_sources.get(row["id"], ()) for row in context["items"]}
     else:
         context = account_list(rows, pool=pool)
-    visible_sources = {} if pool else account_sources(db(), (row["id"] for row in context["items"]))
+        visible_sources = {} if pool else account_sources(db(), (row["id"] for row in context["items"]))
     return render_template("my_accounts.html", **context, selected=selected, filter=selected,
                            show_suppressed=include_suppressed, sources_by_account=visible_sources,
                            sdr_list=sdr_list, account_request_key=uuid4().hex if is_sdr else None)
@@ -445,7 +450,7 @@ def assignment():
     source = request.args.get("source", "all")
     if source not in dict(ASSIGNMENT_SOURCES):
         source = "all"
-    sources_by_account = account_sources(db())
+    sources_by_account = account_sources(db(), (row["id"] for row in rows))
     filtered_rows = assignment_rows(rows, sources_by_account, SqlWorkStore(db()).qualification_scores(),
                                     selected, source, owner, stage, organization_type)
     regions = sorted({row["region"] for row in rows if row["region"]}, key=str.casefold)

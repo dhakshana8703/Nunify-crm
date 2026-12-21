@@ -50,6 +50,7 @@ CREATE TABLE IF NOT EXISTS imported_source_evidence (
     account_id INTEGER NOT NULL REFERENCES accounts(id),
     source_url TEXT NOT NULL,
     observed_at TEXT NOT NULL,
+    first_seen_at TEXT,
     payload_json TEXT NOT NULL,
     UNIQUE (source_slug, external_id)
 );
@@ -103,6 +104,9 @@ def initialize(connection):
             connection.execute("ALTER TABLE source_runs ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0")
         if "retry_after" not in columns:
             connection.execute("ALTER TABLE source_runs ADD COLUMN retry_after TEXT")
+        evidence_columns = {row[1] for row in connection.execute("PRAGMA table_info(imported_source_evidence)")}
+        if "first_seen_at" not in evidence_columns:
+            connection.execute("ALTER TABLE imported_source_evidence ADD COLUMN first_seen_at TEXT")
     initialize_review(connection)
     initialize_file_upload(connection)
 

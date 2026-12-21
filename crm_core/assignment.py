@@ -190,6 +190,13 @@ def pool_accounts(accounts, scores):
     ]
 
 
+def matches_source_filter(sources, source):
+    return {
+        "all": True, "both": PRIMARY_SOURCES <= sources,
+        "multi": len(sources) > 1, "other": bool(sources - PRIMARY_SOURCES),
+    }.get(source, source in sources)
+
+
 def assignment_rows(accounts, sources_by_account, scores_by_account, selected, source, owner, stage, organization_type):
     visible = []
     for account in accounts:
@@ -206,11 +213,7 @@ def assignment_rows(accounts, sources_by_account, scores_by_account, selected, s
             continue
         evidence = sources_by_account.get(account["id"], ())
         sources = {item["slug"] for item in evidence}
-        matches_source = {
-            "all": True, "both": PRIMARY_SOURCES <= sources,
-            "multi": len(sources) > 1, "other": bool(sources - PRIMARY_SOURCES),
-        }.get(source, source in sources)
-        if matches_source:
+        if matches_source_filter(sources, source):
             visible.append(dict(account, evidence_labels=[item["name"] for item in evidence],
                                 fit_score=scores_by_account.get(account["id"])))
     return visible

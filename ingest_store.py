@@ -96,10 +96,11 @@ class SourceStore:
         return None
 
     def save_record(self, source, row, account_id, details):
+        first_seen = timestamp() if account_id is not None else None
         changed = self.connection.execute("""
             INSERT INTO source_records
-              (source, source_id, source_url, source_file, account_id, review_reason, details_json, raw_json)
-            VALUES (?, ?, ?, ?, ?, NULL, ?, ?)
+              (source, source_id, source_url, source_file, account_id, review_reason, details_json, raw_json, first_seen_at)
+            VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?)
             ON CONFLICT (source, source_id) DO UPDATE SET
                 source_url = excluded.source_url, source_file = excluded.source_file,
                 details_json = excluded.details_json, raw_json = excluded.raw_json
@@ -109,7 +110,7 @@ class SourceStore:
                OR source_records.raw_json <> excluded.raw_json
         """, (source, row["source_id"], row["source_url"], row["source_file"], account_id,
               json.dumps(details, sort_keys=True, ensure_ascii=False),
-              json.dumps(row["raw"], sort_keys=True, ensure_ascii=False)))
+              json.dumps(row["raw"], sort_keys=True, ensure_ascii=False), first_seen))
         if account_id is not None:
             type_changed = self._apply_classification(account_id, source)
             if changed.rowcount or type_changed:
@@ -122,12 +123,13 @@ class SourceStore:
             had_source = self.connection.execute("""
                 SELECT 1 FROM imported_source_evidence WHERE account_id = ? AND source_slug = ? LIMIT 1
             """, (account_id, source)).fetchone() is not None
+        observed = timestamp()
         self.connection.execute("""
-            INSERT INTO imported_source_evidence (source_slug, external_id, account_id, source_url, observed_at, payload_json)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT INTO imported_source_evidence (source_slug, external_id, account_id, source_url, observed_at, first_seen_at, payload_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT (source_slug, external_id) DO UPDATE SET
                 source_url = excluded.source_url, observed_at = excluded.observed_at, payload_json = excluded.payload_json
-        """, (source, source_id, account_id, source_url, timestamp(), raw))
+        """, (source, source_id, account_id, source_url, observed, observed, raw))
         try:
             decoded = json.loads(raw) if isinstance(raw, str) else {}
         except ValueError:
@@ -201,7 +203,7 @@ class SourceStore:
             VALUES (?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(source_slug, run_id, row_number) DO UPDATE SET
                 account_id = excluded.account_id, source_id = excluded.source_id,
-                sheet_name = excluded.sheet_name, observed_at = excluded.observed_at
+                sheet_name = excluded.sheet_name
         """, (account_id, source_slug, source_id, run_id, row_number, sheet_name, observed))
 
         mapping = payload.get("_upload_mapping", {})
@@ -272,7 +274,7 @@ class FileUploadPreviewStore(SourceStore):
 
 
 def account_sources(connection, account_ids=None):
-    """Return the registered sources with linked evidence for each account."""
+    """Return distinct registered sources with earliest recorded first-seen timestamp per account."""
     account_filter = ""
     parameters = ()
     if account_ids is not None:
@@ -283,16 +285,17 @@ def account_sources(connection, account_ids=None):
         account_filter = f"WHERE evidence.account_id IN ({placeholders})"
     rows = connection.execute(f"""
         WITH linked_sources AS (
-            SELECT account_id, source AS slug FROM source_records WHERE account_id IS NOT NULL
-            UNION
-            SELECT account_id, source_slug FROM imported_source_evidence
-            UNION
-            SELECT account_id, source_slug FROM account_sources
+            SELECT account_id, source AS slug, first_seen_at FROM source_records WHERE account_id IS NOT NULL
+            UNION ALL
+            SELECT account_id, source_slug AS slug, first_seen_at FROM imported_source_evidence
+            UNION ALL
+            SELECT account_id, source_slug AS slug, observed_at AS first_seen_at FROM account_sources
         )
-        SELECT evidence.account_id, source.slug, source.name
+        SELECT evidence.account_id, source.slug, source.name, MIN(evidence.first_seen_at) AS first_seen_at
         FROM linked_sources evidence
         JOIN ingest_sources source ON source.slug = evidence.slug
         {account_filter}
+        GROUP BY evidence.account_id, source.slug, source.name
         ORDER BY evidence.account_id, source.name COLLATE NOCASE, source.slug
     """, parameters)
     sources = {}

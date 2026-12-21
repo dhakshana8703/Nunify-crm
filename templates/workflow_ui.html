@@ -29,10 +29,21 @@
   {% endif %}
 {%- endmacro %}
 
-{% macro source_tags(sources) -%}
+{% macro source_tags(sources, show_first_seen=false) -%}
   {% if sources %}
     <ul class="account-source-tags" aria-label="Account sources">
-      {% for source in sources %}<li class="source-label">{{ source.name }}</li>{% endfor %}
+      {% for source in sources %}
+        <li class="account-source-tag">
+          <span class="source-label">{{ source.name }}</span>
+          {% if show_first_seen %}
+            {% if source.first_seen_at %}
+              <small class="source-first-seen">First seen <time datetime="{{ source.first_seen_at }}">{{ (source.first_seen_at|string)[:10] }}</time></small>
+            {% else %}
+              <small class="source-first-seen">First seen unavailable</small>
+            {% endif %}
+          {% endif %}
+        </li>
+      {% endfor %}
     </ul>
   {% endif %}
 {%- endmacro %}

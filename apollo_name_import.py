@@ -65,10 +65,11 @@ def _cache_evidence(row):
 
 def _save_evidence(connection, evidence):
     connection.execute("""
-        INSERT INTO imported_source_evidence (source_slug, external_id, account_id, source_url, observed_at, payload_json)
-        VALUES (?, ?, ?, ?, ?, ?)
+        INSERT INTO imported_source_evidence (source_slug, external_id, account_id, source_url, observed_at, first_seen_at, payload_json)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
     """, (APOLLO_SOURCE_SLUG, evidence["external_id"], evidence["account_id"], evidence["source_url"],
-          evidence["observed_at"], json.dumps(evidence["payload"], ensure_ascii=False, sort_keys=True)))
+          evidence["observed_at"], evidence["observed_at"],
+          json.dumps(evidence["payload"], ensure_ascii=False, sort_keys=True)))
 
 
 def import_saved_apollo_names(connection, cache_path, *, apply=False, admin=None):
