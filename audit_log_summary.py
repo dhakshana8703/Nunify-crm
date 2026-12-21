@@ -38,6 +38,8 @@ FALLBACK = {
     "classification_backfill_run": "Ran account type classification.",
     "classification_confirmed": "Confirmed the account organization type classification.",
     "organization_type_changed": "Updated the organization type.",
+    "enrichment_auto_queued": "Queued an automatic free Apollo contact search.",
+    "enrichment_approved": "Approved a free Apollo contact search.",
 }
 
 SETTING_NAMES = {

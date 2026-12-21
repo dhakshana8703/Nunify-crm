@@ -14,8 +14,8 @@ import workflow_store
 from account_facts_store import initialize_account_facts, refresh_daily_account_facts
 from account_classification_store import initialize_classification
 from crm_core.growth import (
-    CRAWL_BATCH_SIZE, QUALIFICATION_BATCH_SIZE, enrich_next, run_nightly_fit_recalculation, run_qualification_batch,
-    run_website_crawl_batch, score_qualification,
+    CRAWL_BATCH_SIZE, QUALIFICATION_BATCH_SIZE, enrich_next, queue_eligible_auto_searches,
+    run_nightly_fit_recalculation, run_qualification_batch, run_website_crawl_batch, score_qualification,
 )
 from crm_core.handoffs import deliver_pending_handoff
 from website_crawler import crawl_batch_targets
@@ -48,6 +48,9 @@ def run_pass(connection, cvent_dir, directory_dir, *, connectors=None, apollo=No
     if simulate_handoffs and mail is None and not send_handoff_email:
         delivery = OfflineAEProvider(connection)
     handoff = deliver_pending_handoff(handoffs, delivery, clock=clock) if delivery else None
+    if apollo is not None and getattr(apollo, "requires_confirmation", False) is True:
+        with growth.atomic():
+            queue_eligible_auto_searches(growth, observed=clock())
     credit = enrich_next(growth, apollo if apollo is not None else OfflineApollo(), clock=clock)
     sources = process_source_run(connection, cvent_dir=cvent_dir, directory_dir=directory_dir, connectors=connectors,
                                  clock=clock)

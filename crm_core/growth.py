@@ -50,7 +50,77 @@ DEFAULT_RULES = {
     "persona_titles": {"association": "Director of Meetings", "corporate": "Head of Events",
                        "agency": "Head of Production", "organizer": "Event Director",
                        "university": "Director of Conferences", "other": "Event Lead"},
+    "persona_tiers": {
+        "association": {
+            "P1": ["Executive Director", "CEO", "Chief Executive Officer", "VP of Meetings and Events",
+                   "Director of Meetings and Events", "Director of Meetings", "VP Education",
+                   "VP of Education", "VP Conferences", "VP of Conferences"],
+            "P2": ["Meetings Manager", "Conference Manager", "Registration Manager", "Membership Director"],
+        },
+        "corporate": {
+            "P1": ["CMO", "Chief Marketing Officer", "VP Events", "VP of Events", "Head of Events",
+                   "VP Marketing", "VP of Marketing", "Head of Field Marketing"],
+            "P2": ["Event Manager", "Event Marketing Manager", "Marketing Ops"],
+        },
+        "agency": {
+            "P1": ["Founder", "MD", "Managing Director", "Head of Production", "Client Services Director"],
+            "P2": ["Senior Producer", "Event Technology Manager"],
+        },
+        "organizer": {
+            "P1": ["CEO", "Chief Executive Officer", "Event Director", "Head of Operations"],
+            "P2": ["Registration Manager", "Ops Manager", "Operations Manager", "Exhibitor Sales Manager"],
+        },
+        "university": {
+            "P1": ["Director of Conferences", "Director of Events", "Continuing Education Director"],
+            "P2": ["Event Coordinator"],
+        },
+        "other": {
+            "P1": ["Event Lead", "Head of Events", "Event Director", "Director of Meetings and Events",
+                   "Director of Conferences"],
+            "P2": ["Meetings Manager", "Conference Manager", "Event Manager", "Event Coordinator"],
+        },
+    },
 }
+
+
+def merged_persona_tiers(raw=None):
+    merged = {
+        org: {"P1": list(tiers["P1"]), "P2": list(tiers["P2"])}
+        for org, tiers in DEFAULT_RULES["persona_tiers"].items()
+    }
+    if isinstance(raw, dict):
+        for org in merged:
+            entry = raw.get(org)
+            if not isinstance(entry, dict):
+                continue
+            for tier in ("P1", "P2"):
+                items = entry.get(tier)
+                if isinstance(items, (list, tuple)):
+                    cleaned = list(dict.fromkeys(str(item).strip() for item in items if str(item).strip()))
+                    merged[org][tier] = cleaned
+    return merged
+
+
+def ordered_persona_titles(config, org_type):
+    tiers = merged_persona_tiers((config or {}).get("persona_tiers"))
+    key = (org_type or "").strip().casefold()
+    entry = tiers[key] if key in tiers else tiers["other"]
+    p1 = tuple(entry["P1"])
+    p2 = tuple(entry["P2"])
+    combined = tuple(dict.fromkeys((*p1, *p2)))[:99]
+    return combined, p1, p2
+
+
+def classify_candidate_persona(title, config, org_type):
+    text = (title or "").strip().casefold()
+    if not text:
+        return "P2"
+    _combined, p1, p2 = ordered_persona_titles(config, org_type)
+    if any(term.casefold() in text for term in p1 if term.strip()):
+        return "P1"
+    if any(term.casefold() in text for term in p2 if term.strip()):
+        return "P2"
+    return "P2"
 
 
 def merged_qualification_rules(raw=None):
@@ -58,6 +128,7 @@ def merged_qualification_rules(raw=None):
     if isinstance(raw, dict):
         merged.update({k: v for k, v in raw.items() if k in DEFAULT_RULES})
     merged["scoring_weights"] = merged_scoring_weights(merged.get("scoring_weights"))
+    merged["persona_tiers"] = merged_persona_tiers(merged.get("persona_tiers"))
     q_at = merged.get("qualified_at")
     merged["qualified_at"] = q_at if isinstance(q_at, int) and not isinstance(q_at, bool) else DEFAULT_QUALIFIED_AT
     ver = merged.get("rules_version")
@@ -155,7 +226,7 @@ class GrowthStore(Protocol):
     def owns_credit_job(self, job_id, token): ...
     def charge_credit(self, job, observed, credits=1, *, confirmed=False): ...
     def save_unlocked_email(self, person_id, email, *, verified=True, name=None): ...
-    def save_enriched_contact(self, account_id, name, title, *, apollo_person_id=None): ...
+    def save_enriched_contact(self, account_id, name, title, *, apollo_person_id=None, persona="P1"): ...
     def complete_credit_job(self, job_id, note=None): ...
     def fail_credit_job(self, job_id, token, reason): ...
     def credit_job(self, job_id): ...
@@ -841,6 +912,99 @@ def retry_enrichment(store: GrowthStore, user, job_id, observed):
     store.audit(user["id"], job["account_id"], "credit_retry", {"job_id": job_id}, observed)
 
 
+def queue_eligible_auto_searches(store: GrowthStore, *, observed, limit=None):
+    """Queue free Apollo people_search jobs for score >= auto_at accounts within daily_auto_budget."""
+    config = merged_qualification_rules(store.rules())
+    if not config.get("auto_enabled"):
+        return []
+    budget_day = utc_day(observed)
+    remaining = max(0, int(config["daily_auto_budget"]) - store.auto_usage(budget_day))
+    if limit is not None:
+        remaining = min(remaining, max(0, int(limit)))
+    if remaining <= 0:
+        return []
+    actor = store.default_auto_actor()
+    if actor is None:
+        return []
+    queued = []
+    for candidate in store.auto_enrichment_candidates(config):
+        if len(queued) >= remaining:
+            break
+        account_id = candidate["account_id"]
+        domain = (candidate.get("root_domain") or candidate.get("domain") or "").strip()
+        if not root_domain(domain) or is_platform_domain(domain):
+            continue
+        if store.restriction_for(account_id):
+            continue
+        if store.has_credit_job(account_id, "people_search", None):
+            continue
+        account = store.account(account_id, observed.date().isoformat())
+        if account is None:
+            continue
+        if queue_enrichment(store, account, None, actor, observed=observed, auto=True):
+            store.audit(
+                actor["id"],
+                account_id,
+                "enrichment_auto_queued",
+                {"score": candidate["score"], "action": "people_search", "auto_at": config["auto_at"]},
+                observed,
+            )
+            queued.append(account_id)
+    return queued
+
+
+def approve_enrichment_batch(store: GrowthStore, user, account_ids, *, observed):
+    """Approve one or more mid-score/override accounts for a free Apollo contact search."""
+    if user["role"] not in STAFF:
+        raise GrowthRestricted()
+    unique_ids = []
+    for raw in account_ids:
+        try:
+            parsed = int(raw)
+        except (TypeError, ValueError):
+            continue
+        if parsed > 0 and parsed not in unique_ids:
+            unique_ids.append(parsed)
+    if not unique_ids:
+        raise GrowthInvalid("Select at least one account to approve for contact search.")
+    config = merged_qualification_rules(store.rules())
+    approved = []
+    skipped = []
+    day = local_day(user, observed).isoformat()
+    for account_id in unique_ids:
+        account = store.account(account_id, day)
+        if account is None:
+            skipped.append((account_id, "Account not found."))
+            continue
+        if store.restriction_for(account_id):
+            skipped.append((account_id, "Blocked by suppression."))
+            continue
+        domain = (account.get("root_domain") or account.get("domain") or "").strip()
+        if not root_domain(domain) or is_platform_domain(domain):
+            skipped.append((account_id, "Needs a verified company domain."))
+            continue
+        qualification = store.qualification(account_id)
+        if not fit_satisfies(qualification, config):
+            skipped.append((account_id, "Account is not qualified."))
+            continue
+        if store.has_credit_job(account_id, "people_search", None):
+            skipped.append((account_id, "Search already queued or completed."))
+            continue
+        if queue_enrichment(store, account, None, user, observed=observed, auto=False, manual_request=False):
+            store.audit(
+                user["id"],
+                account_id,
+                "enrichment_approved",
+                {"score": qualification["score"], "action": "people_search",
+                 "override": qualification["override"]},
+                observed,
+            )
+            approved.append(account_id)
+        else:
+            skipped.append((account_id, "Search already queued or completed."))
+    return {"approved": approved, "skipped": skipped}
+
+
 def select_credit_job(store: GrowthStore, observed, *, live=False, job_id=None):
     config = store.rules()
     for row in store.claimable_credit_jobs(observed, job_id=job_id):
@@ -851,7 +1015,8 @@ def select_credit_job(store: GrowthStore, observed, *, live=False, job_id=None):
         if not live and job["person_id"] and (job["apollo_person_id"] or job["person_origin"] != "apollo_offline"):
             continue
         actor_day = local_day(job, observed).isoformat()
-        if job["role"] == "sdr":
+        is_free_auto_search = bool(job["auto"]) and job["action"] == "people_search" and job["person_id"] is None
+        if job["role"] == "sdr" and not is_free_auto_search:
             # A job from yesterday has no reservation in today's budget.
             reserved_job_id = job["id"] if actor_day == job["on_day"] else None
             used = store.credit_usage(job["actor_id"], actor_day, reserved_job_id=reserved_job_id)
@@ -888,12 +1053,21 @@ def enrich_next(store: GrowthStore, provider: EnrichmentProvider, *, clock, job_
         if restriction:
             store.hold_credit_job(job_id, f"Suppression blocked provider delivery ({restriction}).")
             return job_id
-        titles = store.rules()["persona_titles"]
+        config = merged_qualification_rules(store.rules())
+        qualification = store.qualification(account_id)
+        if not fit_satisfies(qualification, config, suppressed=False):
+            store.hold_credit_job(job_id, "Account is no longer qualified for enrichment.")
+            return job_id
+        titles = config["persona_titles"]
         organization_type = job["organization_type"].casefold()
         persona = organization_type if organization_type in titles else "other"
         job["title"] = titles[persona]
-        if live and not person_id and persona in APOLLO_PERSONA_TITLES and job["title"] == DEFAULT_RULES["persona_titles"][persona]:
-            job["titles"] = APOLLO_PERSONA_TITLES[persona]
+        if live and not person_id:
+            combined_titles, _p1_titles, _p2_titles = ordered_persona_titles(config, persona)
+            if combined_titles:
+                job["titles"] = combined_titles
+            elif persona in APOLLO_PERSONA_TITLES and job["title"] == DEFAULT_RULES["persona_titles"][persona]:
+                job["titles"] = APOLLO_PERSONA_TITLES[persona]
         job["domain"] = account["root_domain"] or account["domain"]
         if live and (not root_domain(job["domain"]) or is_platform_domain(job["domain"])):
             store.hold_credit_job(job_id, "Apollo requires a verified organization domain.")
@@ -938,7 +1112,7 @@ def enrich_next(store: GrowthStore, provider: EnrichmentProvider, *, clock, job_
                     return job_id
                 note = _save_unlock(store, account_id, person_id, result, live=live)
             else:
-                note = _save_search(store, account_id, result, live=live)
+                note = _save_search(store, account_id, result, live=live, config=config, org_type=organization_type)
             store.complete_credit_job(job_id, note)
     except Exception as error:
         with store.atomic():
@@ -973,7 +1147,7 @@ def _save_unlock(store, account_id, person_id, result, *, live):
     store.save_unlocked_email(person_id, result["email"], verified=verified, name=name)
 
 
-def _save_search(store, account_id, result, *, live):
+def _save_search(store, account_id, result, *, live, config=None, org_type="other"):
     # A page from Apollo, or a single candidate from an existing provider adapter.
     _record_organization_industry(store, account_id, result)
     candidates = result.get("candidates")
@@ -989,7 +1163,8 @@ def _save_search(store, account_id, result, *, live):
         name, title = candidate["name"], candidate["title"]
         if not isinstance(name, str) or not name.strip() or not isinstance(title, str):
             raise GrowthInvalid("The enrichment provider returned an invalid contact.")
-        if store.save_enriched_contact(account_id, name, title, apollo_person_id=provider_id):
+        persona = classify_candidate_persona(title, config, org_type) if config is not None else "P1"
+        if store.save_enriched_contact(account_id, name, title, apollo_person_id=provider_id, persona=persona):
             matched = True
     if not matched:
         return "Apollo returned candidates, but none could be safely linked to this account."
@@ -1019,6 +1194,7 @@ def change_qualification_rules(
     *,
     weights_input=None,
     qualified_at_input=None,
+    persona_tiers_input=None,
     planning=(4, 9),
 ):
     require_admin(user)
@@ -1065,6 +1241,20 @@ def change_qualification_rules(
         daily_auto_budget=budget,
         auto_enabled=enabled,
     )
+    if isinstance(persona_tiers_input, dict) and persona_tiers_input:
+        persona_tiers = merged_persona_tiers(previous.get("persona_tiers"))
+        for org in persona_tiers:
+            if org not in persona_tiers_input:
+                continue
+            for tier in ("P1", "P2"):
+                raw_text = persona_tiers_input[org].get(tier)
+                if raw_text is None:
+                    continue
+                entries = [item.strip() for item in str(raw_text).split(",") if item.strip()]
+                if len(entries) > 50 or any(len(item) > 80 for item in entries):
+                    raise GrowthInvalid(f"Enter valid {org.title()} {tier} titles (max 50 entries, 80 chars each).")
+                persona_tiers[org][tier] = list(dict.fromkeys(entries))
+        updated["persona_tiers"] = persona_tiers
     before = {key: previous[key] for key in updated}
     config = dict(previous, **updated, rules_version=rules_version)
     store.save_rules(config)

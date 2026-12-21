@@ -97,6 +97,7 @@ ROUTE_POLICIES = {
         "POST /operations/qualification-jobs/<int:job_id>/retry",
         "POST /operations/crawl-jobs",
         "POST /operations/crawl-jobs/<int:job_id>/retry",
+        "POST /operations/enrichment-approvals",
         "POST /operations/credits/<int:job_id>/retry",
         "POST /accounts/<int:account_id>/crawl",
         "POST /accounts/<int:account_id>/qualification-override",
@@ -393,6 +394,7 @@ class RoutePermissionsTest(unittest.TestCase):
                                                   "reason": "opt_out"}),
             ("manager", "sdr", "/operations/crawl-jobs", {"scope": "all"}),
             ("manager", "sdr", "/operations/crawl-jobs/1/retry", {}),
+            ("manager", "sdr", "/operations/enrichment-approvals", {"account_ids": [self.account_id]}),
             ("manager", "sdr", f"/accounts/{self.account_id}/crawl", {}),
             ("manager", "sdr", f"/assignment/{self.account_id}", {"owner_id": peer_id, "revision": revision}),
         )

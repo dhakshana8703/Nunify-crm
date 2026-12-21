@@ -176,12 +176,50 @@
         {% for weight_key, weight_label in weight_labels %}
           <label>{{ weight_label }} <input type="number" name="weight_{{ weight_key }}" min="0" max="500" value="{{ config.scoring_weights[weight_key] }}" required></label>
         {% endfor %}
-        <label>Daily automatic credit budget <input type="number" name="daily_auto_budget" min="0" value="{{ config.daily_auto_budget }}" required></label>
-        <label><input type="checkbox" name="auto_enabled" value="1"{% if config.auto_enabled %} checked{% endif %}> Queue eligible demo searches automatically on qualification</label>
+        <label>Daily automatic search budget (companies/day) <input type="number" name="daily_auto_budget" min="0" value="{{ config.daily_auto_budget }}" required></label>
+        <label><input type="checkbox" name="auto_enabled" value="1"{% if config.auto_enabled %} checked{% endif %}> Queue free Apollo contact searches automatically at score {{ config.auto_at }}+</label>
+        <details class="event-details">
+          <summary>Apollo P1 and P2 persona titles</summary>
+          {% for org, tiers in config.persona_tiers.items() %}
+            <fieldset>
+              <legend>{{ org|capitalize }}</legend>
+              <label>P1 decision-makers (comma separated) <input name="persona_{{ org }}_p1" value="{{ tiers.P1|join(', ') }}"></label>
+              <label>P2 operational contacts (comma separated) <input name="persona_{{ org }}_p2" value="{{ tiers.P2|join(', ') }}"></label>
+            </fieldset>
+          {% endfor %}
+        </details>
         <button type="submit">Save settings</button>
       </form>
     </section>
   {% endif %}
+  <section class="source-panel workflow-panel" aria-labelledby="enrichment-approvals-heading">
+    <header class="panel-header">
+      <h2 id="enrichment-approvals-heading">Enrichment approvals ({{ approval_candidates|length }})</h2>
+    </header>
+    <div class="workflow-panel-body">
+      <p>Accounts scoring {{ config.qualified_at }}-{{ config.auto_at - 1 }} (or Manager-overridden below {{ config.auto_at }}) require explicit approval before Apollo search. Approving queues a free contact search only; email unlocks remain a separate action. Daily auto-search usage today: {{ auto_usage_today }} of {{ config.daily_auto_budget }} companies.</p>
+      {% if approval_candidates %}
+        <form class="workflow-form" method="post" action="{{ url_for('growth_ops.approve_enrichment') }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <ul class="workflow-list">
+            {% for cand in approval_candidates %}
+              <li>
+                <label class="workflow-checkbox">
+                  <input type="checkbox" name="account_ids" value="{{ cand.account_id }}">
+                  <a class="text-link" href="{{ url_for('account_detail', account_id=cand.account_id) }}">{{ cand.name }}</a>
+                  - {{ cand.score }} points · {{ cand.organization_type }} · {{ 'Assigned to ' ~ cand.owner_name if cand.owner_id else 'Unassigned' }}{% if cand.override == 1 %} · Manager override{% endif %}
+                </label>
+                <button class="button button-small" type="submit" name="account_id" value="{{ cand.account_id }}">Approve search</button>
+              </li>
+            {% endfor %}
+          </ul>
+          <button class="button button-primary" type="submit">Approve selected searches</button>
+        </form>
+      {% else %}
+        <p>No accounts are waiting for enrichment approval.</p>
+      {% endif %}
+    </div>
+  </section>
   <section class="source-panel workflow-panel">
     <header class="panel-header"><h2>Enrichment queue</h2></header>
     <form class="workflow-filters" method="get">

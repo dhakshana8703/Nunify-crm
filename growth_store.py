@@ -1280,7 +1280,80 @@ class SqlGrowthStore:
     def save_apollo_industry(self, account_id, industry):
         SqlAccountClassificationStore(self.connection).update_apollo_industry(account_id, industry)
 
-    def save_enriched_contact(self, account_id, name, title, *, apollo_person_id=None):
+    def default_auto_actor(self):
+        row = self.connection.execute(
+            "SELECT id, name, role, timezone FROM users WHERE role = 'admin' AND active = 1 ORDER BY id LIMIT 1",
+        ).fetchone()
+        return dict(row) if row is not None else None
+
+    def auto_enrichment_candidates(self, config):
+        merge_guard = (
+            "AND NOT EXISTS (SELECT 1 FROM account_merges m WHERE m.from_id = a.id)"
+            if self._has_table("account_merges")
+            else ""
+        )
+        suppressed_guard = (
+            "AND NOT a.suppressed"
+            if "suppressed" in self._table_columns("accounts")
+            else ""
+        )
+        rows = self.connection.execute(f"""
+            SELECT a.id AS account_id, a.name, a.domain, a.root_domain, a.organization_type,
+                   q.score, q.override, w.owner_id, COALESCE(w.stage, 'discovered') AS stage
+            FROM qualifications q
+            JOIN accounts a ON a.id = q.account_id AND a.deleted_at IS NULL
+            LEFT JOIN account_work w ON w.account_id = a.id
+            WHERE q.score >= ?
+              AND (q.override IS NULL OR q.override = 1)
+              AND TRIM(COALESCE(a.domain, '')) <> ''
+              {merge_guard}
+              {suppressed_guard}
+              AND NOT EXISTS (
+                  SELECT 1 FROM credit_jobs j
+                  WHERE j.account_id = a.id AND j.action = 'people_search' AND j.person_id IS NULL
+                    AND (j.state IN ('queued', 'processing', 'failed', 'done')
+                         OR EXISTS (SELECT 1 FROM credit_ledger l WHERE l.job_id = j.id))
+              )
+            ORDER BY q.score DESC, a.id
+        """, (int(config["auto_at"]),)).fetchall()
+        return [dict(row) for row in rows]
+
+    def enrichment_approval_candidates(self, config):
+        merge_guard = (
+            "AND NOT EXISTS (SELECT 1 FROM account_merges m WHERE m.from_id = a.id)"
+            if self._has_table("account_merges")
+            else ""
+        )
+        suppressed_guard = (
+            "AND NOT a.suppressed"
+            if "suppressed" in self._table_columns("accounts")
+            else ""
+        )
+        rows = self.connection.execute(f"""
+            SELECT a.id AS account_id, a.name, a.domain, a.root_domain, a.organization_type,
+                   q.score, q.override, w.owner_id, u.name AS owner_name,
+                   COALESCE(w.stage, 'discovered') AS stage
+            FROM qualifications q
+            JOIN accounts a ON a.id = q.account_id AND a.deleted_at IS NULL
+            LEFT JOIN account_work w ON w.account_id = a.id
+            LEFT JOIN users u ON u.id = w.owner_id
+            WHERE q.score < ?
+              AND (q.override = 1 OR (q.override IS NULL AND q.score >= ?))
+              AND TRIM(COALESCE(a.domain, '')) <> ''
+              {merge_guard}
+              {suppressed_guard}
+              AND NOT EXISTS (
+                  SELECT 1 FROM credit_jobs j
+                  WHERE j.account_id = a.id AND j.action = 'people_search' AND j.person_id IS NULL
+                    AND (j.state IN ('queued', 'processing', 'failed', 'done')
+                         OR EXISTS (SELECT 1 FROM credit_ledger l WHERE l.job_id = j.id))
+              )
+            ORDER BY q.score DESC, a.name, a.id
+        """, (int(config["auto_at"]), int(config["qualified_at"]))).fetchall()
+        return [dict(row) for row in rows]
+
+    def save_enriched_contact(self, account_id, name, title, *, apollo_person_id=None, persona="P1"):
+        tier = persona if persona in {"P1", "P2"} else "P2"
         if apollo_person_id:
             matches = self._apollo_identities("? IN (i.apollo_person_id, i.imported_id)", (apollo_person_id,))
             if matches:
@@ -1293,8 +1366,8 @@ class SqlGrowthStore:
                 return True
         self.connection.execute("""
             INSERT INTO people(account_id, name, title, persona, origin, apollo_person_id)
-            VALUES (?, ?, ?, 'P1', ?, ?)
-        """, (account_id, name, title, "apollo" if apollo_person_id else "apollo_offline", apollo_person_id))
+            VALUES (?, ?, ?, ?, ?, ?)
+        """, (account_id, name, title, tier, "apollo" if apollo_person_id else "apollo_offline", apollo_person_id))
         return True
 
     def unlock_jobs(self, account_id):

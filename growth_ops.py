@@ -10,12 +10,12 @@ from flask import Blueprint, Response, abort, current_app, flash, redirect, rend
 from crm_core.growth import (
     CRAWL_BATCH_SIZE, DEFAULT_RULES, QUALIFICATION_BATCH_SIZE, QUALIFICATION_SCOPES, WEBSITE_CRAWL_KIND,
     WEIGHT_LABELS, GrowthConflict, GrowthInvalid, GrowthMissing, GrowthRestricted, account_credit_access,
-    add_suppression_rules, audited_source_report, change_daily_quota, change_qualification_rules,
-    enrich_next, fit_satisfies, local_day, queue_enrichment, queue_qualification_job,
-    queue_single_account_crawl, queue_website_crawl_job, remove_suppression_rule, request_enrichment,
-    require_admin, retry_enrichment, retry_qualification_job, retry_website_crawl_job,
+    add_suppression_rules, approve_enrichment_batch, audited_source_report, change_daily_quota,
+    change_qualification_rules, enrich_next, fit_satisfies, local_day, queue_enrichment,
+    queue_qualification_job, queue_single_account_crawl, queue_website_crawl_job, remove_suppression_rule,
+    request_enrichment, require_admin, retry_enrichment, retry_qualification_job, retry_website_crawl_job,
     run_nightly_fit_recalculation, run_qualification_batch, run_website_crawl_batch, repeatable_search_id,
-    score_qualification, select_credit_job, set_qualification_override, unlock_unavailable,
+    score_qualification, select_credit_job, set_qualification_override, unlock_unavailable, utc_day,
 )
 from crm_core.hubspot_delivery import SafeHubSpotFailure
 from crm_core.hubspot_sync import sync_hubspot_suppression
@@ -213,19 +213,43 @@ def index():
                 single_crawl_jobs.append(job)
             else:
                 crawl_jobs.append(job)
+    config = store.rules()
     return render_template(
         "operations.html", **context, selected=selected, workload=store.workload(observed),
         apollo=apollo_web_status(),
         last_worker_pass=last_pass(connection),
-        coverage=store.coverage(local_day(viewer, observed).isoformat()), config=store.rules(),
+        coverage=store.coverage(local_day(viewer, observed).isoformat()), config=config,
         funnel=store.source_funnel(viewer["id"] if viewer["role"] == "manager" else None),
         qualification_jobs=scoring_jobs,
         crawl_jobs=crawl_jobs,
         single_crawl_jobs=single_crawl_jobs,
         weight_labels=WEIGHT_LABELS,
+        approval_candidates=store.enrichment_approval_candidates(config),
+        auto_usage_today=store.auto_usage(utc_day(observed)),
         nightly_fit_status=store.nightly_recalculation_state(),
         qualification_scopes=QUALIFICATION_SCOPES, qualification_active=bool(store.any_active_qualification_job()),
     )
+
+
+@bp.post("/operations/enrichment-approvals")
+def approve_enrichment():
+    connection = db()
+    store = SqlGrowthStore(connection)
+    single_id = request.form.get("account_id")
+    account_ids = [single_id] if single_id else request.form.getlist("account_ids")
+    with _errors(), store.atomic():
+        user = staff_required(connection=connection)
+        result = approve_enrichment_batch(store, user, account_ids, observed=now())
+    approved_count = len(result["approved"])
+    skipped_count = len(result["skipped"])
+    if approved_count:
+        message = f"Approved {approved_count} account(s) for free Apollo contact search."
+        if skipped_count:
+            message += f" Skipped {skipped_count}."
+        flash(message, "success")
+    else:
+        flash(f"No searches queued ({skipped_count} skipped).", "error")
+    return redirect(url_for("growth_ops.index"), code=303)
 
 
 @bp.post("/operations/qualification-jobs")
@@ -357,7 +381,7 @@ def enrich(account_id):
     store = SqlGrowthStore(connection)
     with _errors(), store.atomic():
         user = current_user_for_write(connection)
-        account = account_required(account_id, write=True)
+        account = account_required(account_id, write=user["role"] == "sdr")
         provider = web_enrichment_provider(person_id)
         if previous_search_id is not None and provider is None:
             abort(403, "Apollo must be configured to repeat a search.")
@@ -404,13 +428,24 @@ def edit_rules():
         if has_weight_fields else None
     )
     qualified_at_input = request.form.get("qualified_at") if has_weight_fields else None
+    persona_tiers_input = {}
+    for org in DEFAULT_RULES["persona_tiers"]:
+        p1_key = f"persona_{org}_p1"
+        p2_key = f"persona_{org}_p2"
+        if p1_key in request.form or p2_key in request.form:
+            persona_tiers_input[org] = {}
+            if p1_key in request.form:
+                persona_tiers_input[org]["P1"] = request.form.get(p1_key, "")
+            if p2_key in request.form:
+                persona_tiers_input[org]["P2"] = request.form.get(p2_key, "")
     planning = (current_app.config["PLANNING_MONTHS_MIN"], current_app.config["PLANNING_MONTHS_MAX"])
     with _errors(), store.atomic():
         user = admin(connection=connection)
         change_qualification_rules(
             store, user, request.form.get("terms", ""), request.form.get("platform_domains", ""),
             request.form.get("daily_auto_budget", "0"), request.form.get("auto_enabled") == "1", now(),
-            weights_input=weights_input, qualified_at_input=qualified_at_input, planning=planning,
+            weights_input=weights_input, qualified_at_input=qualified_at_input,
+            persona_tiers_input=persona_tiers_input or None, planning=planning,
         )
     flash("Qualification settings saved.", "success")
     return redirect(url_for("growth_ops.index"), code=303)
