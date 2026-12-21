@@ -165,3 +165,72 @@ class ScraperIngestTest(unittest.TestCase):
             self.assertEqual([row["status_code"] for row in rows], [201, 200, 429, 201, 401])
             self.assertIsNone(rows[-1]["credential_hash"])
             self.assertTrue(all(self.key != row["credential_hash"] for row in rows))
+
+    def test_root_domain_dedup_limits_revocation_defaults_policy_and_sources_card(self):
+        # 1. Cross-source key is rejected; batch above 1,000 is rejected with 400.
+        other_key = self.create_key("other-ext")
+        self.assertEqual(self.api(body={"idempotency_key": "wrong-key"}, slug="partner", key=other_key).status_code, 401)
+        run = self.open_run("dedup-run")
+        oversized = [{"name": f"Org {i}", "domain": f"o{i}.test"} for i in range(1001)]
+        self.assertEqual(self.api(run + "/records", body={"idempotency_key": "too-big", "records": oversized}).status_code, 400)
+
+        # 2. Same normalized name on root + subdomain deduplicates; distinct org name on subdomain stays separate.
+        self.assertEqual(self.api(run + "/records", body={
+            "idempotency_key": "b1", "batch_number": 1,
+            "records": [
+                {"name": "Alpha Trade Association", "website": "https://alpha.test", "type": "National",
+                 "member_count": "2,000-4,999", "category": "Engineering"},
+                {"name": "Alpha Regional Chapter", "website": "https://chapter.alpha.test", "type": "Local",
+                 "member_count": "500", "category": "Engineering"},
+            ],
+        }).status_code, 201)
+        self.assertEqual(self.api(run + "/records", body={
+            "idempotency_key": "b2", "batch_number": 2,
+            "records": [
+                {"name": "Alpha Trade Association", "website": "https://events.alpha.test", "type": "National",
+                 "member_count": "5,000-9,999", "category": "Engineering"},
+                {"name": "Beta Club", "website": "https://beta.test", "type": "National",
+                 "member_count": "3,000", "category": "Social Club"},
+            ],
+        }).status_code, 201)
+        completed = self.api(run + "/complete", body={"expected_batches": 2})
+        self.assertEqual((completed.status_code, completed.json["staged_records"]), (202, 3))
+        source_run_id = completed.json["source_run_id"]
+
+        # 3. Saved source template defaults and optional promotion policy apply during promotion.
+        with closing(connect(self.database)) as conn, conn:
+            admin_id = conn.execute("SELECT id FROM users WHERE email = 'admin@example.test'").fetchone()[0]
+            conn.execute(
+                "INSERT INTO source_upload_templates(source_slug, template_name, mapping_json, defaults_json, keep_columns_json, updated_by, updated_at) "
+                "VALUES ('partner', 'Partner defaults', '{}', ?, '[]', ?, '2026-12-21T00:00:00+00:00')",
+                (json.dumps({"organization_type": "Association", "region": "US"}), admin_id),
+            )
+            conn.execute(
+                "INSERT INTO source_promotion_policies(source_slug, policy_json) VALUES ('partner', ?)",
+                (json.dumps({"types": ["National"], "min_members": 1000, "include": ["engineering"], "exclude": ["club"]}),),
+            )
+        self.assertEqual(self.admin.post(f"/sources/runs/{source_run_id}/queue", data={"csrf_token": self.token(self.admin)}).status_code, 303)
+        with closing(connect(self.database)) as conn:
+            self.assertEqual(work_one(conn), source_run_id)
+            accounts = conn.execute("SELECT name, domain, organization_type FROM accounts").fetchall()
+            self.assertEqual([(r["name"], r["domain"], r["organization_type"]) for r in accounts], [
+                ("Alpha Trade Association", "events.alpha.test", "Association"),
+            ])
+            outcomes = {
+                json.loads(r["payload_json"])["name"]: r["result"]
+                for r in conn.execute("SELECT payload_json, result FROM source_run_rows WHERE run_id = ?", (source_run_id,))
+            }
+            self.assertEqual(outcomes, {
+                "Alpha Trade Association": "imported",
+                "Alpha Regional Chapter": "staged",
+                "Beta Club": "staged",
+            })
+
+        # 4. Revoke key blocks future API access; Sources card STILL displays reconciled latest-run summary.
+        self.assertEqual(self.admin.post("/sources/partner/keys/revoke", data={"csrf_token": self.token(self.admin)}).status_code, 303)
+        self.assertEqual(self.api(body={"idempotency_key": "after-revoke"}).status_code, 401)
+        sources_html = self.admin.get("/sources").get_data(as_text=True)
+        self.assertIn("external-latest-counts", sources_html)
+        self.assertIn("3 staged", sources_html)
+        self.assertIn("1 promoted (1 created, 0 merged)", sources_html)
+        self.assertIn("2 not promoted", sources_html)

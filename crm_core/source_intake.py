@@ -7,7 +7,7 @@ from datetime import timedelta
 from typing import Protocol
 
 from crm_core.source_runs import MAX_COLUMNS, MAX_ROWS
-from organization_identity import normalized_words, organization_host
+from organization_identity import normalized_words, organization_host, root_domain
 
 
 MAX_UPLOAD = 2 * 1024 * 1024
@@ -152,7 +152,7 @@ def _validate_record(record):
         return "Use Unicode text in record fields."
     name = _cell(record.get("name"))
     domain = organization_host(_cell(record.get("domain") or record.get("website")))
-    if not name or len(name) > 200 or not normalized_words(name) or not domain:
+    if not name or len(name) > 200 or not normalized_words(name) or not domain or not root_domain(domain):
         return "Provide an organization name and a valid public website or domain."
     if len(_cell(record.get("source_id"))) > 200:
         return "Use a source_id of up to 200 characters."
@@ -162,7 +162,8 @@ def _validate_record(record):
 def stage_record(store: IntakeRepository, run_id, record, batch_number, record_number):
     source_id = _cell(record.get("source_id"))
     domain = organization_host(_cell(record.get("domain") or record.get("website")))
-    site_identity = compact([domain, normalized_words(_cell(record.get("name")))])
+    root = root_domain(domain)
+    site_identity = compact([root or domain, normalized_words(_cell(record.get("name")))])
     identity = f"id:{source_id}" if source_id else f"site:{site_identity}"
     existing = store.record(run_id, identity)
     if existing is None:

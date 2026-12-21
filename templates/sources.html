@@ -23,6 +23,10 @@
             {% endif %}
           {% elif source.adapter == 'external' %}
             <p>API ID <code>{{ source.slug }}</code> · {{ 'Key active' if source.key_active else 'Key revoked' }}</p>
+            {% set ext_summary = external_latest.get(source.slug) if external_latest is defined else none %}
+            {% if ext_summary %}
+              <p class="external-latest-counts">Latest run #{{ ext_summary.run_id }} ({{ ext_summary.input_name }} - {{ label(ext_summary.state) }}): {{ ext_summary.staged }} staged · {{ ext_summary.promoted }} promoted{% if ext_summary.created or ext_summary.merged %} ({{ ext_summary.created }} created, {{ ext_summary.merged }} merged){% endif %}{% if ext_summary.unchanged %} · {{ ext_summary.unchanged }} unchanged{% endif %}{% if ext_summary.suppressed %} · {{ ext_summary.suppressed }} suppressed{% endif %}{% if ext_summary.not_promoted %} · {{ ext_summary.not_promoted }} not promoted ({{ ext_summary.invalid }} invalid, {{ ext_summary.review }} review{% if ext_summary.awaiting %}, {{ ext_summary.awaiting }} awaiting confirmation{% endif %}){% endif %}</p>
+            {% endif %}
           {% else %}
             <p>CSV, XLSX, XLS and JSON uploads</p>
           {% endif %}

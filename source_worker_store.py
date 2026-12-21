@@ -38,6 +38,40 @@ class SourceWorkerStore:
     def saved_policy(self, slug, default_policy):
         return saved_source_policy(self.connection, slug, default_policy)
 
+    def optional_policy(self, slug):
+        import json
+
+        row = self.connection.execute(
+            "SELECT policy_json FROM source_promotion_policies WHERE source_slug = ?",
+            (slug,),
+        ).fetchone()
+        if row is None:
+            return None
+        try:
+            loaded = json.loads(row["policy_json"])
+        except (TypeError, ValueError):
+            return None
+        return loaded if isinstance(loaded, dict) else None
+
+    def saved_source_defaults(self, slug):
+        import json
+
+        from crm_store import table_exists
+
+        if not table_exists(self.connection, "source_upload_templates"):
+            return {}
+        row = self.connection.execute("""
+            SELECT defaults_json FROM source_upload_templates
+            WHERE source_slug = ? ORDER BY updated_at DESC, template_name LIMIT 1
+        """, (slug,)).fetchone()
+        if row is None:
+            return {}
+        try:
+            loaded = json.loads(row["defaults_json"])
+        except (TypeError, ValueError):
+            return {}
+        return loaded if isinstance(loaded, dict) else {}
+
     def queue_saved(self, slug, input_name, policy):
         return _stage_saved(self.connection, slug, input_name, policy, "scheduled")
 

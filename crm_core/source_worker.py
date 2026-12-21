@@ -138,6 +138,18 @@ def _process_saved(store: WorkerRepository, run, config, reader, clock, evaluato
             store.remember_progress(run_id, cursor, clock() + LEASE_DURATION)
 
 
+def _apply_source_defaults(payload, defaults):
+    if not defaults:
+        return payload
+    merged = dict(payload)
+    for field in ("organization_type", "platform", "region"):
+        if not merged.get(field) and defaults.get(field):
+            merged[field] = defaults[field]
+    if not merged.get("tags") and defaults.get("tags"):
+        merged["tags"] = list(defaults["tags"])
+    return merged
+
+
 def _process_intake(store: WorkerRepository, run, clock):
     with store.transaction():
         if not store.owns(run):
@@ -145,9 +157,23 @@ def _process_intake(store: WorkerRepository, run, clock):
         rows = store.rows(run["id"])
         if not rows:
             raise ValueError("The source did not return any rows.")
+        read_defaults = getattr(store, "saved_source_defaults", None)
+        defaults = read_defaults(run["source_slug"]) if callable(read_defaults) else {}
+        read_policy = getattr(store, "optional_policy", None)
+        policy = read_policy(run["source_slug"]) if callable(read_policy) else None
         changes = []
         for row in rows:
-            result, detail = evaluate_intake(store.intake, run["source_slug"], json.loads(row["payload_json"]))
+            payload = _apply_source_defaults(json.loads(row["payload_json"]), defaults)
+            if policy is not None:
+                domain = organization_host(_text(payload.get("domain") or payload.get("website")))
+                if domain and store.intake.organization_blocked(domain):
+                    changes.append(("suppressed", "Domain is on the suppression list.", run["id"], row["row_number"]))
+                    continue
+                policy_detail = directory_upload_policy_reason(payload, payload, policy)
+                if policy_detail:
+                    changes.append(("staged", policy_detail, run["id"], row["row_number"]))
+                    continue
+            result, detail = evaluate_intake(store.intake, run["source_slug"], payload)
             changes.append((result, detail, run["id"], row["row_number"]))
         store.save_results(changes)
         state = "partial" if any(result in REVIEW_RESULTS for result, *_ in changes) else "complete"
