@@ -1,0 +1,122 @@
+{% extends 'base.html' %}
+{% from 'workflow_ui.html' import csrf with context %}
+{% block title %}Sequencer settings - Nunify CRM{% endblock %}
+{% macro form_tokens() %}
+  {{ csrf() }}
+  <input type="hidden" name="revision" value="{{ settings.revision }}">
+{% endmacro %}
+{% block content %}
+<header class="page-header">
+  <h1>Sequencer settings</h1>
+  <p>Provider: <strong>Apollo Sequences</strong>. Adding already-saved Apollo contacts to a sequence uses zero enrichment credits.</p>
+</header>
+{% if error %}<p class="workflow-notice is-error" role="alert">{{ error }}</p>{% endif %}
+
+<section class="source-panel workflow-section" aria-labelledby="sequencer-connection-title">
+  <header class="panel-header"><h2 id="sequencer-connection-title">Connection</h2></header>
+  <form class="workflow-form workflow-panel-body" method="post" action="{{ url_for('sequencer.connect') }}">
+    {{ form_tokens() }}
+    {% if settings.connected %}
+      <p>Connection status: <strong>Connected</strong> (last tested {{ settings.last_tested_at }}).</p>
+    {% else %}
+      <p>Connection status: <strong>Pending</strong>. Click Test connection to load sequences and sending mailboxes.</p>
+    {% endif %}
+    <p>
+      API key source:
+      {% if settings.api_key_configured %}
+        <strong>Saved encrypted credential</strong>
+      {% elif settings.env_api_key_configured %}
+        <strong>Server APOLLO_API_KEY environment variable</strong>
+      {% else %}
+        <strong>Not configured</strong>
+      {% endif %}
+      .
+      Webhook secret:
+      {% if settings.webhook_secret_configured %}
+        <strong>Saved encrypted secret</strong>
+      {% elif env_webhook_configured %}
+        <strong>Server CRM_SEQ_WEBHOOK_SECRET environment variable</strong>
+      {% else %}
+        <strong>Not configured</strong>
+      {% endif %}
+    </p>
+    <label>Apollo API key (optional override)
+      <input type="password" name="api_key" maxlength="8192" autocomplete="new-password" spellcheck="false" aria-describedby="apollo-key-hint">
+    </label>
+    <p id="apollo-key-hint">Leave blank to test the saved encrypted key or the server's <code>APOLLO_API_KEY</code>. Saving a credential or webhook secret into the database requires <code>CRM_SEQUENCER_ENCRYPTION_KEY</code>.</p>
+    <label>Webhook signing secret (optional)
+      <input type="password" name="webhook_secret" maxlength="8192" autocomplete="new-password" spellcheck="false" aria-describedby="webhook-secret-hint">
+    </label>
+    <p id="webhook-secret-hint">Used to verify <code>X-Nunify-Signature</code> on <code>POST /api/sequencer/events</code>. Leave blank to keep the existing secret.</p>
+    <div><button class="button button-primary" type="submit">Test connection</button></div>
+  </form>
+</section>
+
+{% if settings.connected %}
+<section class="source-panel workflow-section" aria-labelledby="sequencer-prefs-title">
+  <header class="panel-header"><h2 id="sequencer-prefs-title">Sending mailbox and personalization fields</h2></header>
+  <form class="workflow-form workflow-panel-body" method="post" action="{{ url_for('sequencer.save_preferences') }}">
+    {{ form_tokens() }}
+    <label>Default sending mailbox
+      <select name="default_email_account_id">
+        <option value="">Select a mailbox</option>
+        {% for box in settings.mailboxes %}
+          <option value="{{ box.id }}"{% if settings.default_email_account_id == box.id %} selected{% endif %}>{{ box.email }}{% if not box.active %} (inactive){% endif %}</option>
+        {% endfor %}
+      </select>
+    </label>
+    {% if not settings.mailboxes %}
+      <p>No sending mailboxes were returned by Apollo. Connect a mailbox in Apollo and test the connection again.</p>
+    {% endif %}
+    <h3>Custom field mapping (optional)</h3>
+    <p>Map CRM personalization fields to Apollo custom field IDs so enrollment updates contact fields before adding to a sequence.</p>
+    <div class="workflow-form-grid">
+      {% for key in field_keys %}
+        <label>{{ field_labels[key] }}
+          {% if settings.custom_fields %}
+            <select name="field_{{ key }}">
+              <option value="">Not mapped</option>
+              {% for field in settings.custom_fields %}
+                <option value="{{ field.id }}"{% if settings.custom_field_map.get(key) == field.id %} selected{% endif %}>{{ field.name }} ({{ field.id }})</option>
+              {% endfor %}
+            </select>
+          {% else %}
+            <input name="field_{{ key }}" maxlength="128" value="{{ settings.custom_field_map.get(key, '') }}" placeholder="Apollo custom field ID">
+          {% endif %}
+        </label>
+      {% endfor %}
+    </div>
+    <div><button class="button" type="submit">Save preferences</button></div>
+  </form>
+</section>
+
+<section class="source-panel workflow-section" aria-labelledby="sequencer-catalog-title">
+  <header class="panel-header"><h2 id="sequencer-catalog-title">Sequences loaded ({{ settings.sequences|length }})</h2></header>
+  <div class="workflow-panel-body">
+    {% if settings.sequences %}
+      <ul class="workflow-list workflow-compact-list">
+        {% for seq in settings.sequences %}
+          <li class="workflow-row">
+            <div>
+              <strong>{{ seq.name }}</strong>
+              <small>{{ seq.num_steps }} step(s) - ID {{ seq.id }}</small>
+            </div>
+            <span class="workflow-badge">{{ 'Active' if seq.active else ('Archived' if seq.archived else 'Inactive') }}</span>
+          </li>
+        {% endfor %}
+      </ul>
+    {% else %}
+      <p>No sequences were returned by Apollo.</p>
+    {% endif %}
+  </div>
+</section>
+{% endif %}
+
+<section class="source-panel workflow-section" aria-labelledby="sequencer-webhook-title">
+  <header class="panel-header"><h2 id="sequencer-webhook-title">Webhook capability notice</h2></header>
+  <div class="workflow-panel-body">
+    <p>{{ settings.webhook_capabilities.note }}</p>
+    <p>Existing callback endpoint: <code>{{ settings.webhook_capabilities.events_contract }}</code> with header <code>{{ settings.webhook_capabilities.signature_header }}</code>.</p>
+  </div>
+</section>
+{% endblock %}

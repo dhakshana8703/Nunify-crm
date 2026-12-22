@@ -26,6 +26,7 @@ ENTITY_ACTIONS = {
     "hubspot_connection_verified": ("config", None), "hubspot_settings_saved": ("config", None),
     "hubspot_properties_checked": ("config", None), "hubspot_default_ae_saved": ("config", None),
     "hubspot_suppression_synced": ("config", None),
+    "sequencer_connection_verified": ("config", None), "sequencer_settings_saved": ("config", None),
     "classification_settings_saved": ("config", None),
     "classification_backfill_run": ("config", None),
     "classification_confirmed": ("account", None),
@@ -55,6 +56,10 @@ HUBSPOT_FIELDS = {
     "hubspot_properties_checked": ("created", "existing"),
     "hubspot_default_ae_saved": ("revision", "previous_ae_id", "ae_id"),
     "hubspot_suppression_synced": ("added", "updated", "removed", "matched"),
+}
+SEQUENCER_FIELDS = {
+    "sequencer_connection_verified": ("revision", "provider", "credential_source", "sequence_count", "mailbox_count"),
+    "sequencer_settings_saved": ("revision", "mapped_fields", "has_default_mailbox"),
 }
 
 CLASSIFICATION_SETTINGS_FIELDS = (
@@ -86,6 +91,7 @@ SNAPSHOT_FIELDS = {
     **SOURCE_FIELDS,
     "handoff_rerouted": ("ae_id", "method"),
     **HUBSPOT_FIELDS,
+    **SEQUENCER_FIELDS,
     "classification_settings_saved": CLASSIFICATION_SETTINGS_FIELDS,
     "classification_backfill_run": CLASSIFICATION_RUN_FIELDS,
     "classification_confirmed": CLASSIFICATION_CONFIRMED_FIELDS,
@@ -225,6 +231,9 @@ def project_event(action, account_id, details, actor_id, at):
     elif action in HUBSPOT_FIELDS:
         entity_id = "hubspot"
         after = _fields(details, HUBSPOT_FIELDS[action])
+    elif action in SEQUENCER_FIELDS:
+        entity_id = "sequencer"
+        after = _fields(details, SEQUENCER_FIELDS[action])
     elif action == "handoff_requeued":
         before, after = {"delivery_status": "failed"}, {"delivery_status": "pending"}
     elif action == "handoff_rerouted":

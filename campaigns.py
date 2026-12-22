@@ -1,7 +1,5 @@
 """Saved account views, local campaign membership, and sequencer activity."""
 
-import hashlib
-import hmac
 import os
 from contextlib import contextmanager
 
@@ -12,6 +10,9 @@ from crm_core.campaign import (
     CampaignError, campaign_candidates, enroll, matches_view, record_sequence_event, require_campaign_access,
     save_campaign, save_view,
 )
+from crm_core.sequencer import SequencerError
+from sequencer_provider import ApolloSequencerAdapter
+from sequencer_store import SqlSequencerStore
 from workflow_store import transaction
 from workflow_web import (
     account_required, current_user_for_write, db, list_params, now, readable_accounts, staff_required, submitted,
@@ -144,17 +145,22 @@ def add_member(campaign_id):
 
 @bp.post("/api/sequencer/events")
 def receive_event():
-    secret = current_app.config.get("CRM_SEQ_WEBHOOK_SECRET") or os.environ.get("CRM_SEQ_WEBHOOK_SECRET")
+    try:
+        secret = SqlSequencerStore(db()).stored_webhook_secret()
+    except SequencerError as error:
+        abort(503, str(error))
+    if not secret:
+        secret = current_app.config.get("CRM_SEQ_WEBHOOK_SECRET") or os.environ.get("CRM_SEQ_WEBHOOK_SECRET")
     if not secret:
         abort(503, "The live sequencer connection is pending.")
-    raw = request.get_data(cache=True)
-    expected = "sha256=" + hmac.new(secret.encode(), raw, hashlib.sha256).hexdigest()
-    provided = request.headers.get("X-Nunify-Signature", "").encode()
-    if not hmac.compare_digest(expected.encode(), provided):
-        abort(401, "The sequencer signature is invalid.")
-    event = request.get_json(silent=True)
-    if not isinstance(event, dict):
-        abort(400, "Send a JSON event object.")
+    adapter = current_app.config.get("SEQUENCER_ADAPTER") or ApolloSequencerAdapter()
+    try:
+        events = adapter.verify_and_parse_webhook(request.get_data(cache=True), request.headers, secret)
+    except SequencerError as error:
+        abort(error.status, str(error))
+    recorded_any = False
     with _campaign_write() as store:
-        recorded = record_sequence_event(store, event, now())
-    return (jsonify(status="recorded"), 201) if recorded else jsonify(status="already_recorded")
+        for event in events:
+            if record_sequence_event(store, event, now()):
+                recorded_any = True
+    return (jsonify(status="recorded"), 201) if recorded_any else jsonify(status="already_recorded")

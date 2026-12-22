@@ -27,6 +27,8 @@ import hubspot_web
 import record_deletion_web
 import sales_extensions
 import scraper_ingest
+import sequencer_store
+import sequencer_web
 import source_ops
 import source_review
 import team_store
@@ -75,6 +77,7 @@ def create_app(database_path=None, *, demo=False):
         scraper_ingest.initialize(connection)
         growth_ops.initialize(connection)
         campaigns.initialize(connection)
+        sequencer_store.initialize(connection)
         initialize_account_facts(connection)
         initialize_classification(connection)
         if demo:
@@ -96,6 +99,7 @@ def create_app(database_path=None, *, demo=False):
     app.register_blueprint(growth_ops.bp)
     app.register_blueprint(credit_reporting_web.bp)
     app.register_blueprint(campaigns.bp)
+    app.register_blueprint(sequencer_web.bp)
     app.before_request(workflow_web.authenticate_request)
     app.jinja_env.globals.update(csrf_token=workflow_web.csrf_token, view_endpoints=app.view_functions)
     app.jinja_env.filters["credit_amount"] = credit_reporting_web.credit_amount
