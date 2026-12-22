@@ -110,7 +110,10 @@ ROUTE_POLICIES = {
         "POST /handoffs/<int:handoff_id>/reroute",
         "POST /campaigns/views",
         "GET /campaigns/views/<int:view_id>",
+        "POST /campaigns/views/<int:view_id>/play",
         "POST /campaigns",
+        "POST /campaigns/<int:campaign_id>/settings",
+        "POST /campaigns/<int:campaign_id>/enroll-play",
     ),
     "sales": (
         "GET /today",
@@ -139,6 +142,7 @@ ROUTE_POLICIES = {
         "POST /tasks/<int:task_id>",
         "POST /replies/<int:activity_id>/acknowledge",
         "POST /campaigns/<int:campaign_id>/members",
+        "POST /campaigns/<int:campaign_id>/members/<int:member_id>/status",
         "GET /api/events/<int:event_id>",
         "GET /api/directory/<source_id>",
     ),
@@ -182,6 +186,10 @@ class RoutePermissionsTest(unittest.TestCase):
                 INSERT INTO campaigns(name, created_by, created_at)
                 VALUES ('Route fixture campaign', ?, '2026-11-29T09:00:00+00:00') RETURNING id
             """, (owner_id,)).fetchone()[0]
+            cls.member_id = connection.execute("""
+                INSERT INTO campaign_members(campaign_id, person_id, added_by, added_at)
+                VALUES (?, ?, ?, '2026-11-29T09:00:00+00:00') RETURNING id
+            """, (cls.campaign_id, cls.person_id, owner_id)).fetchone()[0]
             cls.activity_id = connection.execute("""
                 INSERT INTO activities(account_id, person_id, actor_id, channel, outcome, direction, note, occurred_at)
                 VALUES (?, ?, ?, 'email', 'replied', 'inbound', '', '2026-11-29T09:00:00+00:00') RETURNING id
@@ -199,7 +207,7 @@ class RoutePermissionsTest(unittest.TestCase):
             "account_id": self.account_id, "person_id": self.person_id, "event_id": self.event_id,
             "source_id": self.directory_id, "task_id": self.task_id, "user_id": 1, "manager_id": 1,
             "run_id": 1, "job_id": 1, "rule_id": 1, "coverage_id": 1, "handoff_id": 1,
-            "view_id": 1, "campaign_id": self.campaign_id, "row_number": 1, "activity_id": self.activity_id,
+            "view_id": 1, "campaign_id": self.campaign_id, "member_id": self.member_id, "row_number": 1, "activity_id": self.activity_id,
         }
         for name, value in values.items():
             path = path.replace(f"<int:{name}>", str(value)).replace(f"<{name}>", str(value))

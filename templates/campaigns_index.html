@@ -1,28 +1,46 @@
 {% extends 'base.html' %}
-{% from 'workflow_ui.html' import csrf, page_size, page_links with context %}
+{% from 'workflow_ui.html' import csrf, label, page_size, page_links with context %}
 
 {% block title %}Campaigns | Nunify CRM{% endblock %}
 {% block content %}
   <header class="page-header">
-    <h1>Campaigns</h1>
-    <p>Membership is saved locally. Live sequencer connection pending.</p>
+    <h1>Campaigns and plays</h1>
+    <p>Membership is saved locally in Nunify CRM.{% if not sequencer_connected %} Live sequencer connection pending.{% endif %}</p>
   </header>
   {% if current_user.role in ('admin', 'manager') %}
     <div class="source-grid workflow-section">
       <section class="source-panel" aria-labelledby="saved-views-heading">
-        <header class="panel-header"><h2 id="saved-views-heading">Saved sales views</h2></header>
-        {% if views %}
-          <ul class="workflow-list workflow-compact-list">
-            {% for view in views %}
-              <li class="workflow-row"><a class="text-link" href="{{ url_for('campaigns.view_detail', view_id=view.id) }}">{{ view.name }}</a></li>
-            {% endfor %}
-          </ul>
+        <header class="panel-header"><h2 id="saved-views-heading">Plays and saved views</h2></header>
+        {% if plays %}
+          <div class="workflow-panel-body">
+            <h3>Plays ({{ plays|length }})</h3>
+            <ul class="workflow-list workflow-compact-list">
+              {% for play in plays %}
+                <li class="workflow-row">
+                  <div>
+                    <a class="text-link" href="{{ url_for('campaigns.view_detail', view_id=play.id) }}"><strong>{{ play.name }}</strong></a>
+                    {% if play.message_angle %}<p>{{ play.message_angle }}</p>{% endif %}
+                  </div>
+                </li>
+              {% endfor %}
+            </ul>
+          </div>
+        {% endif %}
+        {% if saved_views %}
+          <div class="workflow-panel-body">
+            <h3>Saved views ({{ saved_views|length }})</h3>
+            <ul class="workflow-list workflow-compact-list">
+              {% for view in saved_views %}
+                <li class="workflow-row"><a class="text-link" href="{{ url_for('campaigns.view_detail', view_id=view.id) }}">{{ view.name }}</a></li>
+              {% endfor %}
+            </ul>
+          </div>
         {% endif %}
         <details class="workflow-panel-body workflow-detail-form">
-          <summary>Save an account view</summary>
+          <summary>Save an account view or play</summary>
           <form method="post" action="{{ url_for('campaigns.create_view') }}" class="workflow-form">
             {{ csrf() }}
-            <label>View name<input name="name" maxlength="120" required></label>
+            <label>Name<input name="name" maxlength="120" required></label>
             <div class="workflow-form-grid">
               <label>Organization type<input name="organization_type" maxlength="80" placeholder="Any type"></label>
               <label>Platform
@@ -30,9 +48,24 @@
                   <option value="">Any platform</option>
                   <option value="cvent">Cvent</option>
                   <option value="unknown">Unknown</option>
+                  <option value="none">None</option>
+                  <option value="unknown_or_none">Unknown or none</option>
+                </select>
+              </label>
+              <label>Minimum members<input name="min_members" type="number" min="0" step="1" placeholder="Any size"></label>
+              <label>Next event window
+                <select name="event_window">
+                  <option value="">Any timing</option>
+                  <option value="0-3">0-3 months</option>
+                  <option value="4-9">4-9 months</option>
+                  <option value="10-18">10-18 months</option>
+                  <option value="none">No upcoming event</option>
                 </select>
               </label>
             </div>
+            <label><input type="checkbox" name="is_play" value="1"> Mark as play</label>
+            <label>Description<textarea name="description" rows="2" maxlength="500"></textarea></label>
+            <label>Message angle<input name="message_angle" maxlength="300"></label>
             <div><button class="button button-primary" type="submit">Save view</button></div>
           </form>
         </details>
@@ -42,12 +75,39 @@
         <form method="post" action="{{ url_for('campaigns.create_campaign') }}" class="workflow-form workflow-panel-body">
           {{ csrf() }}
           <label>Campaign name<input name="name" maxlength="120" required></label>
-          <label>Account view
+          <label>Play or saved view
             <select name="view_id">
               <option value="">Any eligible account</option>
-              {% for view in views %}<option value="{{ view.id }}">{{ view.name }}</option>{% endfor %}
+              {% for view in views %}<option value="{{ view.id }}">{{ view.name }}{% if view.is_play %} (Play){% endif %}</option>{% endfor %}
             </select>
           </label>
+          <div class="workflow-form-grid">
+            <label>Channel
+              <select name="channel">
+                {% for value in channels %}<option value="{{ value }}">{{ label(value) }}</option>{% endfor %}
+              </select>
+            </label>
+            <label>Status
+              <select name="status">
+                {% for value in statuses %}<option value="{{ value }}">{{ label(value) }}</option>{% endfor %}
+              </select>
+            </label>
+            <label>Owner
+              <select name="owner_id">
+                {% for owner in owners %}<option value="{{ owner.id }}"{% if owner.id == current_user.id %} selected{% endif %}>{{ owner.name }}</option>{% endfor %}
+              </select>
+            </label>
+            <label>Sequencer sequence
+              {% if sequences %}
+                <select name="sequencer_sequence_id">
+                  <option value="">Not linked</option>
+                  {% for seq in sequences %}<option value="{{ seq.id }}">{{ seq.name }}</option>{% endfor %}
+                </select>
+              {% else %}
+                <input name="sequencer_sequence_id" maxlength="128" placeholder="Optional sequence ID">
+              {% endif %}
+            </label>
+          </div>
           <div><button class="button button-primary" type="submit">Create campaign</button></div>
         </form>
       </section>
@@ -56,9 +116,13 @@
   <section class="source-panel" aria-label="Campaign list">
     <form method="get" class="workflow-filters">
       <label class="grow">Search campaigns<input type="search" name="search" value="{{ search }}"></label>
-      <label>Account view<select name="view_id">
-        <option value="">All account views</option>
+      <label>Play or view<select name="view_id">
+        <option value="">All plays and views</option>
         {% for view in views %}<option value="{{ view.id }}"{% if request.args.get('view_id', type=int) == view.id %} selected{% endif %}>{{ view.name }}</option>{% endfor %}
+      </select></label>
+      <label>Status<select name="status">
+        <option value="">All statuses</option>
+        {% for value in statuses %}<option value="{{ value }}"{% if status_filter == value %} selected{% endif %}>{{ label(value) }}</option>{% endfor %}
       </select></label>
       <label>Sort<select name="sort">
         <option value="recent">Newest first</option>
@@ -72,8 +136,9 @@
         <li class="workflow-row">
           <div>
             <h3><a class="text-link" href="{{ url_for('campaigns.detail', campaign_id=item.id) }}">{{ item.name }}</a></h3>
-            <p>{{ item.view_name or 'Any eligible account' }}</p>
+            <p>{{ item.view_name or 'Any eligible account' }} - {{ label(item.channel) }}{% if item.owner_name %} - Owner {{ item.owner_name }}{% endif %}{% if item.sequencer_sequence_id %} - Sequence {{ item.sequencer_sequence_id }}{% endif %}</p>
           </div>
+          <span class="workflow-badge">{{ label(item.status) }}</span>
         </li>
       {% else %}
         <li class="empty-state">No campaigns match your filters.</li>

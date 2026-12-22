@@ -109,6 +109,32 @@
                       </form>
                     {% endif %}
                   {% endif %}
+                  {% if campaigns_ctx is defined and campaigns_ctx %}
+                    {% set person_memberships = campaigns_ctx.memberships.get(person.id, []) %}
+                    {% for m in person_memberships %}
+                      {% if m.status in ('active', 'paused') %}
+                        <p>Campaign: <a class="text-link" href="{{ url_for('campaigns.detail', campaign_id=m.campaign_id) }}">{{ m.campaign_name }}</a> ({{ m.status|capitalize }}, local)</p>
+                      {% endif %}
+                    {% endfor %}
+                    {% set campaign_options = campaigns_ctx.options.get(person.id, []) %}
+                    {% if work.can_work and not person.blocked and campaign_options %}
+                      <form method="post" class="workflow-inline" action="{{ url_for('campaigns.add_member', campaign_id=campaign_options[0].id) }}" data-campaign-add>
+                        {{ csrf() }}
+                        <input type="hidden" name="person_id" value="{{ person.id }}">
+                        <input type="hidden" name="return_to" value="account">
+                        {% if campaign_options|length == 1 %}
+                          <button type="submit" class="button button-small">Add to {{ campaign_options[0].name }}</button>
+                        {% else %}
+                          <select aria-label="Campaign for {{ person.name }}" onchange="this.form.action=this.value">
+                            {% for c in campaign_options %}
+                              <option value="{{ url_for('campaigns.add_member', campaign_id=c.id) }}">{{ c.name }}</option>
+                            {% endfor %}
+                          </select>
+                          <button type="submit" class="button button-small">Add to campaign</button>
+                        {% endif %}
+                      </form>
+                    {% endif %}
+                  {% endif %}
                 </div>
                 <div>{{ outreach_badges(person.outreach_status, person.blocked) }}</div>
               </li>

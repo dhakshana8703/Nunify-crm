@@ -1,23 +1,88 @@
 {% extends 'base.html' %}
-{% from 'workflow_ui.html' import csrf, page_size with context %}
+{% from 'workflow_ui.html' import csrf, label, page_size with context %}
 
 {% block title %}{{ campaign.name }} | Nunify CRM{% endblock %}
 {% block content %}
   <header class="page-header">
     <a class="text-link" href="{{ url_for('campaigns.index') }}">All campaigns</a>
     <h1>{{ campaign.name }}</h1>
-    <p>{{ campaign.view_name or 'Any eligible account' }} · Live sequencer connection pending</p>
+    <p>
+      {{ campaign.view_name or 'Any eligible account' }}
+      - {{ label(campaign.channel) }}
+      - {{ label(campaign.status) }}
+      {% if campaign.owner_name %} - Owner {{ campaign.owner_name }}{% endif %}
+      {% if campaign.sequencer_sequence_id %} - Linked sequence {{ sequence_name or campaign.sequencer_sequence_id }}{% else %} - No sequencer sequence linked{% endif %}
+    </p>
+    <p>Local CRM membership only. Adding members here does not automatically push contacts to Apollo.{% if not sequencer_connected %} Live sequencer connection pending.{% endif %}</p>
+    {% if campaign.view_message_angle %}<p><strong>Message angle:</strong> {{ campaign.view_message_angle }}</p>{% endif %}
   </header>
+
   <section class="source-panel workflow-section" aria-label="Campaign performance">
     <div class="workflow-panel-body">
       <dl class="assignment-details">
-        <div><dt>Members</dt><dd>{{ summaries.members }}</dd></div>
+        <div><dt>Total members</dt><dd>{{ summaries.members }}</dd></div>
+        <div><dt>Active members</dt><dd>{{ summaries.active }}</dd></div>
         <div><dt>Sent</dt><dd>{{ summaries.sent }}</dd></div>
         <div><dt>Replies</dt><dd>{{ summaries.replies }}</dd></div>
         <div><dt>Bounces and opt-outs</dt><dd>{{ summaries.blocked }}</dd></div>
       </dl>
     </div>
   </section>
+
+  {% if current_user.role in ('admin', 'manager') %}
+    <section class="source-panel workflow-section" aria-labelledby="campaign-settings-heading">
+      <header class="panel-header"><h2 id="campaign-settings-heading">Campaign settings</h2></header>
+      <form method="post" action="{{ url_for('campaigns.update_settings', campaign_id=campaign.id) }}" class="workflow-form workflow-panel-body">
+        {{ csrf() }}
+        <div class="workflow-form-grid">
+          <label>Channel
+            <select name="channel">
+              {% for value in channels %}<option value="{{ value }}"{% if campaign.channel == value %} selected{% endif %}>{{ label(value) }}</option>{% endfor %}
+            </select>
+          </label>
+          <label>Status
+            <select name="status">
+              {% for value in campaign_statuses %}<option value="{{ value }}"{% if campaign.status == value %} selected{% endif %}>{{ label(value) }}</option>{% endfor %}
+            </select>
+          </label>
+          <label>Owner
+            <select name="owner_id">
+              {% for owner in owners %}<option value="{{ owner.id }}"{% if campaign.owner_id == owner.id %} selected{% endif %}>{{ owner.name }}</option>{% endfor %}
+            </select>
+          </label>
+          <label>Sequencer sequence
+            {% if sequences %}
+              <select name="sequencer_sequence_id">
+                <option value="">Not linked</option>
+                {% for seq in sequences %}<option value="{{ seq.id }}"{% if campaign.sequencer_sequence_id == seq.id %} selected{% endif %}>{{ seq.name }}</option>{% endfor %}
+              </select>
+            {% else %}
+              <input name="sequencer_sequence_id" maxlength="128" value="{{ campaign.sequencer_sequence_id }}" placeholder="Optional sequence ID">
+            {% endif %}
+          </label>
+        </div>
+        <div><button class="button button-primary" type="submit">Save campaign settings</button></div>
+      </form>
+    </section>
+
+    <section class="source-panel workflow-section" aria-labelledby="bulk-enroll-heading">
+      <header class="panel-header"><h2 id="bulk-enroll-heading">Add eligible members from play</h2></header>
+      <form method="post" action="{{ url_for('campaigns.enroll_play', campaign_id=campaign.id) }}" class="workflow-form workflow-panel-body">
+        {{ csrf() }}
+        <p>Includes eligible contacts from owned accounts matching this play. Unassigned accounts are excluded.</p>
+        <div class="workflow-form-grid">
+          {% for tier in persona_tiers %}
+            <label>
+              <input type="checkbox" name="persona_tiers" value="{{ tier }}"{% if tier in ('P1', 'P2') %} checked{% endif %}>
+              {{ 'P1' if tier == 'P1' else ('P2' if tier == 'P2' else 'Other') }} ({{ tier_counts[tier] }} eligible)
+            </label>
+          {% endfor %}
+        </div>
+        <div><button class="button button-primary" type="submit">Add matching eligible contacts</button></div>
+      </form>
+    </section>
+  {% endif %}
+
   <section class="source-panel workflow-section" aria-labelledby="campaign-members-heading">
     <header class="panel-header"><h2 id="campaign-members-heading">Members</h2></header>
     {% if candidates %}
@@ -26,7 +91,7 @@
         <label class="grow">Eligible contact
           <select name="person_id" required>
             <option value="">Choose a verified contact</option>
-            {% for person in candidates %}<option value="{{ person.id }}">{{ person.name }} · {{ person.account_name }}</option>{% endfor %}
+            {% for person in candidates %}<option value="{{ person.id }}">{{ person.name }} - {{ person.account_name }} ({{ person.persona_tier }})</option>{% endfor %}
           </select>
         </label>
         <button class="button button-primary" type="submit">Add member</button>
@@ -36,7 +101,7 @@
       <label class="grow">Search members<input type="search" name="search" value="{{ search }}"></label>
       <label>Status<select name="status">
         <option value="">All statuses</option>
-        {% for value in ('active', 'paused') %}<option value="{{ value }}"{% if status == value %} selected{% endif %}>{{ value|capitalize }}</option>{% endfor %}
+        {% for value in member_statuses %}<option value="{{ value }}"{% if status == value %} selected{% endif %}>{{ value|capitalize }}</option>{% endfor %}
       </select></label>
       <label>Sort<select name="sort">
         <option value="recent">Newest first</option>
@@ -48,8 +113,27 @@
     <ul class="workflow-list">
       {% for item in items %}
         <li class="workflow-row">
-          <div><h3>{{ item.person_name }}</h3><a class="text-link" href="{{ url_for('account_detail', account_id=item.account_id) }}">{{ item.account_name }}</a></div>
-          <span class="workflow-badge">{{ item.status|capitalize }}</span>
+          <div>
+            <h3>{{ item.person_name }}</h3>
+            <a class="text-link" href="{{ url_for('account_detail', account_id=item.account_id) }}">{{ item.account_name }}</a>
+            {% if item.removed_reason %}<p>Removed reason: {{ item.removed_reason }}</p>{% endif %}
+          </div>
+          <div>
+            <span class="workflow-badge">{{ item.status|capitalize }}</span>
+            <details class="workflow-detail-form">
+              <summary>Update status</summary>
+              <form method="post" action="{{ url_for('campaigns.change_member_status', campaign_id=campaign.id, member_id=item.id) }}" class="workflow-form">
+                {{ csrf() }}
+                <label>Status
+                  <select name="status">
+                    {% for value in member_statuses %}<option value="{{ value }}"{% if item.status == value %} selected{% endif %}>{{ value|capitalize }}</option>{% endfor %}
+                  </select>
+                </label>
+                <label>Removed reason (required when Removed)<input name="removed_reason" maxlength="300" value="{{ item.removed_reason }}"></label>
+                <div><button class="button button-small" type="submit">Save status</button></div>
+              </form>
+            </details>
+          </div>
         </li>
       {% else %}
         <li class="empty-state">No members match your filters.</li>

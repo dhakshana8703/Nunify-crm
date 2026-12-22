@@ -184,6 +184,12 @@ def create_app(database_path=None, *, demo=False):
             context["account_sources"] = source_ops.account_sources(db(), (account_id,)).get(account_id, ())
             from file_upload_store import account_attributes as upload_account_attributes
             context["account_attributes"] = upload_account_attributes(db(), account_id)
+            context["campaigns_ctx"] = campaigns.campaign_context_for_account(
+                db(),
+                dict(account, stage=context["work"]["stage"], owner_id=context["work"]["owner_id"]),
+                context["contacts"],
+                workflow_web.user_day(),
+            )
         return render_template(
             "account.html", **context, account=account, events=events, listings=listings,
         )

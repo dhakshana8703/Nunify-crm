@@ -720,11 +720,13 @@ def contact_detail(account_id, person_id):
     activities, tasks, evidence = contact_history(store, account_id, person_id, blocked)
     local_day = account_day(account).isoformat()
     tasks = [dict(task, overdue=task_is_overdue(task, local_day)) for task in tasks]
+    from campaigns import campaign_context_for_contact
+    campaign_ctx = campaign_context_for_contact(db(), account, contact, blocked, user_day())
     return render_template(
         "contact.html", account=account, contact=contact, blocked=blocked, activities=activities, tasks=tasks,
         evidence=evidence, email_locked=email_locked(contact), contact_statuses=CONTACT_STATUSES,
         can_handoff=can_handoff_contact(account, blocked, store.active_ae_exists),
-        task_action_key=uuid4().hex, local_day=local_day,
+        task_action_key=uuid4().hex, local_day=local_day, campaign_ctx=campaign_ctx,
     )
 
 

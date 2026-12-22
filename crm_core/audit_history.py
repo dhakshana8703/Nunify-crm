@@ -27,6 +27,10 @@ ENTITY_ACTIONS = {
     "hubspot_properties_checked": ("config", None), "hubspot_default_ae_saved": ("config", None),
     "hubspot_suppression_synced": ("config", None),
     "sequencer_connection_verified": ("config", None), "sequencer_settings_saved": ("config", None),
+    "sales_view_created": ("campaign", "view_id"), "sales_view_play_updated": ("campaign", "view_id"),
+    "campaign_created": ("campaign", "campaign_id"), "campaign_updated": ("campaign", "campaign_id"),
+    "campaign_member_added": ("campaign", "campaign_id"), "campaign_member_reenrolled": ("campaign", "campaign_id"),
+    "campaign_member_status_changed": ("campaign", "campaign_id"),
     "classification_settings_saved": ("config", None),
     "classification_backfill_run": ("config", None),
     "classification_confirmed": ("account", None),
@@ -61,6 +65,15 @@ SEQUENCER_FIELDS = {
     "sequencer_connection_verified": ("revision", "provider", "credential_source", "sequence_count", "mailbox_count"),
     "sequencer_settings_saved": ("revision", "mapped_fields", "has_default_mailbox"),
 }
+CAMPAIGN_FIELDS = {
+    "sales_view_created": ("view_id", "is_play"),
+    "sales_view_play_updated": ("view_id", "is_play"),
+    "campaign_created": ("campaign_id", "channel", "status", "has_sequence", "owner_id"),
+    "campaign_updated": ("campaign_id", "channel", "status", "has_sequence", "owner_id"),
+    "campaign_member_added": ("campaign_id", "person_id"),
+    "campaign_member_reenrolled": ("campaign_id", "person_id", "previous_status"),
+    "campaign_member_status_changed": ("campaign_id", "person_id", "previous_status", "status", "removed_reason"),
+}
 
 CLASSIFICATION_SETTINGS_FIELDS = (
     "agency_domains", "organizer_domains", "association_keywords", "agency_keywords", "organizer_keywords",
@@ -92,6 +105,7 @@ SNAPSHOT_FIELDS = {
     "handoff_rerouted": ("ae_id", "method"),
     **HUBSPOT_FIELDS,
     **SEQUENCER_FIELDS,
+    **CAMPAIGN_FIELDS,
     "classification_settings_saved": CLASSIFICATION_SETTINGS_FIELDS,
     "classification_backfill_run": CLASSIFICATION_RUN_FIELDS,
     "classification_confirmed": CLASSIFICATION_CONFIRMED_FIELDS,
@@ -234,6 +248,8 @@ def project_event(action, account_id, details, actor_id, at):
     elif action in SEQUENCER_FIELDS:
         entity_id = "sequencer"
         after = _fields(details, SEQUENCER_FIELDS[action])
+    elif action in CAMPAIGN_FIELDS:
+        after = _fields(details, CAMPAIGN_FIELDS[action])
     elif action == "handoff_requeued":
         before, after = {"delivery_status": "failed"}, {"delivery_status": "pending"}
     elif action == "handoff_rerouted":
