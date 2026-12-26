@@ -3,7 +3,7 @@
 import json
 import sqlite3
 
-from crm_core.campaign import SEEDED_PLAYS
+from crm_core.campaign import EVENT_COUNTER_FIELDS, SEEDED_PLAYS
 from workflow_store import audit, is_blocked, save_suppression_rule, timestamp, transaction
 
 
@@ -59,6 +59,8 @@ CREATE TABLE IF NOT EXISTS campaign_members (
     added_at TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'active' {MEMBER_STATUS_CHECK},
     removed_reason TEXT NOT NULL DEFAULT '',
+    open_count INTEGER NOT NULL DEFAULT 0 CHECK (open_count >= 0),
+    click_count INTEGER NOT NULL DEFAULT 0 CHECK (click_count >= 0),
     UNIQUE(campaign_id, person_id)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS one_active_campaign ON campaign_members(person_id) WHERE status = 'active';
@@ -178,14 +180,29 @@ def _migrate_campaigns(connection):
         connection.execute("UPDATE campaigns SET owner_id = created_by WHERE owner_id IS NULL")
 
 
+def _add_member_counter_columns(connection):
+    cols = _columns(connection, "campaign_members")
+    if not cols:
+        return
+    for name in ("open_count", "click_count"):
+        if name not in cols:
+            connection.execute(
+                f"ALTER TABLE campaign_members ADD COLUMN {name} INTEGER NOT NULL DEFAULT 0 CHECK ({name} >= 0)"
+            )
+
+
 def _migrate_campaign_members(connection):
     cols = _columns(connection, "campaign_members")
-    if not cols or "removed_reason" in cols:
+    if not cols:
+        return
+    if "removed_reason" in cols:
+        _add_member_counter_columns(connection)
         return
     if getattr(connection, "dialect", "sqlite") == "postgresql":
         connection.execute("ALTER TABLE campaign_members ADD COLUMN removed_reason TEXT NOT NULL DEFAULT ''")
         _pg_drop_check_constraints(connection, "campaign_members", "status")
         connection.execute(f"ALTER TABLE campaign_members ADD CONSTRAINT campaign_members_status_check {MEMBER_STATUS_CHECK}")
+        _add_member_counter_columns(connection)
         return
 
     rows = connection.execute("SELECT * FROM campaign_members").fetchall()
@@ -201,8 +218,9 @@ def _migrate_campaign_members(connection):
             connection.executescript(CAMPAIGN_MEMBERS_DDL)
             for row in rows:
                 connection.execute("""
-                    INSERT INTO campaign_members(id, campaign_id, person_id, added_by, added_at, status, removed_reason)
-                    VALUES (?, ?, ?, ?, ?, ?, '')
+                    INSERT INTO campaign_members(
+                        id, campaign_id, person_id, added_by, added_at, status, removed_reason, open_count, click_count
+                    ) VALUES (?, ?, ?, ?, ?, ?, '', 0, 0)
                 """, (row["id"], row["campaign_id"], row["person_id"], row["added_by"], row["added_at"], row["status"]))
             connection.execute("DROP TABLE campaign_members_pre_r502")
             violations = connection.execute("PRAGMA foreign_key_check").fetchall()
@@ -475,7 +493,10 @@ class CampaignStore:
             """, (member["account_id"], member["id"], actor_id, plan.outcome,
                   plan.direction, note, timestamp(occurred_at))).lastrowid
         if plan.pause:
-            self.connection.execute("UPDATE campaign_members SET status = 'paused' WHERE person_id = ?", (member["id"],))
+            self.connection.execute(
+                "UPDATE campaign_members SET status = 'paused' WHERE person_id = ? AND status = 'active'",
+                (member["id"],),
+            )
         if plan.person_status is not None or plan.suppression:
             self.connection.execute("""
                 UPDATE people SET outreach_status = COALESCE(?, outreach_status), status = COALESCE(?, status),
@@ -486,7 +507,7 @@ class CampaignStore:
         if plan.suppression and member["email"]:
             self.connection.execute("""
                 UPDATE campaign_members SET status = 'paused'
-                WHERE person_id IN (SELECT id FROM people WHERE email = ?)
+                WHERE person_id IN (SELECT id FROM people WHERE email = ?) AND status = 'active'
             """, (member["email"],))
             save_suppression_rule(self.connection, "email", member["email"], plan.suppression, actor_id,
                                      received_at, source="sequencer")
@@ -495,6 +516,12 @@ class CampaignStore:
             VALUES (?, ?, ?, ?, ?, ?, ?)
         """, (event_id, member_id, event_type, content_hash, activity_id,
               timestamp(occurred_at), timestamp(received_at)))
+        counter_column = EVENT_COUNTER_FIELDS.get(event_type)
+        if counter_column is not None:
+            self.connection.execute(
+                f"UPDATE campaign_members SET {counter_column} = {counter_column} + 1 WHERE id = ?",
+                (member_id,),
+            )
 
     def audit(self, actor_id, account_id, action, details, occurred_at):
         audit(self.connection, actor_id, account_id, action, details, now=occurred_at)

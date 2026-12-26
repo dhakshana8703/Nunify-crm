@@ -10,7 +10,8 @@ from crm_core.outreach_status import event_outreach_status, observed_outreach_st
 
 
 EVENT_OUTCOMES = {"sent": "sent", "replied": "replied", "bounced": "bounced", "unsubscribed": "opted_out"}
-EVENT_TYPES = {*EVENT_OUTCOMES, "opened", "clicked"}
+EVENT_COUNTER_FIELDS = {"opened": "open_count", "clicked": "click_count"}
+EVENT_TYPES = {*EVENT_OUTCOMES, *EVENT_COUNTER_FIELDS}
 PLATFORMS = {"", "cvent", "unknown", "none", "unknown_or_none"}
 EVENT_WINDOWS = {"", "0-3", "4-9", "10-18", "none"}
 PLATFORM_SIGNAL = "Registration platform - "
