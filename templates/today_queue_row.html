@@ -20,7 +20,7 @@
   <div class="workflow-item-actions">
     {% if item.can_log_activity and not item.task_only %}
       <a class="button button-small" data-activity-open aria-haspopup="dialog" aria-controls="activity-dialog"
-         href="{{ url_for('workflow.activity_form', account_id=item.account_id, person_id=item.person_id) }}">Log activity</a>
+         href="{{ url_for('workflow.activity_form', account_id=item.account_id, person_id=item.person_id, **({'task_id': item.task_id} if item.task_id else {})) }}">Log activity</a>
     {% endif %}
     {% if item.task_id %}
       <form action="{{ url_for('workflow.update_task', task_id=item.task_id) }}" method="post">

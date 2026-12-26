@@ -2,11 +2,13 @@
 
 import hashlib
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import NamedTuple, Protocol
 
+from crm_core.account_facts import business_day
 from crm_core.calendar_dates import event_window_bounds, matches_event_window, upcoming_date
 from crm_core.outreach_status import event_outreach_status, observed_outreach_status
+from crm_core.task_fields import task_due_at
 
 
 EVENT_OUTCOMES = {"sent": "sent", "replied": "replied", "bounced": "bounced", "unsubscribed": "opted_out"}
@@ -21,6 +23,17 @@ CAMPAIGN_CHANNELS = ("email", "linkedin", "call", "multi")
 CAMPAIGN_STATUSES = ("draft", "active", "paused", "done")
 MEMBER_STATUSES = ("active", "paused", "finished", "removed")
 PERSONA_TIERS = ("P1", "P2", "other")
+MANUAL_STEP_TYPES = ("linkedin_connect", "linkedin_message", "call")
+STEP_TYPE_LABELS = {
+    "linkedin_connect": "LinkedIn connect",
+    "linkedin_message": "LinkedIn message",
+    "call": "Call",
+}
+STEP_TASK_KINDS = {
+    "linkedin_connect": "linkedin",
+    "linkedin_message": "linkedin",
+    "call": "call",
+}
 
 # Authoritative R5-02 seeded plays from docs/architecture.md section 4.5.
 # Uses the story name "Timing window" per R5-02 decision.
@@ -117,6 +130,13 @@ class CampaignRepository(Protocol):
     def system_actor(self): ...
     def save_event(self, event_id, member_id, event_type, note, content_hash,
                    occurred_at, received_at, member, actor_id, plan): ...
+    def create_campaign_step(self, campaign_id, *, day_offset, step_type, instruction_text): ...
+    def active_step_members(self): ...
+    def next_incomplete_step(self, campaign_id, member_id): ...
+    def previous_step_completion(self, campaign_id, member_id, before_step_order): ...
+    def step_task_exists(self, member_id, step_id): ...
+    def create_step_task(self, *, account_id, person_id, owner_id, campaign_member_id, campaign_step_id,
+                         title, kind, note, due_on, due_at, created_at): ...
     def audit(self, actor_id, account_id, action, details, occurred_at): ...
 
 
@@ -386,6 +406,79 @@ def update_member_status(store: CampaignRepository, campaign, member, *, status,
         "previous_status": member["status"], "status": status, "removed_reason": reason,
     }, occurred_at)
     return True
+
+
+def save_campaign_step(store: CampaignRepository, campaign, *, day_offset, step_type, instruction_text,
+                       actor_id, occurred_at):
+    if step_type not in MANUAL_STEP_TYPES:
+        raise CampaignError(400, "Choose LinkedIn connect, LinkedIn message, or Call.")
+    if type(day_offset) is not int or day_offset < 0 or day_offset > 3650:
+        raise CampaignError(400, "Day offset must be a non-negative whole number.")
+    instruction = _clean_text(instruction_text, 1000)
+    step_id, step_order = store.create_campaign_step(
+        campaign["id"], day_offset=day_offset, step_type=step_type, instruction_text=instruction,
+    )
+    store.audit(actor_id, None, "campaign_step_created", {
+        "campaign_id": campaign["id"], "step_id": step_id, "step_order": step_order,
+        "day_offset": day_offset, "step_type": step_type,
+    }, occurred_at)
+    return step_id
+
+
+def _anchor_day(value, timezone_name):
+    if not value or not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return None
+    return business_day(parsed, timezone_name)
+
+
+def advance_campaign_steps(store: CampaignRepository, today, occurred_at, timezone_name="Asia/Kolkata"):
+    """Create the next due manual step task for each active member of an active campaign.
+
+    Step 1 anchors on campaign_members.added_at; each subsequent step anchors on the
+    preceding completed step's tasks.completed_at for the same campaign_member_id.
+    Both anchor timestamps are evaluated in timezone_name.
+    """
+    created = 0
+    for member in store.active_step_members():
+        if store.is_blocked(member["account_id"], member["person_id"]):
+            continue
+        step = store.next_incomplete_step(member["campaign_id"], member["id"])
+        if step is None:
+            continue
+        if store.step_task_exists(member["id"], step["id"]):
+            continue
+        previous = store.previous_step_completion(member["campaign_id"], member["id"], step["step_order"])
+        anchor_raw = member["added_at"] if previous is None else previous["completed_at"]
+        anchor_day = _anchor_day(anchor_raw, timezone_name)
+        if anchor_day is None:
+            continue
+        due_day = anchor_day + timedelta(days=int(step["day_offset"]))
+        if due_day > today:
+            continue
+        due_on = due_day.isoformat()
+        owner_timezone = member["owner_timezone"] or "UTC"
+        title = f"{STEP_TYPE_LABELS[step['step_type']]} - {member['person_name']}"
+        if store.create_step_task(
+            account_id=member["account_id"],
+            person_id=member["person_id"],
+            owner_id=member["owner_id"],
+            campaign_member_id=member["id"],
+            campaign_step_id=step["id"],
+            title=title,
+            kind=STEP_TASK_KINDS[step["step_type"]],
+            note=step["instruction_text"] or "",
+            due_on=due_on,
+            due_at=task_due_at(due_on, owner_timezone),
+            created_at=occurred_at,
+        ):
+            created += 1
+    return created
 
 
 def plan_sequence_event(event_type, person_status, account_stage, do_not_contact):

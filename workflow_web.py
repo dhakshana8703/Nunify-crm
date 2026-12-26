@@ -669,8 +669,10 @@ def activity_form(account_id, person_id=None):
     if person and (reason := store.restriction_for(account_id, person["id"])):
         abort(403, f"Outreach is blocked. {reason}.")
     template = "activity_form.html" if request.args.get("dialog") == "1" else "activity_entry.html"
+    task_id = request.args.get("task_id", type=int)
     return render_template(template, account=account, activity_person_id=person["id"] if person else None,
                            activity_contact=person if person_id is not None else None,
+                           activity_task_id=task_id if task_id and task_id > 0 else None,
                            **_activity_form_context(account, store))
 
 
@@ -684,6 +686,7 @@ def log_activity(account_id, person_id=None):
             account = account_required(account_id, write=True)
             if person_id is not None and "person_id" in request.form:
                 abort(400, "This form uses the contact from the contact page.")
+            task_id = request.form.get("task_id", type=int)
             data = ActivitySubmission(
                 actor_id=user["id"], actor_timezone=user["timezone"],
                 key=submitted("action_key", max_length=64, required=True), revision=request.form.get("revision", type=int),
@@ -692,6 +695,7 @@ def log_activity(account_id, person_id=None):
                 person_key=str(person_id) if person_id is not None else request.form.get("person_id", ""),
                 due_on=submitted("due_on", max_length=10), due_tomorrow=request.form.get("due_tomorrow") == "1",
                 next_step=submitted("next_step", max_length=180),
+                complete_task_id=task_id if task_id and task_id > 0 else None,
             )
             record_activity(SqlActivityStore(connection), account, data, now())
     except InvalidActivity as error:

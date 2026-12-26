@@ -77,7 +77,18 @@ CREATE TABLE IF NOT EXISTS sequence_events (
 );
 CREATE INDEX IF NOT EXISTS sequence_events_member ON sequence_events(member_id, event_type);
 """
-SCHEMA = SALES_VIEWS_DDL + CAMPAIGNS_DDL + CAMPAIGN_MEMBERS_DDL + SEQUENCE_EVENTS_DDL
+CAMPAIGN_STEPS_DDL = """
+CREATE TABLE IF NOT EXISTS campaign_steps (
+    id INTEGER PRIMARY KEY,
+    campaign_id INTEGER NOT NULL REFERENCES campaigns(id),
+    step_order INTEGER NOT NULL CHECK (step_order >= 1),
+    day_offset INTEGER NOT NULL CHECK (day_offset >= 0),
+    step_type TEXT NOT NULL CHECK (step_type IN ('linkedin_connect', 'linkedin_message', 'call')),
+    instruction_text TEXT NOT NULL DEFAULT '',
+    UNIQUE(campaign_id, step_order)
+);
+"""
+SCHEMA = SALES_VIEWS_DDL + CAMPAIGNS_DDL + CAMPAIGN_MEMBERS_DDL + SEQUENCE_EVENTS_DDL + CAMPAIGN_STEPS_DDL
 
 
 def _columns(connection, table):
@@ -253,6 +264,24 @@ def _seed_plays(connection):
         ))
 
 
+def _migrate_task_campaign_links(connection):
+    cols = _columns(connection, "tasks")
+    if not cols:
+        return
+    additions = {
+        "campaign_member_id": "INTEGER REFERENCES campaign_members(id)",
+        "campaign_step_id": "INTEGER REFERENCES campaign_steps(id)",
+    }
+    for name, definition in additions.items():
+        if name not in cols:
+            connection.execute(f"ALTER TABLE tasks ADD COLUMN {name} {definition}")
+    connection.execute("""
+        CREATE UNIQUE INDEX IF NOT EXISTS tasks_campaign_member_step
+        ON tasks(campaign_member_id, campaign_step_id)
+        WHERE campaign_member_id IS NOT NULL AND campaign_step_id IS NOT NULL
+    """)
+
+
 def initialize(connection):
     connection.executescript(SCHEMA)
     if getattr(connection, "dialect", "sqlite") == "postgresql":
@@ -260,12 +289,14 @@ def initialize(connection):
             _migrate_sales_views(connection)
             _migrate_campaigns(connection)
             _migrate_campaign_members(connection)
+            _migrate_task_campaign_links(connection)
             _seed_plays(connection)
     else:
         _migrate_sales_views(connection)
         _migrate_campaign_members(connection)
         with transaction(connection):
             _migrate_campaigns(connection)
+            _migrate_task_campaign_links(connection)
             _seed_plays(connection)
 
 
@@ -525,3 +556,78 @@ class CampaignStore:
 
     def audit(self, actor_id, account_id, action, details, occurred_at):
         audit(self.connection, actor_id, account_id, action, details, now=occurred_at)
+
+    def steps_for_campaign(self, campaign_id):
+        return self.connection.execute("""
+            SELECT * FROM campaign_steps WHERE campaign_id = ? ORDER BY step_order ASC
+        """, (campaign_id,)).fetchall()
+
+    def create_campaign_step(self, campaign_id, *, day_offset, step_type, instruction_text):
+        next_order = self.connection.execute(
+            "SELECT COALESCE(MAX(step_order), 0) + 1 FROM campaign_steps WHERE campaign_id = ?",
+            (campaign_id,),
+        ).fetchone()[0]
+        step_id = self.connection.execute("""
+            INSERT INTO campaign_steps(campaign_id, step_order, day_offset, step_type, instruction_text)
+            VALUES (?, ?, ?, ?, ?)
+        """, (campaign_id, next_order, day_offset, step_type, instruction_text)).lastrowid
+        return step_id, next_order
+
+    def active_step_members(self):
+        return self.connection.execute("""
+            SELECT m.id, m.campaign_id, m.person_id, m.added_at,
+                   p.name AS person_name, p.account_id,
+                   w.owner_id, u.timezone AS owner_timezone
+            FROM campaign_members m
+            JOIN campaigns c ON c.id = m.campaign_id
+            JOIN people p ON p.id = m.person_id
+            JOIN accounts a ON a.id = p.account_id
+            JOIN account_work w ON w.account_id = a.id
+            JOIN users u ON u.id = w.owner_id
+            WHERE m.status = 'active' AND c.status = 'active'
+              AND a.deleted_at IS NULL AND p.deleted_at IS NULL AND w.owner_id IS NOT NULL
+            ORDER BY m.id ASC
+        """).fetchall()
+
+    def next_incomplete_step(self, campaign_id, member_id):
+        return self.connection.execute("""
+            SELECT cs.* FROM campaign_steps cs
+            LEFT JOIN tasks t
+                ON t.campaign_step_id = cs.id
+               AND t.campaign_member_id = ?
+               AND t.status = 'done'
+            WHERE cs.campaign_id = ? AND t.id IS NULL
+            ORDER BY cs.step_order ASC
+            LIMIT 1
+        """, (member_id, campaign_id)).fetchone()
+
+    def previous_step_completion(self, campaign_id, member_id, before_step_order):
+        return self.connection.execute("""
+            SELECT t.completed_at FROM tasks t
+            JOIN campaign_steps cs ON cs.id = t.campaign_step_id
+            WHERE t.campaign_member_id = ?
+              AND cs.campaign_id = ?
+              AND cs.step_order < ?
+              AND t.status = 'done'
+            ORDER BY cs.step_order DESC
+            LIMIT 1
+        """, (member_id, campaign_id, before_step_order)).fetchone()
+
+    def step_task_exists(self, member_id, step_id):
+        return self.connection.execute("""
+            SELECT 1 FROM tasks WHERE campaign_member_id = ? AND campaign_step_id = ?
+        """, (member_id, step_id)).fetchone() is not None
+
+    def create_step_task(self, *, account_id, person_id, owner_id, campaign_member_id, campaign_step_id,
+                         title, kind, note, due_on, due_at, created_at):
+        cursor = self.connection.execute("""
+            INSERT INTO tasks(
+                account_id, person_id, owner_id, title, kind, note, due_on, due_at,
+                created_at, status, campaign_member_id, campaign_step_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)
+            ON CONFLICT DO NOTHING
+        """, (
+            account_id, person_id, owner_id, title, kind, note, due_on, due_at,
+            timestamp(created_at), campaign_member_id, campaign_step_id,
+        ))
+        return cursor.rowcount == 1

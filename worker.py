@@ -11,7 +11,9 @@ from pathlib import Path
 
 import worker_status
 import workflow_store
-from account_facts_store import initialize_account_facts, refresh_daily_account_facts
+from account_facts_store import crm_business_day, initialize_account_facts, refresh_daily_account_facts
+from campaign_store import CampaignStore, initialize as initialize_campaigns
+from crm_core.campaign import advance_campaign_steps
 from account_classification_store import initialize_classification
 from crm_core.growth import (
     CRAWL_BATCH_SIZE, QUALIFICATION_BATCH_SIZE, enrich_next, queue_eligible_auto_searches,
@@ -72,12 +74,15 @@ def run_pass(connection, cvent_dir, directory_dir, *, connectors=None, apollo=No
             hubspot_outcomes if hubspot_outcomes is not None else HubSpotOutcomeProvider(),
             portal, clock=clock,
         )
+    timezone_name = os.environ.get("CRM_BUSINESS_TIMEZONE", "Asia/Kolkata")
     refresh_daily_account_facts(connection, clock())
+    with workflow_store.transaction(connection):
+        advance_campaign_steps(CampaignStore(connection), crm_business_day(clock()), clock(), timezone_name=timezone_name)
     run_nightly_fit_recalculation(
         growth,
         clock=clock,
         limit=QUALIFICATION_BATCH_SIZE,
-        timezone_name=os.environ.get("CRM_BUSINESS_TIMEZONE", "Asia/Kolkata"),
+        timezone_name=timezone_name,
     )
     return handoff, credit, sources, (qualification or crawl)
 
@@ -167,6 +172,7 @@ def main():
         initialize_hubspot(connection)
         initialize_hubspot_sync(connection)
         initialize_hubspot_outcomes(connection)
+        initialize_campaigns(connection)
         initialize_account_facts(connection)
         initialize_classification(connection)
         next_status_update = 0

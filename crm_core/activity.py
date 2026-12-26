@@ -58,6 +58,7 @@ class ActivitySubmission:
     due_on: str = ""
     due_tomorrow: bool = False
     next_step: str = ""
+    complete_task_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -75,6 +76,7 @@ class ActivityChange:
     due_on: str | None
     task_title: str | None
     task_owner_id: int
+    complete_task_id: int | None = None
 
 
 class ActivityStore(Protocol):
@@ -145,6 +147,8 @@ def record_activity(store: ActivityStore, account, submission: ActivitySubmissio
     due_request = {"relative": "tomorrow"} if submission.due_tomorrow else submission.due_on
     fields = [account_id, submission.person_key, submission.channel, outcome, submission.note,
               due_request, submission.next_step]
+    if submission.complete_task_id is not None:
+        fields.append({"complete_task_id": submission.complete_task_id})
     request_hash = hashlib.sha256(json.dumps(fields).encode()).hexdigest()
     existing = store.previous_activity(submission.actor_id, submission.key)
     if existing is not None:
@@ -183,5 +187,6 @@ def record_activity(store: ActivityStore, account, submission: ActivitySubmissio
         saved_at=saved_at, direction=direction, stage=stage if stage != account["stage"] else None,
         person_status=person_status, do_not_contact=outcome in STOP_OUTREACH, opt_out_email=opt_out_email,
         due_on=due_on, task_title=task_title, task_owner_id=account["owner_id"],
+        complete_task_id=submission.complete_task_id,
     ))
     return True

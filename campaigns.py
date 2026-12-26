@@ -9,8 +9,10 @@ from campaign_store import CampaignStore, initialize
 from crm_core.campaign import (
     CAMPAIGN_CHANNELS,
     CAMPAIGN_STATUSES,
+    MANUAL_STEP_TYPES,
     MEMBER_STATUSES,
     PERSONA_TIERS,
+    STEP_TYPE_LABELS,
     CampaignError,
     campaign_candidates,
     eligibility_reason,
@@ -20,6 +22,7 @@ from crm_core.campaign import (
     record_sequence_event,
     require_campaign_access,
     save_campaign,
+    save_campaign_step,
     save_view,
     update_campaign,
     update_member_status,
@@ -292,8 +295,35 @@ def detail(campaign_id):
         sequencer_connected=sequencer_connected,
         status=status,
         summaries=summaries,
+        steps=store.steps_for_campaign(campaign_id),
+        manual_step_types=MANUAL_STEP_TYPES,
+        step_type_labels=STEP_TYPE_LABELS,
         **context,
     )
+
+
+@bp.post("/campaigns/<int:campaign_id>/steps")
+def add_step(campaign_id):
+    staff_required()
+    raw_offset = (request.form.get("day_offset") or "").strip()
+    if not raw_offset.isascii() or not raw_offset.isdecimal():
+        abort(400, "Day offset must be a non-negative whole number.")
+    day_offset = int(raw_offset)
+    step_type = request.form.get("step_type", "")
+    instruction_text = request.form.get("instruction_text", "")
+    with _campaign_write() as store:
+        user = staff_required(connection=store.connection)
+        campaign = _campaign(store, campaign_id)
+        save_campaign_step(
+            store, campaign,
+            day_offset=day_offset,
+            step_type=step_type,
+            instruction_text=instruction_text,
+            actor_id=user["id"],
+            occurred_at=now(),
+        )
+    flash("Campaign step added.", "success")
+    return redirect(url_for("campaigns.detail", campaign_id=campaign_id), code=303)
 
 
 @bp.post("/campaigns/<int:campaign_id>/settings")

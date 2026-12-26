@@ -22,6 +22,7 @@
   {{ csrf() }}
   <input type="hidden" name="action_key" value="{{ action_key }}">
   <input type="hidden" name="revision" value="{{ work.revision }}">
+  {% if activity_task_id %}<input type="hidden" name="task_id" value="{{ activity_task_id }}">{% endif %}
   {% if work.blocked %}<p class="workflow-notice is-error">{{ work.blocked }}. Outreach and new follow-ups are blocked.</p>{% endif %}
   <div class="workflow-form-grid">
     {% if activity_contact %}

@@ -83,6 +83,44 @@
     </section>
   {% endif %}
 
+  <section class="source-panel workflow-section" aria-labelledby="campaign-steps-heading">
+    <header class="panel-header"><h2 id="campaign-steps-heading">Manual steps</h2></header>
+    <div class="workflow-panel-body">
+      {% if steps %}
+        <ul class="workflow-list workflow-compact-list">
+          {% for step in steps %}
+            <li class="workflow-row">
+              <div>
+                <h3>Step {{ step.step_order }} - {{ step_type_labels[step.step_type] }} (Day {{ step.day_offset }})</h3>
+                {% if step.instruction_text %}<p>{{ step.instruction_text }}</p>{% endif %}
+              </div>
+            </li>
+          {% endfor %}
+        </ul>
+      {% else %}
+        <p class="empty-state">No manual LinkedIn or call steps defined yet.</p>
+      {% endif %}
+      {% if current_user.role in ('admin', 'manager') %}
+        <details class="workflow-detail-form">
+          <summary>Add manual step</summary>
+          <form method="post" action="{{ url_for('campaigns.add_step', campaign_id=campaign.id) }}" class="workflow-form">
+            {{ csrf() }}
+            <div class="workflow-form-grid">
+              <label>Day offset (from member join date)<input name="day_offset" type="number" min="0" max="3650" step="1" value="0" required></label>
+              <label>Step type
+                <select name="step_type" required>
+                  {% for value in manual_step_types %}<option value="{{ value }}">{{ step_type_labels[value] }}</option>{% endfor %}
+                </select>
+              </label>
+            </div>
+            <label>Instructions<textarea name="instruction_text" rows="2" maxlength="1000"></textarea></label>
+            <div><button class="button button-primary" type="submit">Add step</button></div>
+          </form>
+        </details>
+      {% endif %}
+    </div>
+  </section>
+
   <section class="source-panel workflow-section" aria-labelledby="campaign-members-heading">
     <header class="panel-header"><h2 id="campaign-members-heading">Members</h2></header>
     {% if candidates %}

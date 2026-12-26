@@ -55,3 +55,9 @@ class SqlActivityStore:
         if change.stage:
             self.connection.execute("UPDATE account_work SET stage = ? WHERE account_id = ?",
                                     (change.stage, change.account_id))
+        if change.complete_task_id is not None:
+            self.connection.execute("""
+                UPDATE tasks SET status = 'done', completed_at = ?
+                WHERE id = ? AND account_id = ? AND status != 'done'
+                  AND (person_id IS NULL OR person_id = ?)
+            """, (created_at, change.complete_task_id, change.account_id, change.person_id))

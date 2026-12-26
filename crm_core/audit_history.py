@@ -31,6 +31,7 @@ ENTITY_ACTIONS = {
     "campaign_created": ("campaign", "campaign_id"), "campaign_updated": ("campaign", "campaign_id"),
     "campaign_member_added": ("campaign", "campaign_id"), "campaign_member_reenrolled": ("campaign", "campaign_id"),
     "campaign_member_status_changed": ("campaign", "campaign_id"),
+    "campaign_step_created": ("campaign", "campaign_id"),
     "classification_settings_saved": ("config", None),
     "classification_backfill_run": ("config", None),
     "classification_confirmed": ("account", None),
@@ -73,6 +74,7 @@ CAMPAIGN_FIELDS = {
     "campaign_member_added": ("campaign_id", "person_id"),
     "campaign_member_reenrolled": ("campaign_id", "person_id", "previous_status"),
     "campaign_member_status_changed": ("campaign_id", "person_id", "previous_status", "status", "removed_reason"),
+    "campaign_step_created": ("campaign_id", "step_id", "step_order", "day_offset", "step_type"),
 }
 
 CLASSIFICATION_SETTINGS_FIELDS = (

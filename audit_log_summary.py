@@ -43,6 +43,7 @@ FALLBACK = {
     "campaign_member_added": "Added a contact to a campaign locally.",
     "campaign_member_reenrolled": "Re-enrolled a contact into a campaign locally.",
     "campaign_member_status_changed": "Updated a campaign member status.",
+    "campaign_step_created": "Added a manual campaign step.",
     "classification_settings_saved": "Saved the account classification rules.",
     "classification_backfill_run": "Ran account type classification.",
     "classification_confirmed": "Confirmed the account organization type classification.",

@@ -114,6 +114,7 @@ ROUTE_POLICIES = {
         "POST /campaigns",
         "POST /campaigns/<int:campaign_id>/settings",
         "POST /campaigns/<int:campaign_id>/enroll-play",
+        "POST /campaigns/<int:campaign_id>/steps",
     ),
     "sales": (
         "GET /today",
