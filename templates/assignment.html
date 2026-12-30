@@ -205,9 +205,9 @@
               <dl class="assignment-details">
                 <div><dt>Stage</dt><dd>{{ label(item.stage) }}</dd></div>
                 <div><dt>Current owner</dt><dd>{{ item.owner_name or 'Unassigned' }}</dd></div>
-                {% if item.fit_score is not none %}<div><dt>Fit score</dt><dd>{{ item.fit_score }}</dd></div>{% endif %}
-                {% if item.evidence_labels %}<div><dt>Source</dt><dd>{{ item.evidence_labels|join(' · ') }}</dd></div>{% endif %}
-                {% if item.next_event %}<div><dt>Next event</dt><dd><time datetime="{{ item.next_event }}">{{ item.next_event }}</time></dd></div>{% endif %}
+                <div><dt>Fit score</dt><dd>{% if item.fit_score is not none %}{{ item.fit_score }}{% if scoring_enabled is defined and not scoring_enabled %} <small class="assignment-score-note">(paused)</small>{% endif %}{% else %}<span class="is-empty">-</span>{% endif %}</dd></div>
+                <div><dt>Source</dt><dd>{% if item.evidence_labels %}<span class="assignment-sources">{% for src in item.evidence_labels %}<span class="assignment-source-pill" title="{{ src }}">{{ 'Directory' if src == 'Directory of Associations' else src }}</span>{% endfor %}</span>{% else %}<span class="is-empty">-</span>{% endif %}</dd></div>
+                <div><dt>Next event</dt><dd>{% if item.next_event %}<time datetime="{{ item.next_event }}">{{ item.next_event }}</time>{% else %}<span class="is-empty">-</span>{% endif %}</dd></div>
               </dl>
             </div>
           </div>

@@ -454,7 +454,9 @@ def assignment():
     filtered_rows = assignment_rows(rows, sources_by_account, SqlWorkStore(db()).qualification_scores(),
                                     selected, source, owner, stage, organization_type)
     from growth_store import SqlGrowthStore
-    platform_domains = SqlGrowthStore(db()).rules().get("platform_domains")
+    growth_rules = SqlGrowthStore(db()).rules()
+    platform_domains = growth_rules.get("platform_domains")
+    scoring_enabled = bool(growth_rules.get("scoring_enabled", False))
     regions = sorted({row["region"] for row in rows if row["region"]}, key=str.casefold)
     facts = {key: request.args.get(key, "") for key in ("region", "platform", "event_window", "scoring_filter")}
     for key in ("score_min", "score_max"):
@@ -488,7 +490,7 @@ def assignment():
         organization_type=organization_type, owner_options=owner_options, owner=owner,
         stage_options=stage_options, stage=stage, show_suppressed=include_suppressed,
         account_request_count=SqlAccountRequestStore(db()).count(),
-        regions=regions, platform_options=ASSIGNMENT_PLATFORMS, **facts,
+        regions=regions, platform_options=ASSIGNMENT_PLATFORMS, scoring_enabled=scoring_enabled, **facts,
     )
 
 
