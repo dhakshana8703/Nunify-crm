@@ -351,6 +351,7 @@ def preview_rows(rows, mapping, defaults, keep_columns, filters, evaluator, *, r
     annotated = {}
     first_by_identity = {}
     first_by_source_id = {}
+    first_name_by_root = {}
     has_directory_source_id = source_slug == "directory" and bool(mapping.get("source_id"))
     filtered = 0
     total = 0
@@ -360,6 +361,9 @@ def preview_rows(rows, mapping, defaults, keep_columns, filters, evaluator, *, r
                           source_slug=source_slug, content_sha256=content_sha256, sheet_name=sheet_name)
         reason = validation_reason(payload)
         identity = duplicate_key(payload) if not reason else None
+        row_domain = organization_host(_text(payload.get("domain") or payload.get("website"))) if not reason else ""
+        row_root = root_domain(row_domain) if row_domain else ""
+        row_name = normalized_words(_text(payload.get("name"))) if not reason else ""
         explicit_id = payload.get("source_id") if (has_directory_source_id and not reason) else ""
         duplicate_of = first_by_identity.get(identity) if identity else None
         duplicate_reason = f"Duplicates organization identity on row {duplicate_of}." if duplicate_of is not None else ""
@@ -367,13 +371,20 @@ def preview_rows(rows, mapping, defaults, keep_columns, filters, evaluator, *, r
             duplicate_of = first_by_source_id.get(explicit_id)
             if duplicate_of is not None:
                 duplicate_reason = f"Duplicates listing ID on row {duplicate_of}."
+        subdomain_conflict = (
+            duplicate_of is None
+            and bool(row_root)
+            and row_root in first_name_by_root
+            and first_name_by_root[row_root] != row_name
+        )
         if identity and identity not in first_by_identity:
             first_by_identity[identity] = row_number
         if explicit_id and explicit_id not in first_by_source_id:
             first_by_source_id[explicit_id] = row_number
+        if row_root and row_root not in first_name_by_root:
+            first_name_by_root[row_root] = row_name
         column_match = matches_filters(raw, filters)
         if policy_reason is None:
-            selected = column_match
             if reason:
                 category, detail = "invalid", reason
             elif duplicate_of is not None:
@@ -384,11 +395,15 @@ def preview_rows(rows, mapping, defaults, keep_columns, filters, evaluator, *, r
                     category = "suppressed"
                 elif result in {"invalid", "review"}:
                     category = result
+                elif subdomain_conflict:
+                    category = "review"
+                    detail = "The domain is shared with a differently named or ambiguous account."
                 elif result == "unchanged" or "Matches an existing account" in detail:
                     category = "merge"
                 else:
                     category = "new"
-            if not selected:
+            selected = column_match
+            if not column_match:
                 filtered += 1
         else:
             if reason:
@@ -408,15 +423,18 @@ def preview_rows(rows, mapping, defaults, keep_columns, filters, evaluator, *, r
                         filtered += 1
                     else:
                         result, detail = evaluator(payload)
-                        selected = result not in {"suppressed", "invalid", "review"}
                         if result == "suppressed":
                             category = "suppressed"
                         elif result in {"invalid", "review"}:
                             category = result
+                        elif subdomain_conflict:
+                            category = "review"
+                            detail = "The domain is shared with a differently named or ambiguous account."
                         elif result == "unchanged" or "Matches an existing account" in detail:
                             category = "merge"
                         else:
                             category = "new"
+                        selected = category not in {"suppressed", "invalid", "review"}
         annotated[row_number] = (category, detail, selected)
         if category != "filtered":
             counts[category] += 1

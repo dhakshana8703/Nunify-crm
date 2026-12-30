@@ -8,7 +8,11 @@
 <section class="source-panel workflow-panel-body" aria-label="External ingest setup">
   <p>Copy this key now. The CRM shows it once.</p>
   <p><code>{{ new_key }}</code></p>
-  <p>POST JSON to <code>{{ url_for('source_ops.ingest', slug=slug) }}</code> with an <code>Authorization: Bearer &lt;key&gt;</code> header. Use the same idempotency key when retrying the same records.</p>
+  <p>Use the multi-batch R4-07 ingest API with an <code>Authorization: Bearer &lt;key&gt;</code> header:</p>
+  <pre class="original-evidence">POST /api/ingest/{{ slug }}/runs
+POST /api/ingest/{{ slug }}/runs/&lt;run_id&gt;/records
+POST /api/ingest/{{ slug }}/runs/&lt;run_id&gt;/complete</pre>
+  <p>Legacy single-batch endpoint (deprecated for new scrapers): <code>POST {{ url_for('source_ops.ingest', slug=slug) }}</code></p>
   <pre class="original-evidence">{"idempotency_key":"sample-01","records":[{"source_id":"org-01","name":"Example Association","domain":"example.org"}]}</pre>
 </section>
 {% endblock %}

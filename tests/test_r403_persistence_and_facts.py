@@ -161,6 +161,12 @@ class R403PersistenceAndFactsTest(unittest.TestCase):
     def test_signals_event_dedup_precedence_overrides_and_uploaded_candidates(self):
         create_app(self.database, demo=True)
         with closing(connect(self.database)) as db, transaction(db):
+            from crm_core.growth import DEFAULT_RULES
+            db.execute(
+                "INSERT INTO workflow_settings(key, value) VALUES ('qualification', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (json.dumps({**DEFAULT_RULES, "scoring_enabled": True}),),
+            )
             # 1. Cvent account with confirmed Cvent event date & score override
             cvent_acc = db.execute("""
                 INSERT INTO accounts(identity_key, name, domain, organization_type)

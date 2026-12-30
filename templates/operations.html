@@ -164,8 +164,23 @@
     </div>
   </section>
   {% if current_user.role == 'admin' %}
-    <section class="source-panel workflow-panel">
-      <header class="panel-header"><h2>Qualification settings</h2></header>
+    <section class="source-panel workflow-panel" aria-labelledby="scoring-toggle-heading">
+      <header class="panel-header">
+        <h2 id="scoring-toggle-heading">Qualification settings</h2>
+        <span class="workflow-badge{% if not config.scoring_enabled %} is-overdue{% endif %}">{{ 'Active (ON)' if config.scoring_enabled else 'Paused (OFF)' }}</span>
+      </header>
+      <form class="workflow-form workflow-panel-body" method="post" action="{{ url_for('growth_ops.set_scoring_enabled') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        {% if config.scoring_enabled %}
+          <input type="hidden" name="scoring_enabled" value="0">
+          <p>Scoring is active. New and crawled accounts are automatically scored and staged against the threshold below.</p>
+          <button class="button" type="submit">Turn scoring criteria OFF</button>
+        {% else %}
+          <input type="hidden" name="scoring_enabled" value="1">
+          <p>Scoring criteria are <strong>paused (OFF)</strong>. Newly imported and crawled accounts stay Discovered; existing scores and manual overrides remain untouched. Automatic enrichment searches are paused while scoring is off.</p>
+          <button class="button button-primary" type="submit">Turn scoring criteria ON</button>
+        {% endif %}
+      </form>
       <form class="workflow-form workflow-panel-body" method="post" action="{{ url_for('growth_ops.edit_rules') }}">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <label>Conference terms <input name="terms" value="{{ config.conference_terms|join(', ') }}" required></label>
@@ -197,7 +212,13 @@
       <h2 id="enrichment-approvals-heading">Enrichment approvals ({{ approval_candidates|length }})</h2>
     </header>
     <div class="workflow-panel-body">
-      <p>Accounts scoring {{ config.qualified_at }}-{{ config.auto_at - 1 }} (or Manager-overridden below {{ config.auto_at }}) require explicit approval before Apollo search. Approving queues a free contact search only; email unlocks remain a separate action. Daily auto-search usage today: {{ auto_usage_today }} of {{ config.daily_auto_budget }} companies.</p>
+      {% if not config.scoring_enabled %}
+        <p>Scoring criteria are currently paused (OFF). Manual approvals apply to overridden accounts below {{ config.auto_at }}. Daily auto-search usage today: {{ auto_usage_today }} of {{ config.daily_auto_budget }} companies.</p>
+      {% elif config.qualified_at >= config.auto_at %}
+        <p>Qualification threshold ({{ config.qualified_at }}+) is at or above the auto-search cutoff ({{ config.auto_at }}+). Accounts manually overridden below {{ config.auto_at }} require explicit approval before Apollo search. Approving queues a free contact search only; email unlocks remain a separate action. Daily auto-search usage today: {{ auto_usage_today }} of {{ config.daily_auto_budget }} companies.</p>
+      {% else %}
+        <p>Accounts scoring {{ config.qualified_at }}-{{ config.auto_at - 1 }} (or manually overridden below {{ config.auto_at }}) require explicit approval before Apollo search. Approving queues a free contact search only; email unlocks remain a separate action. Daily auto-search usage today: {{ auto_usage_today }} of {{ config.daily_auto_budget }} companies.</p>
+      {% endif %}
       {% if approval_candidates %}
         <form class="workflow-form" method="post" action="{{ url_for('growth_ops.approve_enrichment') }}">
           <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">

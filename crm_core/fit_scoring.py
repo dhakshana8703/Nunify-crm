@@ -124,6 +124,32 @@ def _platform_display_name(platform: str, platform_detail: str | None) -> str:
     return "Unknown"
 
 
+def is_unrecognized_platform(
+    platform: str | None,
+    platform_detail: str | None,
+    platform_domains: dict[str, str] | None = None,
+) -> bool:
+    """Return True when platform is other_detected and its vendor is not in platform_domains."""
+    kind = (platform or "unknown").strip().casefold()
+    if kind != "other_detected":
+        return False
+    detail = (platform_detail or "").strip()
+    if not detail:
+        return True
+    parts = [part.strip().casefold() for part in detail.split(",") if part.strip()]
+    if not parts:
+        return True
+    if platform_domains is None:
+        # When callers omit the configured allowlist, treat bare domain names as unrecognized.
+        return any(bool(re.fullmatch(r"(?:[a-z0-9-]+\.)+[a-z]{2,}", part)) for part in parts)
+    known_labels = {
+        str(label).strip().casefold()
+        for label in platform_domains.values()
+        if str(label).strip()
+    }
+    return any(part not in known_labels for part in parts)
+
+
 def score_platform_signal(
     platform: str,
     platform_confidence: str,
@@ -131,6 +157,7 @@ def score_platform_signal(
     weights: dict[str, int],
     *,
     evidence_url: str | None = None,
+    platform_domains: dict[str, str] | None = None,
 ) -> dict:
     """Isolated platform evaluator keeping platform identity separate from confidence.
 
@@ -151,6 +178,18 @@ def score_platform_signal(
             "points": weights["platform_cvent_confirmed"],
             "max_points": max_points,
             "reason": "Platform is Cvent confirmed.",
+            "url": evidence_url,
+        }
+
+    if kind == "other_detected" and is_unrecognized_platform(kind, platform_detail, platform_domains):
+        return {
+            "factor": "platform",
+            "factor_name": "Registration platform",
+            "label": f"{PLATFORM_SIGNAL_PREFIX}{display}",
+            "input_value": f"{display} (unrecognized)",
+            "points": 0,
+            "max_points": max_points,
+            "reason": f"Unrecognized registration vendor ({display}) - 0 points until verified.",
             "url": evidence_url,
         }
 
@@ -218,6 +257,7 @@ def evaluate_account_fit(
             evidence.platform_detail,
             weights,
             evidence_url=evidence.platform_url,
+            platform_domains=(config or {}).get("platform_domains"),
         )
     )
 

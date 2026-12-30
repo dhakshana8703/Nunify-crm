@@ -34,6 +34,12 @@ class CrawlWorkflowIntegrationTest(unittest.TestCase):
             self.admin_id = db.execute("SELECT id FROM users WHERE email = 'admin@example.test'").fetchone()[0]
             self.riya_id = db.execute("SELECT id FROM users WHERE email = 'riya@example.test'").fetchone()[0]
             self.jordan_id = db.execute("SELECT id FROM users WHERE email = 'jordan@example.test'").fetchone()[0]
+            from crm_core.growth import DEFAULT_RULES
+            db.execute(
+                "INSERT INTO workflow_settings(key, value) VALUES ('qualification', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (json.dumps({**DEFAULT_RULES, "scoring_enabled": True}),),
+            )
 
             # Directory uploaded account (no source_records row!)
             self.dir_acc = db.execute("""

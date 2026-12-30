@@ -76,9 +76,29 @@ CREATE TABLE IF NOT EXISTS source_health_events (
     id INTEGER PRIMARY KEY,
     source_slug TEXT NOT NULL REFERENCES ingest_sources(slug),
     run_id INTEGER REFERENCES source_runs(id),
-    kind TEXT NOT NULL CHECK (kind IN ('skipped', 'failed', 'low_yield')),
+    kind TEXT NOT NULL CHECK (kind IN ('skipped', 'failed', 'low_yield', 'zero_records')),
     message TEXT NOT NULL,
     occurred_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS source_collector_state (
+    source_slug TEXT PRIMARY KEY REFERENCES ingest_sources(slug),
+    enabled INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0, 1)),
+    delay_min_seconds REAL NOT NULL DEFAULT 2.0,
+    delay_max_seconds REAL NOT NULL DEFAULT 5.0,
+    cursor_json TEXT NOT NULL DEFAULT '{}',
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS source_listing_state (
+    source_slug TEXT NOT NULL REFERENCES ingest_sources(slug),
+    source_id TEXT NOT NULL,
+    content_hash TEXT NOT NULL,
+    last_updated_text TEXT NOT NULL DEFAULT '',
+    last_seen_run_id INTEGER REFERENCES source_runs(id),
+    missing_runs INTEGER NOT NULL DEFAULT 0 CHECK (missing_runs >= 0),
+    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'gone')),
+    collection_region TEXT NOT NULL DEFAULT 'International'
+        CHECK (collection_region IN ('US', 'Canada', 'International')),
+    PRIMARY KEY (source_slug, source_id)
 );
 INSERT OR IGNORE INTO ingest_sources (slug, name, adapter) VALUES
     ('cvent', 'Cvent', 'cvent'),
@@ -107,8 +127,51 @@ def initialize(connection):
         evidence_columns = {row[1] for row in connection.execute("PRAGMA table_info(imported_source_evidence)")}
         if "first_seen_at" not in evidence_columns:
             connection.execute("ALTER TABLE imported_source_evidence ADD COLUMN first_seen_at TEXT")
+        _migrate_health_zero_records(connection)
     initialize_review(connection)
     initialize_file_upload(connection)
+
+
+def _migrate_health_zero_records(connection):
+    dialect = getattr(connection, "dialect", "sqlite")
+    if dialect == "sqlite":
+        row = connection.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'source_health_events'",
+        ).fetchone()
+        if row and row[0] and "zero_records" not in row[0]:
+            connection.execute("""
+                CREATE TABLE source_health_events_new (
+                    id INTEGER PRIMARY KEY,
+                    source_slug TEXT NOT NULL REFERENCES ingest_sources(slug),
+                    run_id INTEGER REFERENCES source_runs(id),
+                    kind TEXT NOT NULL CHECK (kind IN ('skipped', 'failed', 'low_yield', 'zero_records')),
+                    message TEXT NOT NULL,
+                    occurred_at TEXT NOT NULL
+                )
+            """)
+            connection.execute("""
+                INSERT INTO source_health_events_new(id, source_slug, run_id, kind, message, occurred_at)
+                SELECT id, source_slug, run_id, kind, message, occurred_at FROM source_health_events
+            """)
+            connection.execute("DROP TABLE source_health_events")
+            connection.execute("ALTER TABLE source_health_events_new RENAME TO source_health_events")
+    else:
+        constraints = connection.execute("""
+            SELECT c.conname, pg_get_constraintdef(c.oid) AS def
+            FROM pg_constraint c
+            JOIN pg_class t ON t.oid = c.conrelid
+            WHERE t.relname = 'source_health_events' AND c.contype = 'c'
+        """).fetchall()
+        if any("zero_records" in (row[1] or "") for row in constraints):
+            return
+        for row in constraints:
+            if "kind" in (row[1] or ""):
+                connection.execute(f'ALTER TABLE source_health_events DROP CONSTRAINT "{row[0]}"')
+        connection.execute("""
+            ALTER TABLE source_health_events
+            ADD CONSTRAINT source_health_events_kind_check
+            CHECK (kind IN ('skipped', 'failed', 'low_yield', 'zero_records'))
+        """)
 
 
 
@@ -349,6 +412,27 @@ class SqlSourceRuns:
             for key in ("staged", "created", "merged", "unchanged", "suppressed",
                         "filtered", "duplicate", "invalid", "review", "awaiting")
         }
+        if not run["is_upload"] and run["state"] == "ready" and summary["awaiting"]:
+            from ingest_store import SourceStore
+            from organization_identity import organization_host
+
+            intake = SourceStore(self.connection)
+            staged_rows = self.connection.execute(
+                "SELECT payload_json FROM source_run_rows WHERE run_id = ? AND result = 'staged'",
+                (run_id,),
+            ).fetchall()
+            suppressed_now = 0
+            for staged_row in staged_rows:
+                try:
+                    payload = json.loads(staged_row["payload_json"])
+                except (TypeError, ValueError):
+                    continue
+                host = organization_host(str(payload.get("domain") or payload.get("website") or "").strip())
+                if host and intake.organization_blocked(host):
+                    suppressed_now += 1
+            if suppressed_now:
+                summary["suppressed"] += suppressed_now
+                summary["awaiting"] = max(0, summary["awaiting"] - suppressed_now)
         summary.update({
             "run_id": run_id,
             "input_name": run["input_name"],

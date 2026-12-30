@@ -68,6 +68,7 @@ ROUTE_POLICIES = {
         "POST /operations/source-report",
         "POST /operations/users/<int:user_id>/quota",
         "POST /operations/qualification-settings",
+        "POST /operations/scoring-toggle",
         "GET /suppression",
         "POST /suppression",
         "POST /suppression/<int:rule_id>/remove",
@@ -328,6 +329,7 @@ class RoutePermissionsTest(unittest.TestCase):
             f"{person}/activities": {"channel": "call", "outcome": "no_answer", "action_key": "denied-contact-activity",
                                      "due_tomorrow": "1", "next_step": "Denied follow-up"},
             "/operations/qualification-settings": {"terms": "conference", "daily_auto_budget": "10"},
+            "/operations/scoring-toggle": {"scoring_enabled": "0"},
         }
         for path, payload in forbidden_writes.items():
             with self.subTest(path=path):
@@ -401,6 +403,7 @@ class RoutePermissionsTest(unittest.TestCase):
             ("admin", "manager", "/sources/runs/1/mapping", {}),
             ("admin", "manager", "/admin/hubspot/properties", {"revision": 0}),
             ("admin", "manager", "/operations/qualification-settings", {"terms": "conference", "daily_auto_budget": 0}),
+            ("admin", "manager", "/operations/scoring-toggle", {"scoring_enabled": "0"}),
             ("admin", "manager", "/operations/source-report", {}),
             ("admin", "manager", "/suppression", {"kind": "email", "value": "role-change@example.test",
                                                   "reason": "opt_out"}),

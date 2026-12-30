@@ -19,8 +19,8 @@
         Last calculated <time datetime="{{ growth.qualification.observed_at }}">{{ growth.qualification.observed_at[:16]|replace('T', ' ') }} UTC</time>
         - Threshold {{ growth.qualified_at }}+ (rules v{{ growth.qualification.rules_version|default(1) }})
         {% if not blocked_reason %}
-          - {% if growth.qualification.override == 1 %}<strong>Manager override: Qualified</strong>
-            {% elif growth.qualification.override == 0 %}<strong>Manager override: Disqualified</strong>
+          - {% if growth.qualification.override == 1 %}<strong>Manual override: Qualified</strong>
+            {% elif growth.qualification.override == 0 %}<strong>Manual override: Disqualified</strong>
             {% elif growth.qualification.score >= growth.qualified_at %}Automatic stage: Qualified
             {% else %}Automatic stage: Disqualified (Low fit){% endif %}
         {% endif %}
@@ -101,7 +101,7 @@
         <p>Apollo needs to be configured for this CRM.</p>
       {% elif growth.search_completed and not growth.previous_search_id %}
         <p>Contact search complete. <a class="text-link" href="#contacts-heading">View saved contacts</a></p>
-      {% elif growth.can_approve or growth.qualification.score >= growth.auto_at %}
+      {% elif growth.can_approve or not growth.scoring_enabled or (growth.qualification and growth.qualification.score >= growth.auto_at) %}
         {% if growth.previous_search_id %}
           <p>No contacts found in the last Apollo search.</p>
         {% endif %}

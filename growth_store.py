@@ -1188,6 +1188,7 @@ class SqlGrowthStore:
             SELECT COALESCE((SELECT {aggregate}(credits)
                              FROM credit_ledger WHERE user_id = ? AND on_day = ?), 0),
                    (SELECT COUNT(*) FROM credit_jobs j WHERE actor_id = ?
+                      AND j.action = 'email_unlock'
                       AND (on_day = ? OR (on_day < ? AND state = 'processing' AND reconciliation_required = 1))
                       AND state IN ('queued', 'processing', 'failed') {priority}
                       AND NOT EXISTS (SELECT 1 FROM credit_ledger l WHERE l.job_id = j.id))

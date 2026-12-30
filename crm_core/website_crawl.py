@@ -626,11 +626,12 @@ def _is_generic_event_heading(text: str) -> bool:
     return not cleaned or cleaned in _GENERIC_EVENT_HEADINGS or len(cleaned) < 5
 
 
-def _detect_conference(pages: list[ParsedPage], *, cfg: dict):
+def _detect_conference(pages: list[ParsedPage], *, cfg: dict, preferred_url: str = ""):
     explicit_negative = False
     matches: list[tuple[int, str, str, str]] = []  # (priority, heading/title, term, url)
     for page_index, page in enumerate(pages):
         is_subpage = page_index > 0
+        url_boost = 10 if (preferred_url and page.url == preferred_url) else 0
         if page.title:
             folded = page.title.casefold()
             if any(neg in folded for neg in cfg["explicit_negative_conference_phrases"]):
@@ -641,7 +642,7 @@ def _detect_conference(pages: list[ParsedPage], *, cfg: dict):
                 priority = 4 if term != "conference" else 3
                 if is_subpage:
                     priority += 2
-                matches.append((priority, title_name, term, page.url))
+                matches.append((priority + url_boost, title_name, term, page.url))
 
         for block in page.blocks:
             folded = block.text.casefold()
@@ -655,7 +656,7 @@ def _detect_conference(pages: list[ParsedPage], *, cfg: dict):
                         priority += 2
                     if len(block.text) <= 120:
                         priority += 1
-                    matches.append((priority, block.text, term, page.url))
+                    matches.append((priority + url_boost, block.text, term, page.url))
 
         for link in page.links:
             if link.tag != "a":
@@ -667,7 +668,7 @@ def _detect_conference(pages: list[ParsedPage], *, cfg: dict):
                 term = _conference_match(link.text, cfg=cfg, allow_bare_conference=link.in_nav)
                 if term:
                     priority = 2 if link.in_nav else 1
-                    matches.append((priority, link.text, term, page.url))
+                    matches.append((priority + url_boost, link.text, term, page.url))
 
     if matches:
         matches.sort(key=lambda item: (-item[0], len(item[1])))
@@ -1055,9 +1056,11 @@ def extract_website_evidence(
     observed_date = reference_day.isoformat()
 
     signals: list[dict] = []
-    runs_conference, event_name, conf_url, conf_confidence = _detect_conference(parsed_pages, cfg=cfg)
     start_d, end_d, location, date_url = _detect_event_date_and_location(
         parsed_pages, reference_day=reference_day, cfg=cfg,
+    )
+    runs_conference, event_name, conf_url, conf_confidence = _detect_conference(
+        parsed_pages, cfg=cfg, preferred_url=date_url if start_d is not None else "",
     )
     if start_d and runs_conference != "yes":
         runs_conference = "yes"

@@ -45,6 +45,7 @@ DEFAULT_RULES = {
     "auto_at": 60,
     "daily_auto_budget": 10,
     "auto_enabled": False,
+    "scoring_enabled": False,
     "rules_version": 1,
     "scoring_weights": dict(DEFAULT_SCORING_WEIGHTS),
     "persona_titles": {"association": "Director of Meetings", "corporate": "Head of Events",
@@ -133,6 +134,7 @@ def merged_qualification_rules(raw=None):
     merged["qualified_at"] = q_at if isinstance(q_at, int) and not isinstance(q_at, bool) else DEFAULT_QUALIFIED_AT
     ver = merged.get("rules_version")
     merged["rules_version"] = ver if isinstance(ver, int) and not isinstance(ver, bool) and ver >= 1 else 1
+    merged["scoring_enabled"] = bool(merged.get("scoring_enabled", False))
     return merged
 APOLLO_EMPTY_SEARCH = "Apollo returned no matching contacts."
 APOLLO_PERSONA_TITLES = {
@@ -262,6 +264,10 @@ def _offset_months(day, count):
 def fit_satisfies(qualification, config, *, suppressed=False):
     if suppressed:
         return False
+    if not (config or {}).get("scoring_enabled", False):
+        if qualification and qualification["override"] is not None:
+            return bool(qualification["override"])
+        return True
     return bool(qualification and (qualification["override"] if qualification["override"] is not None
                                    else qualification["score"] >= config["qualified_at"]))
 
@@ -276,6 +282,7 @@ def account_credit_access(store: GrowthStore, user, qualification, config, *, ob
     return {
         "can_approve": user["role"] in STAFF,
         "can_enrich": fit_satisfies(qualification, config, suppressed=suppressed),
+        "scoring_enabled": bool((config or {}).get("scoring_enabled", False)),
         "auto_at": config["auto_at"],
         "remaining": quota["remaining"] if quota else None,
         "reset": quota["reset"] if quota else None,
@@ -331,9 +338,11 @@ def qualification_target(candidate, scope, config):
 
 
 def score_qualification(store: GrowthStore, account, *, observed, day=None, config,
-                        planning=(4, 9), update_stage=True, refresh_facts=True):
+                        planning=(4, 9), update_stage=True, refresh_facts=True, force=False):
     account_id = account["id"] if isinstance(account, dict) or hasattr(account, "__getitem__") else account
     cfg = merged_qualification_rules(config)
+    if not cfg.get("scoring_enabled", False) and not force:
+        return None
     eval_day = day or observed.date()
     evidence = store.fit_evidence(account_id, day=eval_day, config=cfg)
     result = evaluate_account_fit(evidence, observed_on=eval_day, config=cfg, planning=planning)
@@ -376,7 +385,7 @@ def set_qualification_override(store: GrowthStore, account, user, decision, *, o
     prev_override = previous["override"] if previous is not None else None
     if previous is None:
         score_qualification(store, account, observed=observed, day=local_day(user, observed),
-                            config=cfg, planning=planning, update_stage=False, refresh_facts=False)
+                            config=cfg, planning=planning, update_stage=False, refresh_facts=False, force=True)
     new_override = decisions[decision]
     store.set_qualification_override(account_id, new_override)
     qual = store.qualification(account_id)
@@ -409,8 +418,10 @@ def run_nightly_fit_recalculation(store: GrowthStore, *, clock, limit=QUALIFICAT
     cursor = int(state.get("cursor") or 0) if state.get("day") == day_str else 0
     processed = 0
     with store.atomic():
-        targets = list(store.nightly_recalculation_targets(cursor, limit))
         cfg = merged_qualification_rules(store.rules())
+        if not cfg.get("scoring_enabled", False):
+            return None
+        targets = list(store.nightly_recalculation_targets(cursor, limit))
         for account_id in targets:
             score_qualification(
                 store, {"id": account_id}, observed=observed, day=crm_day, config=cfg,
@@ -915,7 +926,7 @@ def retry_enrichment(store: GrowthStore, user, job_id, observed):
 def queue_eligible_auto_searches(store: GrowthStore, *, observed, limit=None):
     """Queue free Apollo people_search jobs for score >= auto_at accounts within daily_auto_budget."""
     config = merged_qualification_rules(store.rules())
-    if not config.get("auto_enabled"):
+    if not config.get("scoring_enabled", False) or not config.get("auto_enabled"):
         return []
     budget_day = utc_day(observed)
     remaining = max(0, int(config["daily_auto_budget"]) - store.auto_usage(budget_day))
@@ -1099,7 +1110,7 @@ def enrich_next(store: GrowthStore, provider: EnrichmentProvider, *, clock, job_
         with store.atomic():
             if not store.owns_credit_job(job_id, token):
                 return job_id
-            if not live:
+            if not live and job["action"] == "email_unlock":
                 store.charge_credit(job, clock())
             restriction = store.restriction_for(account_id, person_id, candidate_email=result.get("email"))
             if restriction:
@@ -1260,8 +1271,30 @@ def change_qualification_rules(
     store.save_rules(config)
     store.audit(user["id"], None, "qualification_settings", {"budget": budget, "enabled": enabled,
                                                                "before": before, "after": updated}, observed)
-    if scoring_changed:
+    if scoring_changed and config.get("scoring_enabled", False):
         store.recalculate_all_scored(config, observed, planning=planning)
+
+
+def toggle_scoring(store: GrowthStore, user, enabled, observed):
+    """Toggle workspace-wide fit scoring ON or OFF without mutating existing scores or overrides."""
+    require_admin(user)
+    previous = merged_qualification_rules(store.rules())
+    next_state = bool(enabled)
+    config = dict(previous, scoring_enabled=next_state)
+    store.save_rules(config)
+    store.audit(
+        user["id"],
+        None,
+        "qualification_settings",
+        {
+            "budget": config["daily_auto_budget"],
+            "enabled": config["auto_enabled"],
+            "before": {"scoring_enabled": previous["scoring_enabled"]},
+            "after": {"scoring_enabled": next_state},
+        },
+        observed,
+    )
+    return next_state
 
 
 def add_suppression_rules(store: GrowthStore, user, entries, *, source, clock):

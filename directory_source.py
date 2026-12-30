@@ -71,7 +71,16 @@ SAMPLE_LISTINGS = (
     ),
 )
 
-RESEARCH_FIELDS = ("contact_person", "contact_title", "phone", "conventions_events")
+RESEARCH_FIELDS = (
+    "contact_person",
+    "contact_title",
+    "phone",
+    "fax",
+    "year_founded",
+    "staff_count",
+    "budget_range",
+    "conventions_events",
+)
 RAW_FIELDS = (
     "name",
     "type",

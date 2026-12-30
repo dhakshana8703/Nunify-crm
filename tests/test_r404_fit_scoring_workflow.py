@@ -43,6 +43,13 @@ class R404WorkflowTest(unittest.TestCase):
         app = create_app(self.database, demo=True)
         app.testing = True
         app.config["CRM_CLOCK"] = lambda: self.now
+        from crm_core.growth import DEFAULT_RULES
+        with closing(connect(self.database)) as db, transaction(db):
+            db.execute(
+                "INSERT INTO workflow_settings(key, value) VALUES ('qualification', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (json.dumps({**DEFAULT_RULES, "scoring_enabled": True}),),
+            )
         return app
 
     @staticmethod
@@ -414,7 +421,7 @@ class R404WorkflowTest(unittest.TestCase):
             }, self.now)
         self.assertEqual(self._post(manager, f"/accounts/{unassigned_id}/qualification-override", decision="disqualified").status_code, 303)
         page_ov = manager.get(f"/accounts/{unassigned_id}").data
-        self.assertIn(b"Manager override: Disqualified", page_ov)
+        self.assertIn(b"Manual override: Disqualified", page_ov)
         self.assertIn(b"Disqualification reason: Manager override", page_ov)
 
     def test_admin_weight_editing_validation_permissions_and_recalc(self):
@@ -598,7 +605,7 @@ class R404WorkflowTest(unittest.TestCase):
         self.assertIn(b"Suppressed - Excluded from qualification", sup_html)
         self.assertIn(b"Disqualification reason: Suppressed", sup_html)
         self.assertNotIn(b"Automatic stage: Qualified", sup_html)
-        self.assertNotIn(b"Manager override: Qualified", sup_html)
+        self.assertNotIn(b"Manual override: Qualified", sup_html)
         self.assertNotIn(b"Override: Qualified", sup_html)
         self.assertNotIn(b"Score account", sup_html)
 

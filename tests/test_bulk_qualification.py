@@ -55,7 +55,7 @@ class BulkQualificationTest(unittest.TestCase):
             save_suppression_rule(connection, "domain", "blocked.example", "manual", None, self.now,
                                   reason_note="Do not call")
             connection.execute("INSERT INTO workflow_settings (key, value) VALUES ('qualification', ?)", (
-                json.dumps(dict(DEFAULT_RULES, auto_enabled=True)),
+                json.dumps(dict(DEFAULT_RULES, scoring_enabled=True, auto_enabled=True)),
             ))
 
     def remove_files(self):

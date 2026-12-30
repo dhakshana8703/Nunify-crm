@@ -116,6 +116,13 @@
           {% for value, name in platform_options %}<option value="{{ value }}"{% if platform == value %} selected{% endif %}>{{ name }}</option>{% endfor %}
         </select>
       </label>
+      <label>Scoring / vendor
+        <select name="scoring_filter">
+          {% for value, text in (('', 'All accounts'), ('scored', 'With scoring criteria'), ('unscored', 'Without scoring criteria'), ('unrecognized_platform', 'Unrecognized registrations')) %}
+            <option value="{{ value }}"{% if scoring_filter == value %} selected{% endif %}>{{ text }}</option>
+          {% endfor %}
+        </select>
+      </label>
       <label>Next event window
         <select name="event_window">
           <option value="">Any date</option>
@@ -194,6 +201,7 @@
               <h3><a class="text-link" href="{{ url_for('account_detail', account_id=item.id) }}">{{ item.name }}</a></h3>
               <p>{{ item.domain or 'Domain unavailable' }} · {{ item.organization_type }}</p>
               {% if item.blocked %}<p><span class="workflow-badge is-blocked">Suppressed</span> {{ item.blocked }}</p>{% endif %}
+              {% if item.unrecognized_platform %}<p><span class="workflow-badge is-overdue">Unrecognized vendor</span>{% if item.platform_detail %} {{ item.platform_detail }}{% endif %}</p>{% endif %}
               <dl class="assignment-details">
                 <div><dt>Stage</dt><dd>{{ label(item.stage) }}</dd></div>
                 <div><dt>Current owner</dt><dd>{{ item.owner_name or 'Unassigned' }}</dd></div>

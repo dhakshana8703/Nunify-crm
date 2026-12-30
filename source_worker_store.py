@@ -8,7 +8,7 @@ from workflow_store import timestamp, transaction
 
 def _available(slugs):
     placeholders = ", ".join("?" for _ in slugs) or "NULL"
-    return f"(s.adapter IN ('upload', 'external') OR s.slug IN ({placeholders}))"
+    return f"(s.adapter IN ('upload', 'external') OR r.trigger = 'upload' OR s.slug IN ({placeholders}))"
 
 
 class SourceWorkerStore:

@@ -115,6 +115,7 @@ a.credit-badge:hover { text-decoration: underline; }
 .activity-choice input:checked + span { border-color: var(--accent); background: var(--tint); color: var(--accent-hover); }
 .activity-choice input:focus-visible + span { outline: 2px solid var(--accent-hover); outline-offset: 2px; }
 .followup-fields { align-items: start; }
+.workflow-form input[type=checkbox] { width: auto; min-height: 0; margin: 0 0.45rem 0 0; vertical-align: middle; }
 .workflow-form .tomorrow-shortcut, .workflow-form .workflow-checkbox { display: flex; align-items: center; gap: 0.45rem; margin-top: 0.35rem; cursor: pointer; }
 .workflow-form .tomorrow-shortcut input, .workflow-form .workflow-checkbox input { width: auto; min-height: 0; margin: 0; padding: 0; accent-color: var(--accent); }
 .workflow-filters { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: end; padding: 0.95rem 1.4rem; border-bottom: 1px solid var(--border); }

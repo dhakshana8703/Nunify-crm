@@ -6,6 +6,8 @@ from account_classification_store import SqlAccountClassificationStore, has_clas
 from account_store import SqlAccountProfile
 from crm_core.account_classification import rule_label
 from crm_core.account_profile import OrganizationTypeConflict, describe_profile, set_organization_type, validate_organization_type
+from crm_core.fit_scoring import is_unrecognized_platform
+from growth_store import SqlGrowthStore
 from organization_identity import normalize_dns_hostname
 from workflow_store import transaction
 from workflow_web import account_required, db, now, staff_required
@@ -44,6 +46,10 @@ def context(connection, account, listings):
             else:
                 label = "Detected in saved website evidence" if has_qual_platform else "Detected in saved upload evidence"
         profile.update(platform=labels[platform], platform_confidence=label,
+                       unrecognized_platform=is_unrecognized_platform(
+                           platform, account.get("platform_detail"),
+                           SqlGrowthStore(connection).rules().get("platform_domains"),
+                       ),
                        cvent_confirmed=cvent or (platform == "cvent" and confidence == "confirmed"),
                        country=account["country"], region=account["region"],
                        members=account["members"], events_per_year=account["events_per_year"])

@@ -65,7 +65,10 @@ def saved_connector(source, registered, attached):
 
 
 def connector_available(run, attached):
-    return run["adapter"] in {"upload", "external"} or run["source_slug"] in attached
+    trigger = run["trigger"] if hasattr(run, "__getitem__") and "trigger" in run.keys() else (
+        run.get("trigger") if isinstance(run, dict) else None
+    )
+    return run["adapter"] in {"upload", "external"} or trigger == "upload" or run["source_slug"] in attached
 
 
 def listing_policy(defaults, minimum, categories):

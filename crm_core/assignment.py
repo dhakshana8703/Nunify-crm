@@ -219,11 +219,24 @@ def assignment_rows(accounts, sources_by_account, scores_by_account, selected, s
     return visible
 
 
-def assignment_fact_matches(accounts, today, *, region, platform, event_window, score_min, score_max):
+from crm_core.fit_scoring import is_unrecognized_platform
+
+
+def assignment_fact_matches(accounts, today, *, region, platform, event_window, score_min, score_max,
+                            scoring_filter="", platform_domains=None):
     bounds = event_window_bounds(event_window, today)
     for account in accounts:
         score = account["fit_score"]
+        unrecognized = is_unrecognized_platform(
+            account.get("platform"), account.get("platform_detail"), platform_domains,
+        )
         if region and account["region"] != region or platform and account["platform"] != platform:
+            continue
+        if scoring_filter == "scored" and score is None:
+            continue
+        if scoring_filter == "unscored" and score is not None:
+            continue
+        if scoring_filter == "unrecognized_platform" and not unrecognized:
             continue
         if not matches_event_window(upcoming_date(account["next_event"], today), event_window, bounds):
             continue
@@ -231,4 +244,4 @@ def assignment_fact_matches(accounts, today, *, region, platform, event_window, 
             continue
         if score_max is not None and (score is None or score > score_max):
             continue
-        yield account
+        yield dict(account, unrecognized_platform=unrecognized)

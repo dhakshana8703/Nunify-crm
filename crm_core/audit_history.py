@@ -202,7 +202,7 @@ def project_event(action, account_id, details, actor_id, at):
     entity, key = ENTITY_ACTIONS[action]
     entity_id = details.get(key) if key else account_id
     before = after = None
-    if action.endswith("_export"):
+    if action in {"account_csv_export", "source_report_export"}:
         entity_id = "accounts" if action == "account_csv_export" else "source_report"
         after = _fields(details, ("scope", "rows"))
     elif action in {"account_deleted", "contact_deleted"}:

@@ -70,8 +70,8 @@ ASSIGNMENT_SOURCES = (
     ("both", "Both Cvent and Directory"), ("multi", "2+ sources"), ("other", "Other sources"),
 )
 ASSIGNMENT_FILTERS = ("filter", "source", "org_type", "owner", "stage", "show_suppressed",
-                      "region", "platform", "event_window", "score_min", "score_max", "company", "search", "sort",
-                      "page_size", "page")
+                      "region", "platform", "scoring_filter", "event_window", "score_min", "score_max", "company",
+                      "search", "sort", "page_size", "page")
 ASSIGNMENT_PLATFORMS = (("cvent", "Cvent"), ("other_detected", "Other detected"), ("none", "None"), ("unknown", "Unknown"))
 LABELS = {
     "call": "Call", "email": "Email", "linkedin": "LinkedIn", "note": "Note",
@@ -453,15 +453,19 @@ def assignment():
     sources_by_account = account_sources(db(), (row["id"] for row in rows))
     filtered_rows = assignment_rows(rows, sources_by_account, SqlWorkStore(db()).qualification_scores(),
                                     selected, source, owner, stage, organization_type)
+    from growth_store import SqlGrowthStore
+    platform_domains = SqlGrowthStore(db()).rules().get("platform_domains")
     regions = sorted({row["region"] for row in rows if row["region"]}, key=str.casefold)
-    facts = {key: request.args.get(key, "") for key in ("region", "platform", "event_window")}
+    facts = {key: request.args.get(key, "") for key in ("region", "platform", "event_window", "scoring_filter")}
     for key in ("score_min", "score_max"):
         facts[key] = request.args.get(key, type=int)
         if request.args.get(key) and (facts[key] is None or facts[key] < 0):
             abort(400, "Enter a nonnegative fit score.")
     if all(facts[key] is not None for key in ("score_min", "score_max")) and facts["score_min"] > facts["score_max"]:
         abort(400, "The minimum fit score must be less than or equal to the maximum.")
-    filtered_rows = list(assignment_fact_matches(filtered_rows, user_day(), **facts))
+    filtered_rows = list(assignment_fact_matches(
+        filtered_rows, user_day(), platform_domains=platform_domains, **facts,
+    ))
 
     company_options = sorted(
         filtered_rows, key=lambda row: (row["name"].casefold(), row["domain"], row["id"]),

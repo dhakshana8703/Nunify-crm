@@ -15,7 +15,7 @@ from crm_core.growth import (
     queue_qualification_job, queue_single_account_crawl, queue_website_crawl_job, remove_suppression_rule,
     request_enrichment, require_admin, retry_enrichment, retry_qualification_job, retry_website_crawl_job,
     run_nightly_fit_recalculation, run_qualification_batch, run_website_crawl_batch, repeatable_search_id,
-    score_qualification, select_credit_job, set_qualification_override, unlock_unavailable, utc_day,
+    score_qualification, select_credit_job, set_qualification_override, toggle_scoring, unlock_unavailable, utc_day,
 )
 from crm_core.hubspot_delivery import SafeHubSpotFailure
 from crm_core.hubspot_sync import sync_hubspot_suppression
@@ -365,7 +365,8 @@ def override_qualification(account_id):
         user = staff_required(connection=connection)
         account = account_required(account_id)
         set_qualification_override(store, account, user, decision, observed=now(), planning=planning)
-    flash("Qualification stage override saved.", "success")
+    flash("Manual qualification override cleared." if decision == "auto" else "Qualification stage override saved.",
+          "success")
     return redirect(url_for("account_detail", account_id=account_id), code=303)
 
 
@@ -414,6 +415,23 @@ def admin(*, connection=None):
     with _errors():
         require_admin(user)
     return user
+
+
+@bp.post("/operations/scoring-toggle")
+def set_scoring_enabled():
+    connection = db()
+    store = SqlGrowthStore(connection)
+    enabled = request.form.get("scoring_enabled") == "1"
+    with _errors(), store.atomic():
+        user = admin(connection=connection)
+        toggle_scoring(store, user, enabled, now())
+    flash(
+        "Workspace scoring criteria turned ON."
+        if enabled
+        else "Workspace scoring criteria paused (OFF). New and crawled accounts stay Discovered; existing scores and overrides remain untouched.",
+        "success",
+    )
+    return redirect(url_for("growth_ops.index"), code=303)
 
 
 @bp.post("/operations/qualification-settings")

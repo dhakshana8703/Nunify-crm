@@ -96,7 +96,7 @@ class R405ApolloEnrichmentTest(unittest.TestCase):
                                   reason_note="Do not contact")
             conn.execute(
                 "INSERT INTO workflow_settings(key, value) VALUES ('qualification', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                (json.dumps({**DEFAULT_RULES, "auto_enabled": True, "daily_auto_budget": 2}),),
+                (json.dumps({**DEFAULT_RULES, "scoring_enabled": True, "auto_enabled": True, "daily_auto_budget": 2}),),
             )
 
     def login(self, email, landing="/operations"):
