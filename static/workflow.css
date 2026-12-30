@@ -75,7 +75,7 @@ a.credit-badge:hover { text-decoration: underline; }
 .workflow-form { display: grid; gap: 0.8rem; }
 .workflow-form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 11.5rem), 1fr)); gap: 0.75rem; }
 .workflow-form label, .workflow-filters label, .assign-form label { display: grid; gap: 0.25rem; color: var(--muted); font-size: 0.875rem; font-weight: 700; }
-.workflow-form input:not([type=hidden]), .workflow-form select, .workflow-form textarea, .workflow-filters input:not([type=hidden]), .workflow-filters select, .assign-form select {
+.workflow-form input:not([type=hidden]):not([type=checkbox]), .workflow-form select, .workflow-form textarea, .workflow-filters input:not([type=hidden]), .workflow-filters select, .assign-form select {
   width: 100%;
   min-height: 2.6rem;
   padding: 0.4rem 0.65rem;

@@ -88,6 +88,17 @@ class CventRecoveryReviewTest(unittest.TestCase):
                 "start_date": "2027-09-01",
                 "end_date": "2027-09-02",
             },
+            {
+                "event_uuid": "11111111-1111-4111-8111-111111111111",
+                "cvent_url": "https://web.cvent.com/event/11111111-1111-4111-8111-111111111111/summary",
+                "event_name": "HFMA Annual",
+                "organizer": "HFMA",
+                "client_domain": "web.cvent.com",
+                "resolved_url": "https://web.cvent.com/event/11111111-1111-4111-8111-111111111111/summary",
+                "start_date": "2027-10-01",
+                "end_date": "2027-10-02",
+                "contact_email": "info@hfma.org",
+            },
         ]), encoding="utf-8")
 
         with closing(connect(self.database)) as db, db:
@@ -103,6 +114,19 @@ class CventRecoveryReviewTest(unittest.TestCase):
                 INSERT INTO suppression(kind, value, reason, created_at)
                 VALUES ('domain', 'blocked.example', 'customer', ?)
             """, (timestamp(),))
+            # Simulate an already-merged Directory + Cvent account whose Cvent link lives in imported_source_evidence
+            self.hfma_id = db.execute("""
+                INSERT INTO accounts(identity_key, name, domain, root_domain, organization_type)
+                VALUES ('hfma', 'HFMA', 'hfma.org', 'hfma.org', 'Association')
+            """).lastrowid
+            db.execute("""
+                INSERT INTO source_records(source, source_id, source_url, source_file, account_id, details_json, raw_json)
+                VALUES ('directory', 'DIR-HFMA', 'https://directoryofassociations.com/view/?di=2', 'dir.json', ?, '{}', '{}')
+            """, (self.hfma_id,))
+            db.execute("""
+                INSERT INTO imported_source_evidence(source_slug, external_id, account_id, source_url, observed_at, payload_json)
+                VALUES ('cvent', 'company:hfma', ?, 'https://web.cvent.com/event/x', ?, '{}')
+            """, (self.hfma_id, timestamp()))
 
     def _cleanup(self):
         for p in self.folder.iterdir():
@@ -246,12 +270,13 @@ class CventRecoveryReviewTest(unittest.TestCase):
             self.assertEqual(summary["excluded_suppressed"], 1)
             self.assertEqual(summary["excluded_platform"], 1)
             self.assertEqual(summary["excluded_unresolved"], 1)
+            self.assertEqual(summary["skipped_existing_cvent"], 1)
             self.assertEqual(db.execute("SELECT COUNT(*) FROM source_runs").fetchone()[0], 0)
 
         with closing(connect(self.database)) as db, db:
             applied = stage_cvent_recovery.stage_recovery(db, self.export, apply=True)
             self.assertEqual(applied["inserted_rows"], 2)
-            self.assertEqual(db.execute("SELECT COUNT(*) FROM accounts").fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM accounts").fetchone()[0], 2)
             rows = db.execute("SELECT result, payload_json FROM source_run_rows ORDER BY row_number").fetchall()
             self.assertEqual([r["result"] for r in rows], ["review", "review"])
             for r in rows:

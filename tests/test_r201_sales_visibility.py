@@ -123,13 +123,14 @@ class SalesVisibilityTest(unittest.TestCase):
                 """, (self.account, person, self.users["sdr"], action, action))
         provider = Mock()
         with closing(connect(self.database)) as db:
-            self.assertEqual(SqlGrowthStore(db).credit_usage(self.users["sdr"], "2026-11-29"), 2)
+            # Free people_search jobs do not consume daily email unlock quota.
+            self.assertEqual(SqlGrowthStore(db).credit_usage(self.users["sdr"], "2026-11-29"), 1)
         self.assertEqual(self.post("admin", f"/accounts/{self.account}/contacts/{self.person}/delete").status_code, 303)
         with closing(connect(self.database)) as db:
             store = SqlGrowthStore(db)
             unlock = db.execute("SELECT id FROM credit_jobs WHERE action = 'email_unlock'").fetchone()[0]
             self.assertEqual(enrich_next(store, provider, clock=utcnow, job_id=unlock), unlock)
-            self.assertEqual(store.credit_usage(self.users["sdr"], "2026-11-29"), 1)
+            self.assertEqual(store.credit_usage(self.users["sdr"], "2026-11-29"), 0)
         self.assertEqual(self.post("admin", f"/accounts/{self.account}/delete").status_code, 303)
         with closing(connect(self.database)) as db:
             self.assertIsNotNone(enrich_next(SqlGrowthStore(db), provider, clock=utcnow))

@@ -115,7 +115,7 @@
           <label>Source <select name="scope">
             {% for scope, name in qualification_scopes.items() %}<option value="{{ scope }}">{{ name }}</option>{% endfor %}
           </select></label>
-          <label><input type="checkbox" name="force_recrawl" value="1"> Force re-crawl websites already crawled in the last 90 days</label>
+          <label class="workflow-checkbox"><input type="checkbox" name="force_recrawl" value="1"> Force re-crawl websites already crawled in the last 90 days</label>
           <button type="submit">Queue website crawl</button>
         </form>
       {% endif %}
@@ -192,7 +192,7 @@
           <label>{{ weight_label }} <input type="number" name="weight_{{ weight_key }}" min="0" max="500" value="{{ config.scoring_weights[weight_key] }}" required></label>
         {% endfor %}
         <label>Daily automatic search budget (companies/day) <input type="number" name="daily_auto_budget" min="0" value="{{ config.daily_auto_budget }}" required></label>
-        <label><input type="checkbox" name="auto_enabled" value="1"{% if config.auto_enabled %} checked{% endif %}> Queue free Apollo contact searches automatically at score {{ config.auto_at }}+</label>
+        <label class="workflow-checkbox"><input type="checkbox" name="auto_enabled" value="1"{% if config.auto_enabled %} checked{% endif %}> Queue free Apollo contact searches automatically at score {{ config.auto_at }}+</label>
         <details class="event-details">
           <summary>Apollo P1 and P2 persona titles</summary>
           {% for org, tiers in config.persona_tiers.items() %}

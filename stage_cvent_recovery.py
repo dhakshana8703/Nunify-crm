@@ -13,7 +13,6 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 import cvent_import
-from account_redirects import account_identity_rows
 from crm_core.ingest import PLACEHOLDER_NAMES
 from crm_core.suppression import matches_organization_domain
 from crm_store import connect, table_exists
@@ -79,20 +78,38 @@ def _is_agency_or_microsite(domain):
     )
 
 
-def _domain_is_suppressed(connection, domain):
-    return any(
-        rule["kind"] == "domain" and matches_organization_domain(domain, rule["value"])
-        for rule in suppression_rules(connection)
-    )
+def _load_db_snapshot(connection):
+    rules = [rule for rule in suppression_rules(connection) if rule["kind"] == "domain"]
+    merge_links = {}
+    if table_exists(connection, "account_merges"):
+        merge_links = dict(connection.execute("SELECT from_id, to_id FROM account_merges").fetchall())
 
+    def canonical(account_id):
+        while account_id in merge_links:
+            next_id = merge_links[account_id]
+            if next_id >= account_id:
+                raise ValueError("Account merge history must point to a lower ID.")
+            account_id = next_id
+        return account_id
 
-def _sources_for_account(connection, account_id):
-    return {
-        row[0]
-        for row in connection.execute(
-            "SELECT DISTINCT source FROM source_records WHERE account_id = ?", (account_id,),
-        ).fetchall()
-    }
+    accounts_by_root = defaultdict(list)
+    for row in connection.execute("SELECT id, domain FROM accounts WHERE deleted_at IS NULL ORDER BY id").fetchall():
+        root = root_domain(row[1])
+        if root:
+            accounts_by_root[root].append(canonical(row[0]))
+
+    sources_by_account = defaultdict(set)
+    for source, account_id in connection.execute(
+        "SELECT source, account_id FROM source_records WHERE account_id IS NOT NULL",
+    ).fetchall():
+        sources_by_account[canonical(account_id)].add(source)
+    if table_exists(connection, "imported_source_evidence"):
+        for source_slug, account_id in connection.execute(
+            "SELECT source_slug, account_id FROM imported_source_evidence WHERE account_id IS NOT NULL",
+        ).fetchall():
+            sources_by_account[canonical(account_id)].add(source_slug)
+
+    return rules, accounts_by_root, sources_by_account
 
 
 def _existing_cvent_ids(connection):
@@ -203,15 +220,15 @@ def _build_candidates(export_path):
     return candidates, counts
 
 
-def _classify_for_db(connection, candidate_root, in_nonplat, flags):
+def _classify_for_snapshot(rules, accounts_by_root, sources_by_account, candidate_root, in_nonplat, flags):
     if is_platform_domain(candidate_root):
         return None, "excluded_platform", ""
-    if _domain_is_suppressed(connection, candidate_root):
+    if any(matches_organization_domain(candidate_root, rule["value"]) for rule in rules):
         return None, "excluded_suppressed", ""
-    existing_accounts = account_identity_rows(connection, candidate_root)
-    if existing_accounts:
-        canonical_id = existing_accounts[0].get("canonical_id", existing_accounts[0]["id"])
-        sources = _sources_for_account(connection, canonical_id)
+    existing_ids = accounts_by_root.get(candidate_root, ())
+    if existing_ids:
+        canonical_id = existing_ids[0]
+        sources = sources_by_account.get(canonical_id, set())
         if "cvent" in sources:
             return None, "skipped_existing_cvent", ""
         if "directory" in sources:
@@ -245,6 +262,7 @@ def stage_recovery(connection, export_path, *, apply=False):
         initialize_source_runs(connection)
     candidates, summary = _build_candidates(export_path)
     linked_ids, already_staged_ids = _existing_cvent_ids(connection)
+    rules, accounts_by_root, sources_by_account = _load_db_snapshot(connection)
     to_insert = []
     class_counts = Counter()
 
@@ -256,7 +274,9 @@ def stage_recovery(connection, export_path, *, apply=False):
         if sid in already_staged_ids:
             summary["skipped_already_staged"] += 1
             continue
-        recovery_class, bucket, detail = _classify_for_db(connection, candidate_root, in_nonplat, flags)
+        recovery_class, bucket, detail = _classify_for_snapshot(
+            rules, accounts_by_root, sources_by_account, candidate_root, in_nonplat, flags,
+        )
         summary[bucket] += 1
         if recovery_class is None:
             continue
@@ -283,11 +303,17 @@ def stage_recovery(connection, export_path, *, apply=False):
             INSERT INTO source_runs(source_slug, input_name, trigger, state, queued_at, finished_at)
             VALUES ('cvent', ?, 'manual', 'ready', ?, ?)
         """, (RECOVERY_INPUT_NAME, timestamp(), timestamp())).lastrowid
-        for idx, (serialized, detail) in enumerate(to_insert, start=1):
-            connection.execute("""
-                INSERT INTO source_run_rows(run_id, row_number, payload_json, result, detail)
-                VALUES (?, ?, ?, 'review', ?)
-            """, (run_id, idx, serialized, detail))
+        # Batch insert in chunks to avoid hundreds of network round-trips on remote PostgreSQL.
+        for start in range(0, len(to_insert), 50):
+            chunk = to_insert[start:start + 50]
+            placeholders = ", ".join("(?, ?, ?, 'review', ?)" for _ in chunk)
+            params = []
+            for offset, (serialized, detail) in enumerate(chunk, start=start + 1):
+                params.extend((run_id, offset, serialized, detail))
+            connection.execute(
+                f"INSERT INTO source_run_rows(run_id, row_number, payload_json, result, detail) VALUES {placeholders}",
+                params,
+            )
         result["inserted_rows"] = len(to_insert)
         result["run_id"] = run_id
 
