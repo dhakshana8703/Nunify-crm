@@ -130,7 +130,7 @@ def _matches_allocation_rule(actual, expected):
 
 
 def round_robin_plan(
-    reps, selection, rep_ids, cap, restriction_for, *, region="", organization_type="",
+    reps, selection, rep_ids, cap, restriction_for, *, region="", organization_type="", allow_discovered=False,
 ):
     if cap is None or cap < 1:
         raise InvalidAssignment("Enter a positive maximum total account count per SDR.")
@@ -140,13 +140,17 @@ def round_robin_plan(
     groups.sort(key=lambda group: group["account_count"])
     rotation = deque(group for group in groups if group["account_count"] < cap)
     unallocated = 0
+    allowed_stages = {"qualified", "discovered"} if allow_discovered else {"qualified"}
     for account, revision in selection:
         require_revision(account, revision)
         if account["owner_id"] is not None or restriction_for(account["id"]):
             raise AssignmentBlocked("Round-robin allocation requires unassigned accounts without outreach restrictions.")
         stage = _allocation_fact(account, "stage")
-        if stage != "qualified":
-            raise AssignmentBlocked("Round-robin allocation requires qualified accounts.")
+        if stage not in allowed_stages:
+            raise AssignmentBlocked(
+                "Round-robin allocation requires qualified or discovered accounts."
+                if allow_discovered else "Round-robin allocation requires qualified accounts."
+            )
         if (
             not _matches_allocation_rule(_allocation_fact(account, "region"), region)
             or not _matches_allocation_rule(_allocation_fact(account, "organization_type"), organization_type)

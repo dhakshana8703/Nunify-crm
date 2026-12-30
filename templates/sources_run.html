@@ -188,6 +188,7 @@
   {% endif %}
   {% if counts %}
     <p class="workflow-panel-body">{{ counts.values()|sum }} {{ 'listings' if run.adapter == 'directory' else 'records' }} · {% for result, number in counts|dictsort %}{{ number }} {{ row_label(result)|lower }}{% if not loop.last %} · {% endif %}{% endfor %}</p>
+    {% if live_preview_counts %}<p class="workflow-panel-body">Live preview: {{ live_preview_counts.awaiting }} awaiting confirmation · {{ live_preview_counts.suppressed }} suppressed{% if live_preview_counts.review %} · {{ live_preview_counts.review }} review{% endif %}{% if live_preview_counts.invalid %} · {{ live_preview_counts.invalid }} invalid{% endif %}</p>{% endif %}
     {% if upload_config %}<p class="workflow-panel-body">{% if upload_config.created_count or upload_config.merged_count %}{{ upload_config.created_count }} created · {{ upload_config.merged_count }} merged · {% endif %}Staged counts non-empty rows; selected counts rows matching active promotion filters; skipped includes filtered, duplicate, invalid, suppressed, and review rows.</p>{% endif %}
     <form class="workflow-filters" method="get" action="{{ url_for('source_ops.run_detail', run_id=run.id) }}" data-source-run-filters>
       <label>Search records <input type="search" name="search" value="{{ search }}"></label>

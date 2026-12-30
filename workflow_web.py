@@ -425,9 +425,14 @@ def people():
 @bp.get("/assignment")
 def assignment():
     staff_required()
-    selected = request.args.get("filter", "qualified_unassigned").casefold()
+    from growth_store import SqlGrowthStore
+    growth_rules = SqlGrowthStore(db()).rules()
+    platform_domains = growth_rules.get("platform_domains")
+    scoring_enabled = bool(growth_rules.get("scoring_enabled", False))
+    default_filter = "qualified_unassigned" if scoring_enabled else "unassigned"
+    selected = request.args.get("filter", default_filter).casefold()
     if selected not in {"all", "unassigned", "qualified_unassigned", "assigned"}:
-        selected = "qualified_unassigned"
+        selected = default_filter
     include_suppressed = show_suppressed()
     rows = readable_accounts(include_suppressed=include_suppressed)
     reps = SqlAssignmentStore(db()).rep_workloads(now())
@@ -453,10 +458,6 @@ def assignment():
     sources_by_account = account_sources(db(), (row["id"] for row in rows))
     filtered_rows = assignment_rows(rows, sources_by_account, SqlWorkStore(db()).qualification_scores(),
                                     selected, source, owner, stage, organization_type)
-    from growth_store import SqlGrowthStore
-    growth_rules = SqlGrowthStore(db()).rules()
-    platform_domains = growth_rules.get("platform_domains")
-    scoring_enabled = bool(growth_rules.get("scoring_enabled", False))
     regions = sorted({row["region"] for row in rows if row["region"]}, key=str.casefold)
     facts = {key: request.args.get(key, "") for key in ("region", "platform", "event_window", "scoring_filter")}
     for key in ("score_min", "score_max"):
@@ -617,11 +618,14 @@ def assign_round_robin():
 
         connection = db()
         store = SqlAssignmentStore(connection)
+        from growth_store import SqlGrowthStore
+        allow_discovered = not bool(SqlGrowthStore(connection).rules().get("scoring_enabled", False))
         with transaction(connection):
             user = staff_required(connection=connection)
             accounts = ((account_required(account_id), rev) for account_id, rev in selection)
             groups, unallocated, snapshot = round_robin_plan(store.rep_workloads(now()), accounts, rep_ids, cap,
-                                                             store.restriction_for, **rules)
+                                                             store.restriction_for, allow_discovered=allow_discovered,
+                                                             **rules)
             count = len(selection) - unallocated
             if confirmation:
                 apply_round_robin(store, groups, snapshot, previous["snapshot"], user["id"], now())

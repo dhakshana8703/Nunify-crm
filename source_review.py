@@ -59,6 +59,12 @@ def detail(run_id, row_number):
     recovery_class = details.get("recovery_class", "")
     lookup_host = host or candidate_domain
     search = request.args.get("account_search", "").strip()[:200]
+    candidate_accounts = store.candidates(search, lookup_host, organizer)
+    suggested_account_id = (
+        candidate_accounts[0]["id"]
+        if recovery_class == "directory_merge_candidate" and not search and len(candidate_accounts) == 1
+        else None
+    )
     return render_template(
         "source_review_detail.html", row=row, payload=payload, source_name=SOURCES[row["source_slug"]],
         organizer=organizer, host=host, candidate_domain=candidate_domain,
@@ -66,7 +72,7 @@ def detail(run_id, row_number):
         recovery_flags=details.get("recovery_flags") or [],
         alternate_domains=details.get("alternate_domains") or [],
         organization_types=ORGANIZATION_TYPES,
-        search=search, accounts=store.candidates(search, lookup_host, organizer),
+        search=search, accounts=candidate_accounts, suggested_account_id=suggested_account_id,
         version=version(row), existing=existing, can_link=bool(source_id) and not existing,
     )
 

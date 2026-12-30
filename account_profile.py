@@ -53,6 +53,15 @@ def context(connection, account, listings):
                        cvent_confirmed=cvent or (platform == "cvent" and confidence == "confirmed"),
                        country=account["country"], region=account["region"],
                        members=account["members"], events_per_year=account["events_per_year"])
+    else:
+        raw_platform = str(profile.get("platform") or "").strip()
+        if raw_platform.startswith("Other detected"):
+            detail = raw_platform.removeprefix("Other detected").strip()
+            if detail.startswith("(") and detail.endswith(")"):
+                detail = detail[1:-1].strip()
+            profile["unrecognized_platform"] = is_unrecognized_platform(
+                "other_detected", detail, SqlGrowthStore(connection).rules().get("platform_domains"),
+            )
     classification = SqlAccountClassificationStore(connection).account(account["id"]) if has_classification_columns(connection) else None
     if classification:
         profile.update(

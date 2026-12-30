@@ -464,6 +464,26 @@ class SqlSourceRuns:
             SELECT result, count(*) FROM source_run_rows WHERE run_id = ? GROUP BY result
         """, (run_id,)).fetchall())
 
+    def preview_counts(self, run_id, evaluator):
+        rows = self.connection.execute(
+            "SELECT payload_json, result FROM source_run_rows WHERE run_id = ?", (run_id,),
+        ).fetchall()
+        if not any(row["result"] == "staged" for row in rows):
+            return None
+        tally = {}
+        for row in rows:
+            if row["result"] == "staged":
+                state_key, _ = evaluator(json.loads(row["payload_json"]))
+            else:
+                state_key = row["result"]
+            tally[state_key] = tally.get(state_key, 0) + 1
+        return {
+            "suppressed": tally.get("suppressed", 0),
+            "review": tally.get("review", 0),
+            "invalid": tally.get("invalid", 0),
+            "awaiting": tally.get("staged", 0),
+        }
+
     def rows(self, run_id, *, result, search, newest, size, page):
         if self.connection.execute("SELECT 1 FROM file_upload_runs WHERE run_id = ?", (run_id,)).fetchone():
             where = "WHERE run_id = ? AND (? = '' OR status = ?) AND (? = '' OR instr(lower(data_json), lower(?)) > 0)"

@@ -108,6 +108,10 @@ class BulkAssignmentTest(unittest.TestCase):
     def test_r211_first_load_is_the_qualified_unassigned_pool(self):
         manager = self.sign_in("manager")
         with closing(connect(self.database)) as db, db:
+            from growth_store import SqlGrowthStore
+            rules = SqlGrowthStore(db).rules()
+            rules["scoring_enabled"] = True
+            SqlGrowthStore(db).save_rules(rules)
             db.execute("INSERT INTO account_work(account_id, stage) VALUES (?, 'qualified')", (self.directory,))
             db.execute("INSERT INTO account_work(account_id, owner_id, stage) VALUES (?, ?, 'qualified')",
                        (self.cvent, self.users["riya@example.test"]))

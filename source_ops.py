@@ -442,7 +442,14 @@ def run_detail(run_id):
         if run["adapter"] in {"cvent", "directory"}:
             raw = raw["raw"]
         rendered_rows.append(dict(row, record=raw, result=result, detail=detail))
+    live_preview_counts = None
+    if run["state"] == "ready" and not full_import and not upload_config:
+        source_repo = SourceStore(connection)
+        live_preview_counts = store.preview_counts(
+            run_id, lambda payload: evaluate_intake(source_repo, run["source_slug"], payload, preview=True),
+        )
     return render_template("sources_run.html", run=run, rows=rendered_rows, counts=counts,
+                           live_preview_counts=live_preview_counts,
                            full_import=full_import, search=search, result_filter=result_filter,
                            order="DESC" if newest else "ASC", connector_available=_connector_available(run),
                            directory_policy=json.loads(full_import["policy_json"]) if full_import else (
