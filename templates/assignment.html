@@ -58,7 +58,7 @@
         <button type="submit">{{ 'Export team accounts' if current_user.role == 'manager' else 'Export accounts' }} (CSV)</button>
       </form>
     </header>
-    <form id="assignment-filters" class="workflow-filters" action="{{ url_for('workflow.assignment') }}" method="get" data-assignment-filters>
+    <form id="assignment-filters" class="workflow-filters assignment-filters-bar" action="{{ url_for('workflow.assignment') }}" method="get" data-assignment-filters>
       <label class="company-picker">Choose a company
         <select name="company" aria-controls="assignment-results">
           <option value="">All companies</option>
@@ -71,13 +71,6 @@
         <select name="filter">
           {% for value, text in (('all', 'All accounts'), ('unassigned', 'Unassigned'), ('qualified_unassigned', 'Qualified and unassigned'), ('assigned', 'Assigned')) %}
             <option value="{{ value }}"{% if selected == value %} selected{% endif %}>{{ text }}</option>
-          {% endfor %}
-        </select>
-      </label>
-      <label>Owner
-        <select name="owner">
-          {% for value, text in owner_options %}
-            <option value="{{ value }}"{% if owner == value %} selected{% endif %}>{{ text }}</option>
           {% endfor %}
         </select>
       </label>
@@ -96,26 +89,6 @@
           {% endfor %}
         </select>
       </label>
-      <label>Organization type
-        <select name="org_type">
-          <option value="">All types</option>
-          {% for name in organization_types %}
-            <option value="{{ name }}"{% if organization_type == name %} selected{% endif %}>{{ name }}</option>
-          {% endfor %}
-        </select>
-      </label>
-      <label>Region
-        <select name="region">
-          <option value="">All regions</option>
-          {% for value in regions %}<option value="{{ value }}"{% if region == value %} selected{% endif %}>{{ value }}</option>{% endfor %}
-        </select>
-      </label>
-      <label>Platform
-        <select name="platform">
-          <option value="">All platforms</option>
-          {% for value, name in platform_options %}<option value="{{ value }}"{% if platform == value %} selected{% endif %}>{{ name }}</option>{% endfor %}
-        </select>
-      </label>
       <label>Scoring / vendor
         <select name="scoring_filter">
           {% for value, text in (('', 'All accounts'), ('scored', 'With scoring criteria'), ('unscored', 'Without scoring criteria'), ('unrecognized_platform', 'Unrecognized registrations')) %}
@@ -123,14 +96,6 @@
           {% endfor %}
         </select>
       </label>
-      <label>Next event window
-        <select name="event_window">
-          <option value="">Any date</option>
-          {% for value, name in [('0-3', '0-3 months'), ('4-9', '4-9 months'), ('10-18', '10-18 months'), ('none', 'No upcoming event')] %}<option value="{{ value }}"{% if event_window == value %} selected{% endif %}>{{ name }}</option>{% endfor %}
-        </select>
-      </label>
-      <label>Minimum fit score <input type="number" name="score_min" min="0" value="{{ score_min if score_min is not none else '' }}"></label>
-      <label>Maximum fit score <input type="number" name="score_max" min="0" value="{{ score_max if score_max is not none else '' }}"></label>
       <label>Sort by
         <select name="sort">
           {% for value, text in (('name', 'Name'), ('fit_score', 'Fit score'), ('next_event', 'Next event'), ('stage', 'Stage')) %}
@@ -138,9 +103,50 @@
           {% endfor %}
         </select>
       </label>
-      {{ page_size(pagination) }}
-      <label class="assignment-check-label"><input type="checkbox" name="show_suppressed" value="1"{% if show_suppressed %} checked{% endif %}> Show suppressed</label>
       <button type="submit" class="button">Apply</button>
+      {% set extra_filter_count = (1 if owner else 0) + (1 if organization_type else 0) + (1 if region else 0) + (1 if platform else 0) + (1 if event_window else 0) + (1 if score_min is not none else 0) + (1 if score_max is not none else 0) + (1 if show_suppressed else 0) %}
+      <details class="assignment-more-filters"{% if extra_filter_count %} open{% endif %}>
+        <summary>More filters{% if extra_filter_count %} ({{ extra_filter_count }} active){% endif %}</summary>
+        <div class="assignment-more-filters-grid">
+          <label>Owner
+            <select name="owner">
+              {% for value, text in owner_options %}
+                <option value="{{ value }}"{% if owner == value %} selected{% endif %}>{{ text }}</option>
+              {% endfor %}
+            </select>
+          </label>
+          <label>Organization type
+            <select name="org_type">
+              <option value="">All types</option>
+              {% for name in organization_types %}
+                <option value="{{ name }}"{% if organization_type == name %} selected{% endif %}>{{ name }}</option>
+              {% endfor %}
+            </select>
+          </label>
+          <label>Region
+            <select name="region">
+              <option value="">All regions</option>
+              {% for value in regions %}<option value="{{ value }}"{% if region == value %} selected{% endif %}>{{ value }}</option>{% endfor %}
+            </select>
+          </label>
+          <label>Platform
+            <select name="platform">
+              <option value="">All platforms</option>
+              {% for value, name in platform_options %}<option value="{{ value }}"{% if platform == value %} selected{% endif %}>{{ name }}</option>{% endfor %}
+            </select>
+          </label>
+          <label>Next event window
+            <select name="event_window">
+              <option value="">Any date</option>
+              {% for value, name in [('0-3', '0-3 months'), ('4-9', '4-9 months'), ('10-18', '10-18 months'), ('none', 'No upcoming event')] %}<option value="{{ value }}"{% if event_window == value %} selected{% endif %}>{{ name }}</option>{% endfor %}
+            </select>
+          </label>
+          <label>Minimum fit score <input type="number" name="score_min" min="0" value="{{ score_min if score_min is not none else '' }}"></label>
+          <label>Maximum fit score <input type="number" name="score_max" min="0" value="{{ score_max if score_max is not none else '' }}"></label>
+          {{ page_size(pagination) }}
+          <label class="assignment-check-label"><input type="checkbox" name="show_suppressed" value="1"{% if show_suppressed %} checked{% endif %}> Show suppressed</label>
+        </div>
+      </details>
     </form>
     <div id="assignment-results" data-assignment-results>
     {% if search %}
@@ -151,7 +157,7 @@
     {% endif %}
     {% set assignable_items = items|rejectattr('blocked')|list %}
     {% if reps and assignable_items %}
-      <form id="bulk-assignment-form" class="workflow-filters" action="{{ url_for('workflow.assign_bulk', **assignment_filters) }}" method="post">
+      <form id="bulk-assignment-form" class="workflow-filters assignment-bulk-bar" action="{{ url_for('workflow.assign_bulk', **assignment_filters) }}" method="post" data-assignment-action>
         {{ csrf() }}
         <label>Assign selected accounts to
           <select name="owner_id" required>
@@ -189,7 +195,7 @@
     {% endif %}
     <ul class="workflow-list">
       {% for item in items %}
-        <li class="workflow-row assignment-result">
+        <li class="workflow-row assignment-result" data-account-id="{{ item.id }}">
           <div class="assignment-account">
             {% if reps and not item.blocked %}
               <input class="assignment-check" type="checkbox" name="account" value="{{ item.id }}:{{ item.revision }}" form="bulk-assignment-form" aria-label="Select {{ item.name }}">
@@ -202,17 +208,10 @@
               <p>{{ item.domain or 'Domain unavailable' }} · {{ item.organization_type }}</p>
               {% if item.blocked %}<p><span class="workflow-badge is-blocked">Suppressed</span> {{ item.blocked }}</p>{% endif %}
               {% if item.unrecognized_platform %}<p><span class="workflow-badge is-overdue">Unrecognized vendor</span>{% if item.platform_detail %} {{ item.platform_detail }}{% endif %}</p>{% endif %}
-              <dl class="assignment-details">
-                <div><dt>Stage</dt><dd>{{ label(item.stage) }}</dd></div>
-                <div><dt>Current owner</dt><dd>{{ item.owner_name or 'Unassigned' }}</dd></div>
-                <div><dt>Fit score</dt><dd>{% if item.fit_score is not none %}{{ item.fit_score }}{% if scoring_enabled is defined and not scoring_enabled %} <small class="assignment-score-note">(paused)</small>{% endif %}{% else %}<span class="is-empty">-</span>{% endif %}</dd></div>
-                <div><dt>Source</dt><dd>{% if item.evidence_labels %}<span class="assignment-sources">{% for src in item.evidence_labels %}<span class="assignment-source-pill" title="{{ src }}">{{ 'Directory' if src == 'Directory of Associations' else src }}</span>{% endfor %}</span>{% else %}<span class="is-empty">-</span>{% endif %}</dd></div>
-                <div><dt>Next event</dt><dd>{% if item.next_event %}<time datetime="{{ item.next_event }}">{{ item.next_event }}</time>{% else %}<span class="is-empty">-</span>{% endif %}</dd></div>
-              </dl>
             </div>
           </div>
           {% if reps and not item.blocked %}
-            <form class="assign-form" action="{{ url_for('workflow.assign', account_id=item.id, **assignment_filters) }}" method="post">
+            <form class="assign-form" action="{{ url_for('workflow.assign', account_id=item.id, **assignment_filters) }}" method="post" data-assignment-action data-account-id="{{ item.id }}">
               {{ csrf() }}
               <input type="hidden" name="revision" value="{{ item.revision }}">
               <label>New owner
@@ -226,6 +225,13 @@
               <button type="submit" class="button button-primary">{{ 'Transfer' if item.owner_name else 'Assign' }}</button>
             </form>
           {% endif %}
+          <dl class="assignment-details">
+            <div><dt>Stage</dt><dd><span class="stage-pill is-{{ item.stage }}">{{ label(item.stage) }}</span></dd></div>
+            <div><dt>Current owner</dt><dd>{{ item.owner_name or 'Unassigned' }}</dd></div>
+            <div><dt>Fit score</dt><dd>{% if item.fit_score is not none %}{{ item.fit_score }}{% if scoring_enabled is defined and not scoring_enabled %} <small class="assignment-score-note">(paused)</small>{% endif %}{% else %}<span class="is-empty">-</span>{% endif %}</dd></div>
+            <div><dt>Source</dt><dd>{% if item.evidence_labels %}<span class="assignment-sources">{% for src in item.evidence_labels %}<span class="assignment-source-pill" title="{{ src }}">{{ 'Directory' if src == 'Directory of Associations' else src }}</span>{% endfor %}</span>{% else %}<span class="is-empty">-</span>{% endif %}</dd></div>
+            <div><dt>Next event</dt><dd>{% if item.next_event %}<time datetime="{{ item.next_event }}">{{ item.next_event }}</time>{% else %}<span class="is-empty">-</span>{% endif %}</dd></div>
+          </dl>
         </li>
       {% else %}
         <li class="empty-state">No accounts match these filters.</li>
@@ -235,7 +241,7 @@
     </div>
   </section>
   {% if reps %}
-    <section class="source-panel assignment-workload" aria-labelledby="workload-heading">
+    <section class="source-panel assignment-workload" aria-labelledby="workload-heading" data-assignment-workload>
       <header class="panel-header"><h2 id="workload-heading">Rep workload</h2></header>
       <div class="workload-grid">
         {% for rep in reps %}
@@ -253,6 +259,5 @@
     </section>
   {% endif %}
   </div>
-  <script defer src="{{ url_for('static', filename='workflow.js') }}"></script>
   {% endif %}
 {% endblock %}

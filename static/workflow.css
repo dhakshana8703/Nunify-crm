@@ -34,6 +34,7 @@ a.credit-badge:hover { text-decoration: underline; }
 }
 
 .button:hover { background: #f1f6f3; }
+.button:disabled { opacity: 0.65; cursor: progress; }
 .button-primary { border-color: var(--accent); background: var(--accent); color: #fff; }
 .button-primary:hover { border-color: var(--accent-hover); background: var(--accent-hover); }
 .button-small { min-height: 2.2rem; padding: 0.25rem 0.6rem; font-size: 0.875rem; }
@@ -151,26 +152,57 @@ a.credit-badge:hover { text-decoration: underline; }
 .assignment-details { display: flex; flex-wrap: wrap; gap: 0.45rem 1rem; margin-top: 0.5rem; }
 .assignment-details dt { font-size: 0.8125rem; }
 .assignment-details dd { font-size: 0.9rem; font-weight: 650; }
-.assignment-result .assignment-details { display: grid; grid-template-columns: repeat(auto-fit, minmax(6.25rem, 1fr)); gap: 0.45rem 0.9rem; margin-top: 0.6rem; align-items: start; }
-@media (min-width: 56rem) {
-  .assignment-result .assignment-details { grid-template-columns: minmax(6rem, 0.95fr) minmax(7rem, 1.05fr) minmax(5.25rem, 0.8fr) minmax(6.5rem, 1fr) minmax(6.25rem, 0.9fr); }
+.assignment-filters-bar { gap: 0.65rem 0.75rem; }
+.assignment-more-filters { flex: 1 0 100%; border-top: 1px solid #eef2ef; padding-top: 0.55rem; }
+.assignment-more-filters summary { color: var(--accent); cursor: pointer; font-size: 0.875rem; font-weight: 700; list-style-position: inside; }
+.assignment-more-filters[open] summary { margin-bottom: 0.65rem; }
+.assignment-more-filters-grid { display: flex; flex-wrap: wrap; gap: 0.65rem 0.75rem; align-items: end; }
+.assignment-bulk-bar { background: #f5faf7; }
+.assignment-result { transition: background-color 120ms ease; }
+.assignment-result:hover { background: #f9fcfa; }
+.assignment-result .assignment-details { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 6.5rem), 1fr)); gap: 0.45rem 0.9rem; margin-top: 0.1rem; padding-top: 0.6rem; border-top: 1px solid #eef2ef; align-items: start; }
+@media (min-width: 42rem) {
+  .assignment-result .assignment-details { grid-template-columns: repeat(5, minmax(0, 1fr)); padding-left: 1.85rem; }
 }
 .assignment-result .assignment-details > div { min-width: 0; }
-.assignment-result .assignment-details dt { font-size: 0.75rem; color: var(--muted); }
-.assignment-result .assignment-details dd { margin-top: 0.1rem; font-size: 0.875rem; font-weight: 650; overflow-wrap: anywhere; }
+.assignment-result .assignment-details dt { font-size: 0.72rem; letter-spacing: 0.02em; text-transform: uppercase; color: var(--muted); }
+.assignment-result .assignment-details dd { margin-top: 0.18rem; font-size: 0.875rem; font-weight: 650; overflow-wrap: anywhere; }
 .assignment-details .is-empty, .assignment-score-note { color: var(--muted); font-weight: 400; }
-.assignment-score-note { font-size: 0.75rem; }
+.assignment-score-note { font-size: 0.75rem; white-space: nowrap; }
 .assignment-sources { display: flex; flex-wrap: wrap; gap: 0.25rem; }
-.assignment-source-pill { display: inline-block; padding: 0.1rem 0.45rem; border: 1px solid var(--border); border-radius: 0.35rem; background: #f4f7f5; color: var(--ink); font-size: 0.8125rem; font-weight: 600; line-height: 1.3; }
-.assignment-result .assign-form { flex-shrink: 0; }
+.assignment-source-pill { display: inline-block; padding: 0.12rem 0.5rem; border: 1px solid var(--border); border-radius: 999px; background: #f4f7f5; color: var(--ink); font-size: 0.78rem; font-weight: 650; line-height: 1.3; white-space: nowrap; }
+.stage-pill { display: inline-block; padding: 0.12rem 0.5rem; border-radius: 999px; border: 1px solid var(--border); background: #f4f7f5; color: var(--ink); font-size: 0.78rem; font-weight: 650; line-height: 1.3; white-space: nowrap; }
+.stage-pill.is-discovered { border-color: #c9d8ec; background: #eef4fc; color: #244875; }
+.stage-pill.is-assigned, .stage-pill.is-working, .stage-pill.is-enriched { border-color: #c6ded5; background: #edf7f3; color: #1d5742; }
+.stage-pill.is-qualified, .stage-pill.is-engaged, .stage-pill.is-positive, .stage-pill.is-handed_off, .stage-pill.is-won { border-color: #b7dec8; background: #e6f5ec; color: #145434; }
+.stage-pill.is-disqualified { border-color: #dcdedf; background: #f2f3f4; color: #545b61; }
+.stage-pill.is-lost { border-color: #ebd0cc; background: #fcf1ef; color: #7e2e24; }
+.assignment-result .assign-form { flex-shrink: 0; justify-self: end; }
 .assignment-result .assign-form select { min-width: 8.75rem; }
 .assignment-result .assign-form button { min-width: 5.75rem; text-align: center; }
 .assignment-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.25rem; align-items: start; }
 @media (min-width: 76rem) {
   .assignment-layout:has(.assignment-workload) { grid-template-columns: minmax(0, 1fr) minmax(14rem, 20%); }
-  .assignment-workload { grid-area: 1 / 2; }
+  .assignment-workload { grid-area: 1 / 2; position: sticky; top: 1rem; max-height: calc(100vh - 2rem); overflow-y: auto; }
   .assignment-pool { grid-area: 1 / 1; }
 }
+.workflow-toast {
+  position: fixed;
+  right: 1.25rem;
+  bottom: 1.25rem;
+  z-index: 40;
+  max-width: min(26rem, calc(100vw - 2rem));
+  padding: 0.7rem 1rem;
+  border: 1px solid #b7dec8;
+  border-radius: 0.6rem;
+  background: #144d35;
+  color: #fff;
+  font-size: 0.9rem;
+  font-weight: 600;
+  box-shadow: 0 10px 28px rgba(15, 36, 26, 0.22);
+  cursor: pointer;
+}
+.workflow-toast.is-error { border-color: #d6938a; background: #842d24; }
 .account-result .assignment-details { margin-top: 0; }
 .activity-result time { color: var(--muted); font-size: 0.875rem; }
 .activity-result .activity-note { margin-top: 0.55rem; color: var(--ink); white-space: pre-wrap; }

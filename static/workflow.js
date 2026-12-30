@@ -1,5 +1,139 @@
 "use strict";
 
+if (!window.__nunifyWorkflowInit) {
+  window.__nunifyWorkflowInit = true;
+
+  const SCROLL_KEY = "nunify_scroll_restore";
+  let pendingRestore = null;
+  try {
+    const savedRaw = sessionStorage.getItem(SCROLL_KEY);
+    if (savedRaw) {
+      sessionStorage.removeItem(SCROLL_KEY);
+      const saved = JSON.parse(savedRaw);
+      const currentUrl = window.location.pathname + window.location.search;
+      if (saved && saved.url === currentUrl && !window.location.hash && typeof saved.y === "number") {
+        pendingRestore = saved.y;
+      }
+    }
+  } catch {
+    // Ignore storage failures.
+  }
+
+  let toastTimer;
+  function showWorkflowToast(message, isError = false) {
+    if (!message) return;
+    let toast = document.querySelector("[data-workflow-toast]");
+    if (!toast) {
+      toast = document.createElement("div");
+      toast.className = "workflow-toast";
+      toast.dataset.workflowToast = "1";
+      toast.setAttribute("role", "status");
+      toast.setAttribute("aria-live", "polite");
+      toast.addEventListener("click", () => toast.remove());
+      document.body.appendChild(toast);
+    }
+    toast.textContent = message;
+    toast.classList.toggle("is-error", isError);
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => toast.remove(), isError ? 6500 : 4000);
+  }
+
+  if (pendingRestore !== null) {
+    requestAnimationFrame(() => {
+      window.scrollTo({ top: pendingRestore, behavior: "instant" });
+      if (pendingRestore > 120) {
+        const notices = [...document.querySelectorAll(".workflow-notice")].filter(
+          (el) => !el.textContent.includes("Positive handoffs awaiting HubSpot"),
+        );
+        const notice = notices[notices.length - 1];
+        if (notice) showWorkflowToast(notice.textContent.trim(), notice.classList.contains("is-error"));
+      }
+    });
+  }
+
+  document.addEventListener("submit", async (event) => {
+    const form = event.target;
+    if (!(form instanceof HTMLFormElement) || event.defaultPrevented) return;
+    const submitter = event.submitter;
+    const method = (submitter?.getAttribute("formmethod") || form.getAttribute("method") || "get").toLowerCase();
+    const action = submitter?.getAttribute("formaction") || form.action;
+    if (method !== "post") return;
+
+    const isAssignmentAction = form.hasAttribute("data-assignment-action") && !submitter?.hasAttribute("formaction");
+    if (!isAssignmentAction) {
+      if (!/\/(login|logout)(\?|$)/.test(action) && !submitter?.hasAttribute("formaction")) {
+        try {
+          sessionStorage.setItem(SCROLL_KEY, JSON.stringify({
+            url: window.location.pathname + window.location.search,
+            y: window.scrollY,
+          }));
+        } catch {
+          // Ignore storage failures.
+        }
+      }
+      return;
+    }
+
+    const results = document.querySelector("[data-assignment-results]");
+    if (!results) return;
+    event.preventDefault();
+
+    const scrollY = window.scrollY;
+    const targetAccountId = form.dataset.accountId || "";
+    const originalText = submitter ? submitter.textContent : "";
+    if (submitter) {
+      submitter.disabled = true;
+      submitter.textContent = "Saving…";
+    }
+    try {
+      const data = new FormData(form);
+      if (submitter && submitter.name) data.append(submitter.name, submitter.value);
+      const response = await fetch(action, { method: "POST", body: data, credentials: "same-origin" });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const page = new DOMParser().parseFromString(await response.text(), "text/html");
+      const updatedResults = page.querySelector("[data-assignment-results]");
+      const updatedCount = page.querySelector("[data-assignment-count]");
+      const updatedHeading = page.getElementById("assignments-heading");
+      if (!updatedResults || !updatedCount || !updatedHeading) {
+        form.removeAttribute("data-assignment-action");
+        form.submit();
+        return;
+      }
+
+      const notices = [...page.querySelectorAll(".workflow-notice")].filter(
+        (el) => !el.textContent.includes("Positive handoffs awaiting HubSpot"),
+      );
+      const notice = notices[notices.length - 1];
+      const count = document.querySelector("[data-assignment-count]");
+      const heading = document.getElementById("assignments-heading");
+      const workload = document.querySelector("[data-assignment-workload]");
+      const updatedWorkload = page.querySelector("[data-assignment-workload]");
+
+      results.replaceChildren(...updatedResults.childNodes);
+      if (count) count.textContent = updatedCount.textContent;
+      if (heading) heading.textContent = updatedHeading.textContent;
+      if (workload && updatedWorkload) workload.replaceChildren(...updatedWorkload.childNodes);
+
+      window.scrollTo({ top: scrollY, behavior: "instant" });
+      const focusTarget = (targetAccountId && results.querySelector(`[data-account-id="${CSS.escape(targetAccountId)}"] a`))
+        || results.querySelector(".assignment-result a")
+        || heading;
+      focusTarget?.focus({ preventScroll: true });
+
+      if (notice) {
+        showWorkflowToast(notice.textContent.trim(), notice.classList.contains("is-error"));
+      } else {
+        showWorkflowToast("Assignment updated.");
+      }
+    } catch {
+      if (submitter) {
+        submitter.disabled = false;
+        submitter.textContent = originalText;
+      }
+      showWorkflowToast("Could not save assignment. Please try again.", true);
+    }
+  });
+
 function initializeActivityForm(form) {
   const channel = form.querySelector("[data-activity-channel]");
   const groups = form.querySelectorAll("[data-channel]");
@@ -181,4 +315,5 @@ if (sourceRun) {
   }
 
   setTimeout(checkSourceRun, 3000);
+}
 }
