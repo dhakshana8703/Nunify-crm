@@ -4,7 +4,10 @@ import json
 
 from flask import Blueprint, abort, flash, redirect, render_template, request, url_for
 
-from crm_core.source_review import SOURCES, ReviewError, decide as apply_decision, identity, source_row_id, version
+from crm_core.account_profile import ORGANIZATION_TYPES
+from crm_core.source_review import (
+    RECOVERY_CLASS_LABELS, SOURCES, ReviewError, decide as apply_decision, identity, source_row_id, version,
+)
 from source_review_store import ReviewStore, initialize, replay_result
 from workflow_store import transaction
 from workflow_web import db, now, staff_required
@@ -36,7 +39,8 @@ def index():
     items, pagination = store.page(source, scope, result, search, run_id, sort, size,
                                    request.args.get("page", 1, type=int))
     return render_template("source_review.html", items=items, sources=SOURCES, selected=source, scope=scope,
-                           result=result, search=search, sort=sort, run_id=run_id, pagination=pagination)
+                           result=result, search=search, sort=sort, run_id=run_id, pagination=pagination,
+                           recovery_labels=RECOVERY_CLASS_LABELS)
 
 
 @bp.get("/source-review/<int:run_id>/<int:row_number>")
@@ -47,13 +51,24 @@ def detail(run_id, row_number):
     if row is None:
         abort(404, "This row is unavailable for review.")
     payload = json.loads(row["payload_json"])
+    details = payload.get("details") or {}
     source_id = source_row_id(row, payload)
     existing = store.existing_link(row["source_slug"], source_id) if source_id else None
     organizer, host = identity(row, payload)
+    candidate_domain = details.get("candidate_domain", "")
+    recovery_class = details.get("recovery_class", "")
+    lookup_host = host or candidate_domain
     search = request.args.get("account_search", "").strip()[:200]
-    return render_template("source_review_detail.html", row=row, payload=payload, source_name=SOURCES[row["source_slug"]],
-                           organizer=organizer, host=host, search=search, accounts=store.candidates(search, host, organizer),
-                           version=version(row), existing=existing, can_link=bool(source_id) and not existing)
+    return render_template(
+        "source_review_detail.html", row=row, payload=payload, source_name=SOURCES[row["source_slug"]],
+        organizer=organizer, host=host, candidate_domain=candidate_domain,
+        recovery_label=RECOVERY_CLASS_LABELS.get(recovery_class, ""),
+        recovery_flags=details.get("recovery_flags") or [],
+        alternate_domains=details.get("alternate_domains") or [],
+        organization_types=ORGANIZATION_TYPES,
+        search=search, accounts=store.candidates(search, lookup_host, organizer),
+        version=version(row), existing=existing, can_link=bool(source_id) and not existing,
+    )
 
 
 @bp.post("/source-review/<int:run_id>/<int:row_number>")
@@ -63,12 +78,23 @@ def decide(run_id, row_number):
     try:
         with transaction(connection):
             user = staff_required(connection=connection)
-            apply_decision(ReviewStore(connection), run_id, row_number, state, request.form.get("reason", ""),
-                           request.form.get("version"), request.form.get("evidence_url", ""),
-                           request.form.get("corrected_name", ""), request.form.get("account_id", type=int),
-                           user["id"], now())
+            if state == "created" and user["role"] != "admin":
+                abort(403, "Only admins can create accounts from source review.")
+            apply_decision(
+                ReviewStore(connection), run_id, row_number, state, request.form.get("reason", ""),
+                request.form.get("version"), request.form.get("evidence_url", ""),
+                request.form.get("corrected_name", ""), request.form.get("account_id", type=int),
+                user["id"], now(),
+                new_domain=request.form.get("new_domain", ""),
+                new_name=request.form.get("new_name", ""),
+                organization_type=request.form.get("organization_type", "Unknown"),
+            )
     except ReviewError as error:
         abort(error.status, str(error))
-    flash({"held": "Kept in review.", "excluded": "Excluded from source promotion.",
-           "linked": "Source evidence linked to the existing account."}[state], "success")
+    flash({
+        "held": "Kept in review.",
+        "excluded": "Excluded from source promotion.",
+        "linked": "Source evidence linked to the existing account.",
+        "created": "New account created and source evidence linked.",
+    }[state], "success")
     return redirect(url_for("source_review.detail", run_id=run_id, row_number=row_number), code=303)

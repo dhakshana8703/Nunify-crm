@@ -17,6 +17,10 @@
       <dt>Source ID</dt><dd>{{ row.source_id or 'Unavailable' }}</dd>
       <dt>Organization</dt><dd>{{ organizer or 'Unavailable' }}</dd>
       <dt>Organization domain</dt><dd>{{ host or 'Unavailable' }}</dd>
+      {% if candidate_domain %}<dt>Candidate domain (unverified clue)</dt><dd>{{ candidate_domain }}</dd>{% endif %}
+      {% if recovery_label %}<dt>Recovery category</dt><dd>{{ recovery_label }}</dd>{% endif %}
+      {% if alternate_domains %}<dt>Alternate email domains</dt><dd>{{ alternate_domains|join(', ') }}</dd>{% endif %}
+      {% if recovery_flags %}<dt>Review flags</dt><dd>{{ recovery_flags|join(', ') }}</dd>{% endif %}
       {% if payload.source_url and payload.source_url.startswith('https://') %}
         <dt>Source page</dt><dd><a class="text-link" href="{{ payload.source_url }}" target="_blank" rel="noopener noreferrer">Open source page</a></dd>
       {% endif %}
@@ -66,6 +70,24 @@
           </form>
         {% else %}
           <p>Search for an account to link if you can confirm the organization.</p>
+        {% endif %}
+        {% if current_user and current_user.role == 'admin' %}
+          <details class="workflow-detail-form" open>
+            <summary>Approve and create a new account (Admin only)</summary>
+            <p>Creates a new account in Discovered stage (no auto-promotion or enrichment) and links this source record after verifying a first-party HTTPS website.</p>
+            <form method="post" action="{{ url_for('source_review.decide', run_id=row.run_id, row_number=row.row_number) }}" class="workflow-filters">
+              {{ csrf() }}
+              <input type="hidden" name="version" value="{{ version }}">
+              <label>Organization name<input name="new_name" required maxlength="200" value="{{ organizer if organizer and (' ' in organizer or organizer|length <= 15) else '' }}" placeholder="Verified company name"></label>
+              <label>Organization domain<input name="new_domain" required maxlength="200" value="{{ host or candidate_domain }}" placeholder="organization.example"></label>
+              <label>Organization type<select name="organization_type">
+                {% for kind in organization_types %}<option value="{{ kind }}"{% if kind == 'Unknown' %} selected{% endif %}>{{ kind }}</option>{% endfor %}
+              </select></label>
+              <label>Organization evidence URL<input name="evidence_url" type="url" required maxlength="500" placeholder="https://organization.example"></label>
+              <label>Reason<input name="reason" required maxlength="500" placeholder="Verified website belongs to this organization"></label>
+              <button class="button button-primary" type="submit" name="decision" value="created">Approve and create account</button>
+            </form>
+          </details>
         {% endif %}
       {% elif existing %}
         <p>This source ID already has an account link.</p>

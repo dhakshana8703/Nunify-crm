@@ -5,11 +5,22 @@ import json
 from typing import Protocol
 from urllib.parse import unquote, urlsplit
 
-from organization_identity import is_platform_domain, organization_host, organization_name_keys
+from crm_core.account_profile import organization_type_or_unknown
+from organization_identity import is_platform_domain, organization_host, organization_name_keys, root_domain
 from source_identity import cvent_event_id, cvent_url_matches_event, directory_listing_key
 
 
 SOURCES = {"cvent": "Cvent", "directory": "Directory of Associations"}
+RECOVERY_CLASS_LABELS = {
+    "strong_non_platform": "Needs double review - strong candidate",
+    "web_cvent_review": "Needs double review - web clue",
+    "agency_or_microsite_review": "Needs double review - agency / microsite",
+    "directory_merge_candidate": "Needs double review - directory merge",
+}
+_DISALLOWED_NEW_NAMES = {
+    "unknown", "n a", "none", "not specified", "event organizer", "cventevents", "events",
+    "registration", "home", "cvent", "cvent inc", "cvent llc", "cvent inc llc",
+}
 
 
 class ReviewError(Exception):
@@ -25,8 +36,12 @@ class ReviewRepository(Protocol):
     def existing_link(self, source, source_id): ...
     def account(self, account_id): ...
     def is_blocked(self, account_id): ...
+    def domain_blocked(self, domain): ...
+    def account_for_root(self, root): ...
+    def create_account(self, name, domain, organization_type): ...
     def save_link(self, source, source_id, account_id, details, payload): ...
-    def save_decision(self, row, state, reason, evidence_url, account_id, actor_id, observed): ...
+    def save_decision(self, row, state, reason, evidence_url, account_id, actor_id, observed,
+                      *, audit_action=None): ...
     def replay_decision(self, source, source_id): ...
 
 
@@ -94,9 +109,42 @@ def reviewed_link(row, payload, account, evidence_url, corrected_name, *, blocke
     return details
 
 
+def _new_account_details(payload, new_name, new_domain, evidence_url, organization_type, *, store, source, source_id):
+    name = (new_name or "").strip()
+    if not name or len(name) > 200:
+        raise ReviewError(400, "Enter a valid organization name.")
+    if " ".join(name.casefold().split()) in _DISALLOWED_NEW_NAMES:
+        raise ReviewError(400, "Enter the actual organization name, not a placeholder or platform label.")
+    host = organization_host(new_domain)
+    root = root_domain(host) if host else ""
+    if not root or is_platform_domain(host) or is_platform_domain(root):
+        raise ReviewError(400, "Enter a valid non-platform organization domain.")
+    proof_host = _proof_host(evidence_url)
+    if not proof_host or root_domain(proof_host) != root:
+        raise ReviewError(400, "Use a first-party HTTPS evidence link on the organization's domain.")
+    if store.domain_blocked(root) or store.domain_blocked(host):
+        raise ReviewError(409, "This organization domain matches an outreach restriction.")
+    existing_account = store.account_for_root(root)
+    if existing_account:
+        raise ReviewError(409, "An account already exists for this root domain. Use Link to existing account instead.")
+    if store.existing_link(source, source_id):
+        raise ReviewError(409, "There is already an account link for this source ID. The existing link is preserved.")
+    details = dict(
+        payload["details"],
+        identity_evidence="Organization created and confirmed in Admin source review",
+        identity_review_url=evidence_url,
+    )
+    if source == "cvent":
+        details.update(organizer_company=name, organizer_domain=root)
+    else:
+        details.update(name=name, host=root)
+    return name, root, organization_type_or_unknown(organization_type), details
+
+
 def decide(store: ReviewRepository, run_id, row_number, state, reason, expected_version,
-           evidence_url, corrected_name, account_id, actor_id, observed):
-    if state not in {"held", "excluded", "linked"}:
+           evidence_url, corrected_name, account_id, actor_id, observed,
+           *, new_domain="", new_name="", organization_type="Unknown"):
+    if state not in {"held", "excluded", "linked", "created"}:
         raise ReviewError(400, "Choose a review decision.")
     reason = reason.strip()
     if not reason or len(reason) > 500:
@@ -113,6 +161,8 @@ def decide(store: ReviewRepository, run_id, row_number, state, reason, expected_
         source, run_id, row["source_id"], row["payload_json"],
     ):
         raise ReviewError(409, "A newer source snapshot changed this record. Review the latest run.")
+    audit_action = None
+    stored_state = state
     if state == "linked":
         payload = json.loads(row["payload_json"])
         source_id = source_row_id(row, payload)
@@ -129,9 +179,28 @@ def decide(store: ReviewRepository, run_id, row_number, state, reason, expected_
         details = reviewed_link(row, payload, account, evidence_url, corrected_name,
                                 blocked=store.is_blocked(account_id), linked=store.existing_link(source, source_id))
         store.save_link(source, source_id, account_id, details, payload)
+    elif state == "created":
+        payload = json.loads(row["payload_json"])
+        source_id = source_row_id(row, payload)
+        if not source_id:
+            raise ReviewError(409, "Correct the invalid or repeated source ID in a new source run before approving.")
+        evidence_url = evidence_url.strip()
+        if not evidence_url or len(evidence_url) > 500:
+            raise ReviewError(400, "Enter a valid evidence url.")
+        name, root, org_type, details = _new_account_details(
+            payload, new_name, new_domain, evidence_url, organization_type,
+            store=store, source=source, source_id=source_id,
+        )
+        account_id = store.create_account(name, root, org_type)
+        if account_id is None:
+            raise ReviewError(409, "An account already exists for this root domain. Use Link to existing account instead.")
+        store.save_link(source, source_id, account_id, details, payload)
+        stored_state = "linked"
+        audit_action = "created"
     else:
         evidence_url, account_id = "", None
-    store.save_decision(row, state, reason, evidence_url, account_id, actor_id, observed)
+    store.save_decision(row, stored_state, reason, evidence_url, account_id, actor_id, observed,
+                        audit_action=audit_action)
 
 
 def replay_result(store: ReviewRepository, source, payload):

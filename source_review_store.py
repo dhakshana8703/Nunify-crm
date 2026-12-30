@@ -3,7 +3,9 @@
 import json
 
 from account_facts_store import refresh_account_facts
+from account_redirects import account_identity_rows
 from crm_core.source_review import replay_result as replay_decision
+from ingest_store import SourceStore
 from workflow_store import audit, is_blocked, timestamp
 
 
@@ -31,6 +33,8 @@ WITH staged AS (
            COALESCE(json_extract(sr.payload_json, '$.details.event_name'),
                     json_extract(sr.payload_json, '$.details.name'), '') AS title,
            COALESCE(json_extract(sr.payload_json, '$.details.organizer_company'), '') AS organizer,
+           COALESCE(json_extract(sr.payload_json, '$.details.candidate_domain'), '') AS candidate_domain,
+           COALESCE(json_extract(sr.payload_json, '$.details.recovery_class'), '') AS recovery_class,
            CASE WHEN sr.result = 'review' AND COALESCE(json_extract(sr.payload_json, '$.source_id'), '') <> ''
                      AND COALESCE(CAST(json_extract(sr.payload_json, '$.duplicate') AS TEXT), '0') IN ('0', 'false')
                      AND COALESCE(CAST(json_extract(sr.payload_json, '$.duplicate_id') AS TEXT), '0') IN ('0', 'false')
@@ -96,6 +100,16 @@ class ReviewStore:
     def is_blocked(self, account_id):
         return is_blocked(self.connection, account_id)
 
+    def domain_blocked(self, domain):
+        return SourceStore(self.connection).organization_blocked(domain)
+
+    def account_for_root(self, root):
+        rows = account_identity_rows(self.connection, root)
+        return rows[0] if rows else None
+
+    def create_account(self, name, domain, organization_type):
+        return SourceStore(self.connection).create_account(name, domain, organization_type)
+
     def save_link(self, source, source_id, account_id, details, payload):
         linked = self.connection.execute("""
             INSERT INTO source_records
@@ -112,7 +126,8 @@ class ReviewStore:
         if linked.rowcount:
             refresh_account_facts(self.connection, (account_id,))
 
-    def save_decision(self, row, state, reason, evidence_url, account_id, actor_id, observed):
+    def save_decision(self, row, state, reason, evidence_url, account_id, actor_id, observed,
+                      *, audit_action=None):
         self.connection.execute("""
             INSERT INTO source_review_decisions
                 (decision_key, run_id, row_number, state, reason, evidence_url, account_id, actor_id, decided_at)
@@ -126,7 +141,8 @@ class ReviewStore:
               timestamp(observed)))
         audit(self.connection, actor_id, account_id, "source_review_decision", {
             "source": row["source_slug"], "source_id": row["source_id"], "run_id": row["run_id"],
-            "row_number": row["row_number"], "action": state, "reason": reason, "evidence_url": evidence_url,
+            "row_number": row["row_number"], "action": audit_action or state, "reason": reason,
+            "evidence_url": evidence_url,
         }, observed)
 
     def replay_decision(self, source, source_id):
@@ -142,7 +158,7 @@ class ReviewStore:
         orders = {"newest": "run_id DESC, row_number", "oldest": "run_id, row_number",
                   "name": "title COLLATE NOCASE, run_id DESC, row_number"}
         filters = ["(? = '' OR source_slug = ?)", "(? = '' OR result = ?)",
-                   "INSTR(LOWER(title || ' ' || organizer || ' ' || source_id || ' ' || COALESCE(detail, '')), ?) > 0"]
+                   "INSTR(LOWER(title || ' ' || organizer || ' ' || candidate_domain || ' ' || recovery_class || ' ' || source_id || ' ' || COALESCE(detail, '')), ?) > 0"]
         parameters = [source, source, result, result, search]
         if run_id is not None:
             filters.append("run_id = ?")
@@ -176,9 +192,16 @@ class ReviewStore:
                 AND a.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM account_merges m WHERE m.from_id = a.id)
                 ORDER BY name COLLATE NOCASE LIMIT 30
             """, (search,)).fetchall()
+        if host:
+            return self.connection.execute("""
+                SELECT a.id, a.name, a.domain FROM accounts a
+                WHERE (LOWER(a.domain) IN (?, ?) OR LOWER(a.domain) LIKE ? OR LOWER(a.name) = LOWER(?))
+                AND a.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM account_merges m WHERE m.from_id = a.id)
+                ORDER BY name COLLATE NOCASE LIMIT 30
+            """, (host, "www." + host, "%." + host, organizer)).fetchall()
         return self.connection.execute("""
             SELECT a.id, a.name, a.domain FROM accounts a
-            WHERE (LOWER(a.domain) IN (?, ?) OR LOWER(a.name) = LOWER(?))
+            WHERE LOWER(a.name) = LOWER(?)
             AND a.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM account_merges m WHERE m.from_id = a.id)
             ORDER BY name COLLATE NOCASE LIMIT 30
-        """, (host, "www." + host, organizer)).fetchall()
+        """, (organizer,)).fetchall()

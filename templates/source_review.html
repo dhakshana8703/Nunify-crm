@@ -40,7 +40,8 @@
       <div class="workflow-row">
         <div>
           <strong><a class="text-link" href="{{ url_for('source_review.detail', run_id=row.run_id, row_number=row.row_number) }}">{{ row.title or 'Untitled record' }}</a></strong>
-          <p>{{ sources[row.source_slug] }} · Run #{{ row.run_id }}, row {{ row.row_number }} · {{ label(row.decision, 'Pending') }}</p>
+          <p>{{ sources[row.source_slug] }} · Run #{{ row.run_id }}, row {{ row.row_number }} · {{ label(row.decision, 'Pending') }}{% if row.candidate_domain %} · {{ row.candidate_domain }}{% endif %}</p>
+          {% if row.recovery_class %}<p><span class="workflow-badge is-overdue">{{ recovery_labels.get(row.recovery_class, row.recovery_class) }}</span></p>{% endif %}
           <small>{{ row.detail or 'Further evidence is needed.' }}{% if row.decision and row.reason %} {{ row.reason }}{% endif %}</small>
         </div>
       </div>
