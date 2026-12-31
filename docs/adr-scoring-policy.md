@@ -1,17 +1,17 @@
-# ADR: Workspace Scoring ON/OFF Policy (`scoring_enabled`)
+# ADR: Global Workspace Scoring ON/OFF Policy (`scoring_enabled`)
 
-**Status:** Implemented in code (pending stakeholder ratification and OFF-mode defect fixes)  
+**Status:** Approved (subsequent stakeholder confirmation reported by the project developer on 2026-12-31) - implementing on branch `global-scoring-policy`  
 **Date recorded:** 2026-12-31  
-**Workspace / Revision:** `instance/r2-consolidated-agy` (branch `r2-consolidated-agy`, baseline commit `1d6ce9c4a648bc0e9488e3faa3794705a55f0a7c`)  
-**Related documents:** [Scoring Policy Investigation & Matrix](scoring-policy-investigation.md), [architecture.md](architecture.md#44-scoring-initial-tune-after-first-500-outcomes), [engineering-foundation.md](engineering-foundation.md), [r2-11-assignments.md](r2-11-assignments.md), [R4-04.md](R4-04.md)
+**Workspace / Baseline:** `instance/global-scoring-policy` (branch `global-scoring-policy`, starting commit `360b1296f11155e6c33f2f445defb6fa94a9b6d6`)  
+**Related documents:** [Scoring Policy Investigation & Matrix](scoring-policy-investigation.md), [architecture.md](architecture.md#44-scoring-initial-tune-after-first-500-outcomes), [engineering-foundation.md](engineering-foundation.md), [r2-11-assignments.md](r2-11-assignments.md), [R4-04.md](R4-04.md), [R4-03.md](R4-03.md), [r1-08-credit-ledger.md](r1-08-credit-ledger.md), [r2-06-my-accounts.md](r2-06-my-accounts.md), [r2-07-account-page.md](r2-07-account-page.md), [r2-09-unlock-quota.md](r2-09-unlock-quota.md)
 
 ---
 
 ## 1. Context
 
-The Nunify Outbound CRM implements Section 4.4 Account fit scoring (`4e6f3cb`, 2026-12-18) so accounts can be prioritized and gated before Apollo enrichment spend. During R4 testing on 2026-12-30, an operator session introduced a workspace-wide master **Scoring Criteria ON/OFF** toggle (`scoring_enabled`, defaulting to `False` / OFF) to allow teams to pause automatic scoring and stage changes while onboarding data and reviewing unrecognized registration vendors.
+The Nunify Outbound CRM implements Section 4.4 Account fit scoring (`4e6f3cb`, 2026-12-18) so accounts can be prioritized and gated before Apollo enrichment spend. During R4 testing on 2026-12-30, commits `a540144`, `590af02`, and `d2b39eb` introduced a workspace-wide `scoring_enabled` master toggle (defaulting to `False` / OFF).
 
-Subsequent commits extended this toggle's behavior across `/assignment` and round-robin allocation without updating `docs/architecture.md`, `docs/engineering-foundation.md`, `docs/r2-11-assignments.md`, or `docs/R4-04.md`, and without updating `tests/test_r211_ui_acceptance.py`. That documentation drift surfaced as a failing `R2-11.1` test during consolidated R2 Initial UAT.
+This ADR establishes the **single global scoring policy** across R1, R2, R3, R4, and R5. No separate R2 scoring toggle, R4 scoring toggle, persona-specific switch, or duplicate configuration key is permitted.
 
 ---
 
@@ -34,109 +34,93 @@ Original story files under `docs/stories/` remain untouched.
 
 ---
 
-## 3. Subsequent Scoring-Toggle Decision & Provenance
+## 3. Decision Provenance
 
-| Commit | Date (IST) | Author | Summary |
+| Commit / Record | Date (IST) | Source | Summary |
 |---|---|---|---|
 | `4e6f3cb` | 2026-12-18 17:35 | Dhakshana Moorthy | Implemented R4-04 fit scoring, override protection, and suppression separation (always ON; no toggle). |
-| `a540144` | 2026-12-30 15:13 | Dhakshana Moorthy | Added `scoring_enabled` (default `False`), Admin-only `POST /operations/scoring-toggle`, `fit_satisfies()` OFF bypass, paused automatic enrichment & nightly recalculation; updated `test_r404_fit_scoring_workflow.py`, `test_bulk_qualification.py`, `test_r403_*`, `test_r405_apollo_enrichment.py`. |
+| `a540144` | 2026-12-30 15:13 | Dhakshana Moorthy | Added `scoring_enabled` (default `False`), Admin-only `POST /operations/scoring-toggle`, paused auto-enrichment & nightly recalc. |
 | `590af02` | 2026-12-30 17:05 | Dhakshana Moorthy | Displayed `(paused)` next to stored fit scores on `/assignment` when scoring is OFF. |
-| `d2b39eb` | 2026-12-30 20:16 | Dhakshana Moorthy | Changed `/assignment` default filter to `unassigned` when OFF (vs. `qualified_unassigned` when ON); added `allow_discovered=not scoring_enabled` to `round_robin_plan()`. Updated `tests/test_bulk_assignment.py:111-114` but missed `tests/test_r211_ui_acceptance.py`. |
-
-### Approval status (stated honestly)
-
-- **Repository evidence:** Zero mentions of `scoring_enabled` existed in any `docs/*.md` file prior to this ADR.
-- **Session artifact evidence (out-of-repo):** An engineering planning artifact (`r4_decisions_and_fix_plan.md`, 2026-12-30) records *"Decisions Confirmed by User (2026-12-30)"* for adding the master ON/OFF button defaulting to `OFF` so newly imported and crawled accounts stay `Discovered` while existing accounts and overrides stay untouched.
-- **Open gaps in approval:**
-  1. **No written sign-off from Goutham (product owner)** exists in the repository for departing from original R2-11.1 (`unassigned qualified accounts`), R4-04 (automatic staging), or R4-05 (score-gated enrichment).
-  2. `r4_decisions_and_fix_plan.md` explicitly left **Question 2 unresolved** — whether manual contact search while scoring is OFF should allow any non-suppressed account (Option a) or require a Manager/Admin override to `Qualified` (Option b). Commit `a540144` implemented Option (a) in `fit_satisfies()` without recording a written decision.
-  3. Commit `d2b39eb` extended scoring-OFF semantics to `/assignment`'s default filter (`unassigned`) and round-robin eligibility (`allow_discovered=True`) without a separate written stakeholder approval record.
+| `d2b39eb` | 2026-12-30 20:16 | Dhakshana Moorthy | Changed `/assignment` default filter to `unassigned` when OFF (vs. `qualified_unassigned` when ON); enabled `allow_discovered=not scoring_enabled` in `round_robin_plan()`. |
+| Stakeholder confirmation | 2026-12-31 | Reported by project developer | Project developer confirms that Goutham (Director of Sales) agrees with the operating model in §4 below. No separate written approval document, meeting record, or verbatim quotation is stored in this repository. |
 
 ---
 
-## 4. Default Configuration
+## 4. Confirmed Global Scoring Policy
 
-- Key: `scoring_enabled` inside the existing `workflow_settings` JSON (`DEFAULT_RULES` in `crm_core/growth.py:48` and `merged_qualification_rules()` in `crm_core/growth.py:142`).
-- Default value: **`False` (OFF / paused)** — **no database schema migration** is required.
-- Toggle route: Admin-only `POST /operations/scoring-toggle` (`growth_ops.py:426`), calling `toggle_scoring()` (`crm_core/growth.py:1298-1317`), audited under action `qualification_settings` with `before` and `after` values.
-- Existing `qualifications` rows, historical `fit_score` values, and manual `override` values are **not mutated** when toggling ON or OFF.
+One authoritative workspace-level flag controls scoring across the entire CRM:
 
----
+- **Configuration key:** `scoring_enabled` inside `workflow_settings` JSON (`DEFAULT_RULES` in `crm_core/growth.py`).
+- **Default value:** `False` (`OFF` / paused).
+- **Single core helper:** `scoring_is_enabled(config)` in `crm_core/growth.py` (consumed by core use cases, worker handlers, routes, and read models).
+- **Toggle endpoint:** Admin-only `POST /operations/scoring-toggle` (`growth_ops.py`) calling `toggle_scoring()`, audited as `qualification_settings` with `before` and `after`.
 
-## 5. Confirmed Scoring ON vs. OFF Semantics (Target vs. Current Code)
+### 4.1 When `scoring_enabled = True` (ON)
+Restores the documented scoring-based rules:
+- Automatic fit scoring runs on evidence change, qualification batches, and nightly recalculation for already-scored accounts.
+- Rule edits increment `rules_version` and recalculate existing scored accounts.
+- Unowned accounts in `FIT_STAGES` (`discovered`, `qualified`, `disqualified`) transition automatically using `qualified_at` (default `40`), honoring manual overrides.
+- `/assignment` defaults to `qualified_unassigned` (`Qualified and unassigned`), and round-robin accepts only `qualified` unassigned unsuppressed accounts.
+- `fit_satisfies()` requires `override == 1` or (`override is None` and `score >= qualified_at`).
+- SDRs require Manager approval for manual contact search when `score < auto_at` (`60`), and `auto_enabled` queues free Apollo `people_search` jobs for `score >= auto_at` within `daily_auto_budget`.
+- Stored scores render without `(paused)`.
 
-### When `scoring_enabled = True` (ON)
-- Matches Goutham's original Section 4.4 / R2-11 / R4-04 / R4-05 semantics:
-  - `score_qualification()` calculates scores from persisted evidence and transitions unowned `FIT_STAGES` (`discovered`, `qualified`, `disqualified`) using `qualified_at` (default `40`), respecting manual overrides.
-  - `run_nightly_fit_recalculation()` recalculates existing scored accounts.
-  - `change_qualification_rules()` recalculates all scored accounts when weights, threshold, conference terms, or platform domains change.
-  - `fit_satisfies()` requires `override == 1` or (`override is None` and `score >= qualified_at`).
-  - `queue_eligible_auto_searches()` queues free Apollo `people_search` jobs at `score >= auto_at` (`60+`) when `auto_enabled` is also ON, bounded by `daily_auto_budget`.
-  - `/assignment` defaults to `qualified_unassigned` (`Qualified and unassigned`) and `round_robin_plan()` accepts only `qualified` unassigned unsuppressed accounts.
-  - Stored fit scores render without `(paused)`.
-
-### When `scoring_enabled = False` (OFF — current default)
-- Intended core semantics (from `a540144` / `590af02` / `d2b39eb`, subject to Goutham ratification):
-  - `score_qualification()` returns `None` unless `force=True` — newly imported and crawled accounts remain `Discovered`.
-  - `run_nightly_fit_recalculation()` returns `None` (no-op).
-  - `change_qualification_rules()` saves config and increments `rules_version` without triggering `recalculate_all_scored()`.
-  - `queue_eligible_auto_searches()` returns `[]` even if `auto_enabled=True`.
-  - `/assignment` defaults to `unassigned` (`Discovered` + `Qualified` unassigned, unsuppressed accounts); explicit `?filter=qualified_unassigned` still works.
-  - `round_robin_plan()` runs with `allow_discovered=True` (allows `discovered` and `qualified` unassigned, unsuppressed accounts).
-  - Existing stored scores remain visible with `(paused)` on `/assignment`.
-  - Manual overrides remain untouched.
-- **Confirmed implementation defects in OFF mode** (see [scoring-policy-investigation.md](scoring-policy-investigation.md#7-confirmed-implementation-defects-vs-outdated-tests)):
-  1. `queue_qualification_job()` + `run_qualification_batch()` (`crm_core/growth.py:455-465`, `795-805`) promotes unscored `Discovered` accounts straight to `qualified` with `score = NULL` while scoring is OFF (reproduced on disposable SQLite).
-  2. `approve_enrichment_batch()` (`crm_core/growth.py:1011`) raises `TypeError: 'NoneType' object is not subscriptable` when approving an unscored account while OFF (reproduced on disposable SQLite).
-  3. UI/server mismatch on previously scored `< auto_at` accounts when OFF: `templates/growth_account.html:104` renders the contact-search button to an SDR, but `queue_enrichment()` (`crm_core/growth.py:875-877`) rejects with `GrowthRestricted` / `403` (reproduced on disposable SQLite).
-  4. `templates/growth_account.html:19-25` still displays `"Automatic stage: Qualified"` / `"Automatic stage: Disqualified (Low fit)"` without a `(paused)` note when OFF.
-  5. `templates/operations.html:270-271` states *"Manual approvals apply to overridden accounts below {{ config.auto_at }}."* while `growth_store.py:1396-1425` still queries both `override = 1` and `override IS NULL AND score >= qualified_at` rows.
-  6. `set_qualification_override()` (`crm_core/growth.py:391-393`) calls `score_qualification(..., force=True)` on unscored accounts even while scoring is OFF (writes a `qualifications` row; confirm whether intended).
+### 4.2 When `scoring_enabled = False` (OFF - default)
+- **Data collection stays operational:** imports, source collection, website crawling, event discovery, normalization, and evidence capture continue normally.
+- **Automatic scoring paused:** `score_qualification()` (unless `force=True`), `run_nightly_fit_recalculation()`, `change_qualification_rules()` recalculation, and `recalculate_scored_accounts()` do not calculate new scores or mutate existing scores. Existing `qualifications` rows keep their stored integer scores, breakdowns, and audit history.
+- **Automatic qualification paused:** unscored `Discovered` accounts are never auto-promoted to `Qualified` or auto-disqualified because scoring is OFF.
+- **Manual qualification without forced scoring:** authorized staff can record manual `Qualified` / `Disqualified` overrides on unscored accounts without forcing automatic scoring; `qualifications.score` is nullable so override-only rows store `score = NULL` (no fake `0`), preserve overrides across later ON toggles, and are excluded from `source_funnel` `"scored"` counts. Clearing an override (`decision = 'auto'`) while OFF returns an unowned account in `FIT_STAGES` to `discovered`.
+- **Assignment without fit score:** Managers and Admins can assign eligible `Discovered` and `Qualified` unassigned unsuppressed accounts across manual, bulk, and round-robin workflows. `/assignment` defaults to `unassigned` (explicit `?filter=qualified_unassigned` remains available).
+- **Manual contact search without fit score:** authorized users (Admin, Manager, and SDR on owned/covered accounts) can manually queue free `people_search` on eligible unsuppressed accounts even if unscored or previously scored below `auto_at`, unless explicitly overridden `Disqualified` (`override = 0`).
+- **Automatic score-triggered enrichment paused:** `queue_eligible_auto_searches()` returns `[]` even if `auto_enabled = True`, and previously queued `auto = 1` credit jobs are held (`blocked`) by `enrich_next()` rather than dispatched.
+- **Sales workflows unchanged:** outreach, activities, tasks, follow-ups, handoffs, campaigns, and `/today` continue normally; explicit campaign membership rules remain enforced.
+- **Paused labels consistent:** `/assignment`, the Account page Qualification card, and `/operations` clearly indicate scoring is paused (`OFF`) without showing misleading automatic-stage messages.
 
 ---
 
-## 6. Affected Modules
+## 5. ADR Q1-Q4 Resolutions
 
-- **Core:** `crm_core/growth.py`, `crm_core/assignment.py`, `crm_core/fit_scoring.py`, `crm_core/campaign.py` (`scoring_filter` saved-view key only; eligibility does not check `scoring_enabled`)
-- **Web / Operations:** `growth_ops.py`, `workflow_web.py`, `campaigns.py` (`view_scoring_filter` persistence only)
-- **Persistence:** `growth_store.py` (`rules()`, `save_rules()`, `recalculate_all_scored()`, `nightly_recalculation_targets()`, `auto_enrichment_candidates()`, `enrichment_approval_candidates()`, `source_funnel()`)
+| Question | Resolution | Engineering Consequence |
+|---|---|---|
+| **Q1** Default toggle state & `/assignment` / round-robin pool | **Confirmed:** keep `scoring_enabled = False` default; while OFF, `/assignment` defaults to `unassigned` (`Discovered` + `Qualified` unsuppressed) and round-robin allows `Discovered` + `Qualified` unsuppressed. | `workflow_web.py` reuses `scoring_is_enabled()`; `tests/test_r211_ui_acceptance.py` updated to set `scoring_enabled = True` for the original ON-mode contract, plus new OFF-mode regressions. |
+| **Q2** Manual enrichment while OFF | **Confirmed Option (a):** authorized users (incl. SDRs on owned accounts) may manually search contacts on eligible unsuppressed accounts regardless of missing or `< auto_at` fit score; `auto_enabled` stays paused. | `queue_enrichment()` checks `scoring_is_enabled(config)` before applying the SDR `< auto_at` approval gate, aligning backend and `templates/growth_account.html`. `approve_enrichment_batch()` handles `score = None`. |
+| **Q3** Manual override on unscored account while OFF | **Confirmed:** manual qualification must not force automatic scoring while OFF. | `qualifications.score` made nullable (additive, idempotent SQLite rebuild + PostgreSQL `ALTER TABLE ... DROP NOT NULL`). `set_qualification_override()` writes override-only rows (`score = NULL`) when unscored and OFF; existing scores remain untouched. |
+| **Q4** Bulk qualification jobs while OFF | **Confirmed:** reject/no-op batch qualification while scoring is OFF; never auto-promote unscored accounts. | `queue_qualification_job()` and `retry_qualification_job()` raise `GrowthConflict` when OFF. `run_qualification_batch()` checks live `store.rules()` (not stale `job["config"]`). |
+
+---
+
+## 6. Toggle Transitions & Queued Background Jobs
+
+| Scenario | Behavior | Why |
+|---|---|---|
+| **Queued qualification job (`state = queued/running`), then toggle OFF** | `run_qualification_batch()` reads live `scoring_enabled`, stops before scoring/staging, and moves the job to `state = 'failed'` with `"Paused because workspace scoring was turned OFF. Turn scoring ON and retry to resume."` preserving `last_account_id` cursor and history. | Never silently deletes work; does not promote unscored accounts; frees `qualification_jobs_one_active` so website crawls keep running while scoring is OFF. |
+| **Retry failed qualification job while OFF** | `retry_qualification_job()` raises `GrowthConflict`; job row and cursor remain intact. | Prevents re-entering active state while paused. |
+| **Queued auto enrichment job (`auto = 1`), then toggle OFF** | `enrich_next()` checks live `scoring_enabled` before claiming/calling the provider and marks the job `state = 'blocked'` with `"Automatic score-triggered enrichment is paused while workspace scoring is OFF."` | Enforces policy at execution time as well as scheduling time; zero provider calls or charges. |
+| **Queued manual enrichment job (`auto = 0`), then toggle OFF** | Proceeds normally subject to authorization, suppression, verified domain, manual disqualification override (`override == 0`), and credit quota/ledger. | Honors confirmed manual workflow policy. |
+| **In-progress provider call during toggle OFF** | Existing lease/settlement guarantees finish recording confirmed outcome and any confirmed charge exactly once; subsequent jobs observe the new OFF setting. | Preserves exactly-once ledger integrity (`R1-08`). |
+| **Switching OFF -> ON again** | Flips `scoring_enabled = True` only. Does **not** automatically launch mass scoring or paid enrichment. Existing scores and manual overrides remain untouched. | Avoids surprise load or credit spend; Admin explicitly runs Bulk Qualification or lets normal nightly/evidence triggers run. |
+
+---
+
+## 7. Independent Safety Invariants (Both Modes)
+
+In both ON and OFF modes, scoring never bypasses:
+- Domain, account, and email suppression (`fit_satisfies()` returns `False` when `suppressed=True` even if `override=1`).
+- Do-not-contact restrictions.
+- Role-based permissions (`Admin`-only toggle; SDR `403` on `/assignment` and staff routes).
+- Team and ownership boundaries (including active coverage checks).
+- Single credit ledger integrity and daily SDR unlock quotas (`people_search` remains free; `email_unlock` remains paid/quota-gated).
+- Existing approval requirements when scoring is ON and explicit disqualification overrides (`override = 0`) in both modes.
+- Duplicate prevention, audit history, account merge integrity, and lifecycle protections (`positive`, `handed_off`, `won`, `lost`).
+
+---
+
+## 8. Affected Modules & Unresolved Non-Core Dependencies
+
+- **Core:** `crm_core/growth.py`, `crm_core/assignment.py`, `crm_core/account_profile.py`, `crm_core/account_merge.py`, `crm_core/campaign.py` *(saved-view filter key `scoring_filter` only; enrollment ignores `scoring_enabled`)*
+- **Persistence:** `growth_store.py`, `account_merge_store.py` *(nullable `score`)*, `account_classification_store.py` *(checks `scoring_is_enabled` indirectly via `score_qualification` + `q.score IS NOT NULL`)*
+- **Adapters / Worker / Web:** `growth_ops.py`, `workflow_web.py`, `worker.py`, `campaigns.py` *(`view_scoring_filter` persistence only)*
 - **Templates:** `templates/operations.html`, `templates/assignment.html`, `templates/growth_account.html`
-- **Tests:** `tests/test_r4_decisions_and_fixes.py`, `tests/test_r4_ux_polish.py`, `tests/test_bulk_assignment.py`, `tests/test_r404_fit_scoring_workflow.py`, `tests/test_bulk_qualification.py`, `tests/test_r405_apollo_enrichment.py`, `tests/test_r403_crawl_workflow_integration.py`, `tests/test_r403_persistence_and_facts.py`, `tests/test_r211_ui_acceptance.py` *(outdated — missed by `d2b39eb`)*
-
----
-
-## 7. Engineering Invariants (Independent of `scoring_enabled`)
-
-Verified by code inspection and disposable SQLite probes:
-
-1. **Suppression always wins:** `fit_satisfies()` returns `False` whenever `suppressed=True` (`crm_core/growth.py:270-271`), regardless of `scoring_enabled` or `override == 1`. `approve_enrichment_batch()`, `queue_enrichment()`, `enrich_next()`, `round_robin_plan()`, `assign_account()`, and `/assignment` default pool all enforce suppression independently.
-2. **RBAC & account scope unchanged:** Toggling scoring is Admin-only (`require_admin(user)`). SDRs receive `403` on `/assignment` in both scoring modes. Managers retain team-scoped visibility only.
-3. **Ownership, merges, and soft-delete unchanged:** `crm_core/assignment.py` preserves revisions, stale-preview checks, assignment history periods, and ownership inheritance; `account_merge_store.py` and suppression metadata modules have zero references to `scoring_enabled`.
-4. **Credit ledger & daily unlock quota unchanged:** `people_search` remains free (zero `credit_ledger` charge rows and excluded from `credit_usage()`), while `email_unlock` remains gated by the SDR daily quota and single `credit_ledger` in both modes.
-
----
-
-## 8. Known Limitations
-
-- `scoring_enabled` is a single workspace-wide boolean (not per-source or per-team).
-- Turning scoring back `ON` does **not** retroactively score unscored accounts automatically unless a qualification batch is queued or evidence changes / crawl re-runs; `nightly_recalculation_targets()` selects only accounts already present in `qualifications`.
-- Existing `scoring_filter` saved-view keys persist across reloads, and `/assignment` retains `?filter=qualified_unassigned` when explicitly requested, even in OFF mode.
-
----
-
-## 9. Testing Requirements
-
-- Any test asserting **original automatic scoring, `qualified_unassigned` default pool, `round_robin_plan` qualified-only rejection, or auto-enrichment** must explicitly set `scoring_enabled = True` in fixture setup rather than relying on `DEFAULT_RULES`.
-- Every scoring-dependent workflow must also carry dedicated OFF-mode regression tests (including suppression independence, batch qualification guard, `approve_enrichment_batch` on unscored accounts, and SDR `queue_enrichment` UI/server parity once Decision #2 below is resolved).
-- Do not modify original Goutham acceptance criteria to mask OFF-mode regressions.
-
----
-
-## 10. Unresolved Decisions Requiring Product Owner (Goutham) Confirmation
-
-1. **Default toggle state & R2-11.1 default pool:** Confirm whether `scoring_enabled` should default to `OFF` in new/pilot workspaces and whether `/assignment` defaulting to `unassigned` (showing `Discovered` + `Qualified`) and allowing `Discovered` in round-robin while OFF is approved.
-2. **Manual enrichment while scoring is OFF (`r4_decisions_and_fix_plan.md` Question 2):** Choose:
-   - **(a)** Allow Admin/Manager (and SDR on owned accounts) to queue manual contact search on any non-suppressed account regardless of score (including previously scored `< auto_at` accounts), keeping `auto_enabled` paused; **or**
-   - **(b)** Lock manual contact search until a Manager/Admin explicitly overrides the account to `Qualified`.
-3. **Manual override on unscored account while OFF:** Confirm whether `set_qualification_override()` should keep calling `score_qualification(..., force=True)` (computing and storing a score row) or store only the override without writing a score while scoring is paused.
-4. **Batch qualification job while OFF:** Confirm whether `queue_qualification_job()` should reject/no-op with a clear message when `scoring_enabled = False`, rather than running against `fit_satisfies()`.
+- **Known operational limitation:** `nightly_recalculation_targets()` selects accounts in `qualifications` with `score IS NOT NULL`; override-only rows created while OFF remain `score = NULL` until an Admin runs Bulk Qualification (when ON) or a crawl/evidence recalculation runs while ON.
+- **Campaign / saved views note:** `matches_view()` and campaign `eligibility_reason()` do not depend on `scoring_enabled`; user-saved `scoring_filter`, `score_min`, and `score_max` filters remain explicit user choices.
+- **Excluded from this ADR:** Unrelated R2 fixes (`R2-02.4` legacy migration, `R2-03.3` activity dialog URL, `R2-05.2` agenda fixture, `R2-11.5` assignment-history fixture) remain tracked separately.

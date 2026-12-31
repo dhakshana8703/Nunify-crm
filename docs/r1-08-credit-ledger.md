@@ -23,6 +23,8 @@
 - The historical CLI requires a verified charge CSV and a statement JSON with its reference, approved historical-only total and cutoff time. Use an approved user map for any attributed legacy owners. Preview reviews identity mappings and the adjustment, and apply requires a current preview fingerprint and an active Admin. The record of the cutover preserves its evidence reference even when the adjustment is zero.
 - `GET /api/credits/daily?user_id=2&date=2026-11-27` returns `user_id`, `date` and `credits` as a decimal string. With no parameters it uses the signed-in user and their local date. Admins can query active users, Managers can query themselves and active SDRs, and SDRs can query themselves.
 
+> **Global scoring policy note:** Credit ledger accounting, daily unlock quotas, and free `people_search` vs. paid `email_unlock` rules apply identically whether `scoring_enabled` is `ON` or `OFF`. See [adr-scoring-policy.md](adr-scoring-policy.md).
+
 ## Hosted account actions
 
 The free Render pilot handles one explicitly submitted Apollo action within the web request. It reserves and commits the job first, runs the existing enrichment service for that job ID, then redirects to the result. Processing one account action cannot drain other queued jobs. Connector schedules and bulk qualification continue to use the existing worker. This keeps the pilot on its existing web service and preserves the same job and ledger when a dedicated worker is used later.

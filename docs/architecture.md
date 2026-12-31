@@ -179,7 +179,7 @@
 
 Qualified threshold: 40. Enrich automatically at 60+; 40-59 on admin approval.
 
-> **Subsequent implementation note (2026-12-30):** Commits `a540144`, `590af02`, and `d2b39eb` added a workspace-wide `scoring_enabled` toggle (default `False` / paused) without altering the original weights or thresholds above. See [adr-scoring-policy.md](adr-scoring-policy.md) and [scoring-policy-investigation.md](scoring-policy-investigation.md) for current ON/OFF behavior, approval status, and open questions for product-owner ratification.
+> **Subsequent confirmed policy (2026-12-31):** The project developer confirms Goutham (Director of Sales) agrees with the global workspace `scoring_enabled` toggle (default `False` / paused), retaining all original weights and thresholds above when ON and pausing automatic scoring, automatic qualification, and score-triggered enrichment while allowing score-independent assignment and manual contact search when OFF. See [adr-scoring-policy.md](adr-scoring-policy.md) for full ON/OFF rules, toggle transitions, and independent safety invariants.
 
 ### 4.5 Plays (saved views that drive campaigns)
 

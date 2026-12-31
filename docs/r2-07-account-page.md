@@ -30,3 +30,5 @@ The original build reproduced the missing header fields and evidence, past-first
 | `test_r207_evidence.PostgresAccountPageEvidenceTest test_r207_account_stage.PostgresAccountStageTest` | 8 passed on the final disposable PostgreSQL 17.12 run. Temporary schemas were removed and the server stopped. |
 
 All seven acceptance checks have local evidence. Build and deployment on Render remain pending.
+
+> **Global scoring policy note:** When `scoring_enabled` is `OFF`, the Account page shows paused-scoring status rather than misleading automatic-stage messages, allows authorized manual contact search without requiring a fit score, and lets authorized staff record manual overrides without forcing automatic scoring. See [adr-scoring-policy.md](adr-scoring-policy.md).

@@ -115,6 +115,12 @@ Running `tests/test_r211_ui_acceptance.py` and an offline probe on a temporary S
 
 ---
 
+### Status update (2026-12-31 - `global-scoring-policy`)
+
+On 2026-12-31, the project developer confirmed that Goutham (Director of Sales) agrees with the global operating model recorded in [adr-scoring-policy.md](adr-scoring-policy.md). ADR Q1-Q4 are now resolved there (no written sign-off or meeting quote is fabricated; provenance is recorded as reported by the project developer). This investigation snapshot is preserved as the pre-implementation baseline.
+
+---
+
 ## 7. Recommended Consolidated Remediation Scope (Next Separate Task)
 
 Do **not** implement these in this documentation-only session. Sequence cleanly once Goutham answers ADR Q1–Q4:

@@ -43,3 +43,5 @@ After the saved fit score was added, the generic `1fr auto` row layout let the m
 - The seven SQLite `MyAccountsUiTest` cases passed, including the new layout contract and saved fit score checks.
 - The complete R2-06 feature group ran 28 cases: 14 SQLite checks passed and the 14 PostgreSQL variants skipped because no disposable PostgreSQL URL was set. This CSS/template correction has no schema or database-provider behavior.
 - A signed-in local Edge check rendered the row at 1440 by 950 and 780 by 950. The desktop identity track measured 240 px beside the metrics, and the narrow row stacked with a 403.84 px identity track inside a 448.63 px row. The browser workflow also completed assignment, audit, quota and handoff checks without a failure.
+
+> **Global scoring policy note:** Existing stored fit scores remain displayed in My Accounts (with `(paused)` context where applicable) while `scoring_enabled` is `OFF`; unscored assigned accounts remain fully workable. See [adr-scoring-policy.md](adr-scoring-policy.md).

@@ -37,3 +37,5 @@ Use the isolated demo with an SDR who owns a qualified account and a saved, lock
 3. Open the assigned, qualified account with the saved candidate. Try its contact search and then its email unlock. Each action must show the zero balance and the reset time. If a prior search already completed, use an eligible fresh search or the fixture provided by the screen test.
 4. Open the page as Manager. The personal SDR allowance is absent. The role and suppression checks still apply to enrichment requests.
 5. Back in the Admin session, restore Riya's starting value and refresh her page. Her displayed remainder reflects today's existing usage and pending reservations.
+
+> **Global scoring policy note:** Daily unlock quotas remain strictly enforced in both `scoring_enabled = ON` and `OFF` modes. See [adr-scoring-policy.md](adr-scoring-policy.md).
