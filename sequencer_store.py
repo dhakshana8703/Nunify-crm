@@ -29,6 +29,23 @@ def create_schema(connection):
         )
     """)
     connection.execute("INSERT OR IGNORE INTO sequencer_settings(singleton) VALUES (1)")
+    connection.execute("""
+        CREATE TABLE IF NOT EXISTS sequencer_stop_intents (
+            id INTEGER PRIMARY KEY,
+            member_id INTEGER NOT NULL REFERENCES campaign_members(id),
+            person_id INTEGER NOT NULL REFERENCES people(id),
+            external_contact_id TEXT NOT NULL DEFAULT '',
+            external_sequence_id TEXT NOT NULL DEFAULT '',
+            reason TEXT NOT NULL DEFAULT 'suppressed',
+            state TEXT NOT NULL DEFAULT 'pending'
+                CHECK (state IN ('pending', 'sent', 'failed', 'skipped_no_external_id')),
+            attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+            last_error TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE (member_id, reason)
+        )
+    """)
 
 
 def initialize(connection):
@@ -48,6 +65,38 @@ def _has_table(connection, name):
         (name,),
     ).fetchone()
     return row is not None
+
+
+class SqlStopIntentStore:
+    def __init__(self, connection):
+        self.connection = connection
+
+    def pending_stop_intents(self, *, limit=50):
+        return [
+            dict(row)
+            for row in self.connection.execute(
+                "SELECT * FROM sequencer_stop_intents WHERE state = 'pending' ORDER BY id LIMIT ?",
+                (limit,),
+            ).fetchall()
+        ]
+
+    def mark_stop_sent(self, intent_id, observed_at):
+        self.connection.execute(
+            "UPDATE sequencer_stop_intents SET state = 'sent', attempts = attempts + 1, last_error = '', updated_at = ? WHERE id = ?",
+            (timestamp(observed_at), intent_id),
+        )
+
+    def mark_stop_skipped(self, intent_id, reason, observed_at):
+        self.connection.execute(
+            "UPDATE sequencer_stop_intents SET state = 'skipped_no_external_id', last_error = ?, updated_at = ? WHERE id = ?",
+            (reason, timestamp(observed_at), intent_id),
+        )
+
+    def mark_stop_retry_or_failed(self, intent_id, attempts, error, *, failed, observed_at):
+        self.connection.execute(
+            "UPDATE sequencer_stop_intents SET state = ?, attempts = ?, last_error = ?, updated_at = ? WHERE id = ?",
+            ("failed" if failed else "pending", attempts, error, timestamp(observed_at), intent_id),
+        )
 
 
 class SqlSequencerStore:

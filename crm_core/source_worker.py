@@ -9,6 +9,7 @@ from crm_core.account_facts import business_day
 from crm_core.directory_fields import DEFAULT_DIRECTORY_POLICY, directory_upload_policy_reason
 from crm_core.extraction_validation import event_extraction_flags
 from crm_core.ingest import SourceRepository, evaluate_intake, evaluate_saved
+from crm_core.source_alerts import dispatch_health_alert
 from crm_core.file_uploads import map_row, matches_filters, validation_reason
 from organization_identity import organization_host, text_value as _text
 from source_schedule import next_calendar_run
@@ -58,7 +59,7 @@ class WorkerRepository(Protocol):
     def recent_row_counts(self, run): ...
 
 
-def fail_run(store: WorkerRepository, run, message, *, observed, retryable):
+def fail_run(store: WorkerRepository, run, message, *, observed, retryable, alert_port=None):
     retry_count = run["retry_count"]
     if run["trigger"] == "scheduled" and retryable and retry_count < len(SCHEDULED_RETRY_DELAYS):
         retry_after = observed + timedelta(seconds=SCHEDULED_RETRY_DELAYS[retry_count])
@@ -66,6 +67,9 @@ def fail_run(store: WorkerRepository, run, message, *, observed, retryable):
     else:
         store.finish(run["id"], "failed", observed, error=message)
         store.health_event(run["source_slug"], run["id"], "failed", message, observed)
+        if alert_port is not None:
+            dispatch_health_alert(alert_port, source_slug=run["source_slug"], run_id=run["id"],
+                                  kind="failed", message=message, occurred_at=observed.isoformat())
 
 
 def _claim(store: WorkerRepository, readers, observed):
@@ -94,12 +98,16 @@ def _claim(store: WorkerRepository, readers, observed):
         return dict(run, attempts=run["attempts"] + 1)
 
 
-def _observe_yield(store: WorkerRepository, run, clock):
+def _observe_yield(store: WorkerRepository, run, clock, alert_port=None):
     totals = store.recent_row_counts(run)
     count = store.count_rows(run["id"])
     if len(totals) == 5 and count * 50 < sum(totals) * 3:
-        store.health_event(run["source_slug"], run["id"], "low_yield",
-                           f"The run collected {count} rows, below 30% of the previous five runs' average.", clock())
+        msg = f"The run collected {count} rows, below 30% of the previous five runs' average."
+        observed = clock()
+        store.health_event(run["source_slug"], run["id"], "low_yield", msg, observed)
+        if alert_port is not None:
+            dispatch_health_alert(alert_port, source_slug=run["source_slug"], run_id=run["id"],
+                                  kind="low_yield", message=msg, occurred_at=observed.isoformat())
 
 
 def _process_saved(store: WorkerRepository, run, config, reader, clock, evaluator, batch_size, timezone_name):

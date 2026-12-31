@@ -391,6 +391,9 @@ def index():
     cvent_latest = store.latest_source_run_summary("cvent")
     directory_latest = store.latest_source_run_summary("directory")
     active_runs = store.active_runs_by_source()
+    from collector_store import SqlCollectorStore
+    cstore = SqlCollectorStore(connection)
+    collector_states = {item["slug"]: cstore.collector_state(item["slug"]) for item in sources if item["adapter"] in ("cvent", "directory")}
     external_latest = {
         item["slug"]: store.latest_source_run_summary(item["slug"])
         for item in sources if item["adapter"] == "external"
@@ -399,6 +402,7 @@ def index():
                            state=state, order="ASC" if oldest else "DESC", directory_defaults=defaults,
                            cvent_latest=cvent_latest, directory_latest=directory_latest,
                            external_latest=external_latest, active_runs=active_runs,
+                           collector_states=collector_states,
                            saved_exports=connectors, health_events=store.health_events(), promotion_modes=promotion_modes,
                            pagination=pagination,
                            upload_sources=[item for item in sources if item["adapter"] in {"upload", "external", "directory"}],
@@ -766,6 +770,61 @@ def stop_run(slug):
         flash("No active run to stop for this source.", "error")
     else:
         flash(f"Stopped run #{stopped_id}.", "success")
+    return redirect(url_for("source_ops.index"), code=303)
+
+
+@bp.post("/sources/<slug>/enabled")
+def toggle_enabled(slug):
+    from collector_store import SqlCollectorStore
+
+    connection = _admin_db()
+    enabled = request.form.get("enabled") == "1"
+    with transaction(connection):
+        _admin_db(connection)
+        SqlCollectorStore(connection).set_enabled(slug, enabled, utcnow())
+        SqlSourceRuns(connection).record(g.crm_user["id"], "source_policy_changed", {
+            "source": slug, "collector_enabled": enabled,
+        })
+    flash(f"Collector {'enabled' if enabled else 'disabled'} for {slug}.", "success")
+    return redirect(url_for("source_ops.index"), code=303)
+
+
+@bp.post("/sources/<slug>/full-refresh")
+def full_refresh(slug):
+    from collector_store import SqlCollectorStore
+    from crm_core.directory_collector import CollectorCursor, reset_cursor_for_full_refresh
+
+    connection = _admin_db()
+    connector = _require_saved_export(slug)
+    with transaction(connection):
+        _admin_db(connection)
+        cstore = SqlCollectorStore(connection)
+        cur = CollectorCursor.from_dict(cstore.collector_state(slug)["cursor"])
+        cstore.save_collector_cursor(slug, reset_cursor_for_full_refresh(cur).to_dict(), utcnow())
+        run_id, message = source_runs.queue_saved_export(
+            SqlSourceRuns(connection), slug, connector.adapter.FILE_NAME,
+            _saved_source_policy(connection, slug, connector), g.crm_user["id"],
+        )
+    if message:
+        flash(message, "error")
+    else:
+        flash(f"Queued full refresh run #{run_id}.", "success")
+    return redirect(url_for("source_ops.index"), code=303)
+
+
+@bp.post("/sources/<slug>/resume/<int:run_id>")
+def resume_run(slug, run_id):
+    connection = _admin_db()
+    with transaction(connection):
+        _admin_db(connection)
+        store = SqlSourceRuns(connection)
+        if store.active(slug) is not None:
+            abort(409, "Another run for this source is already active.")
+        row = store.run_details(run_id)
+        if row is None or row["source_slug"] != slug or row["state"] != "failed":
+            abort(404, "Failed run not found for this source.")
+        store.requeue_failed_run(run_id)
+    flash(f"Resumed run #{run_id}.", "success")
     return redirect(url_for("source_ops.index"), code=303)
 
 

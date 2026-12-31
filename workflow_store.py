@@ -571,6 +571,18 @@ def pause_restricted_campaign_members(connection, observed_at, *, actor_id=None,
         result = connection.execute("UPDATE campaign_members SET status = 'paused' WHERE id = ? AND status = 'active'",
                                     (member["id"],))
         if result.rowcount:
+            if connection.execute("PRAGMA table_info(sequencer_stop_intents)").fetchone():
+                seq_row = connection.execute(
+                    "SELECT sequencer_sequence_id FROM campaigns WHERE id = ?", (member["campaign_id"],),
+                ).fetchone()
+                ext_seq = (seq_row["sequencer_sequence_id"] or "") if seq_row else ""
+                now_ts = timestamp(observed_at)
+                connection.execute(
+                    """INSERT OR IGNORE INTO sequencer_stop_intents
+                       (member_id, person_id, external_contact_id, external_sequence_id, reason, state, created_at, updated_at)
+                       VALUES (?, ?, '', ?, 'suppressed', 'pending', ?, ?)""",
+                    (member["id"], member["person_id"], ext_seq, now_ts, now_ts),
+                )
             audit(connection, actor_id, account_id, "campaign_member_status_changed", {
                 "campaign_id": member["campaign_id"], "person_id": member["person_id"],
                 "previous_status": "active", "status": "paused", "reason": "suppression",

@@ -504,6 +504,15 @@ class SqlSourceRuns:
         }, observed)
         return active["id"]
 
+    def run_details(self, run_id):
+        return self.connection.execute("SELECT * FROM source_runs WHERE id = ?", (run_id,)).fetchone()
+
+    def requeue_failed_run(self, run_id):
+        self.connection.execute(
+            "UPDATE source_runs SET state = 'queued', finished_at = NULL, lease_until = NULL, retry_after = NULL, error = NULL WHERE id = ?",
+            (run_id,),
+        )
+
     def save_raw_page(self, run_id, url, content, fetched_at):
         text = str(content or "")
         digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
