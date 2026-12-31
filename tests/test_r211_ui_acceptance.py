@@ -25,6 +25,11 @@ class AssignmentUiAcceptanceTest(unittest.TestCase):
             CRM_CLOCK=lambda: datetime(2026, 12, 3, 8, tzinfo=timezone.utc),
         )
         with closing(connect(self.database)) as connection, connection:
+            from growth_store import SqlGrowthStore
+            growth = SqlGrowthStore(connection)
+            rules = growth.rules()
+            rules["scoring_enabled"] = True
+            growth.save_rules(rules)
             self.qualified = connection.execute("""
                 INSERT INTO accounts(identity_key, name, domain, organization_type)
                 VALUES ('r211-ui-qualified', 'Qualified UI Account', 'qualified-ui.example', 'Association')
@@ -82,8 +87,22 @@ class AssignmentUiAcceptanceTest(unittest.TestCase):
         )
         self.assertRegex(
             page,
-            r'<section class="source-panel assignment-workload" aria-labelledby="workload-heading">',
+            r'<section class="source-panel assignment-workload" aria-labelledby="workload-heading"(?:\s+data-assignment-workload)?>',
         )
+
+    def test_scoring_off_defaults_to_unassigned_and_shows_discovered(self):
+        with closing(connect(self.database)) as connection, connection:
+            from growth_store import SqlGrowthStore
+            growth = SqlGrowthStore(connection)
+            rules = growth.rules()
+            rules["scoring_enabled"] = False
+            growth.save_rules(rules)
+        response = self.manager.get("/assignment")
+        self.assertEqual(response.status_code, 200)
+        page = response.get_data(as_text=True)
+        self.assertRegex(page, r'<option value="unassigned" selected>Unassigned</option>')
+        self.assertIn("Qualified UI Account", page)
+        self.assertIn("Discovered UI Account", page)
 
     def test_all_accounts_mode_is_clearly_an_owner_review(self):
         response = self.manager.get("/assignment?filter=all")

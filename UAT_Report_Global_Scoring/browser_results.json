@@ -1,0 +1,195 @@
+{
+  "checks": [
+    {
+      "id": "A-01",
+      "title": "Default workspace scoring is OFF (BEFORE)",
+      "status": "PASS",
+      "detail": "Verified Paused (OFF) badge and paused bulk qualification notice on /operations.",
+      "screenshot": "screenshots/01_admin_toggle_before_off.png"
+    },
+    {
+      "id": "A-02",
+      "title": "Admin toggles scoring ON (ACTION/AFTER)",
+      "status": "PASS",
+      "detail": "Toggled scoring ON; Active (ON) badge and Queue qualification button active.",
+      "screenshot": "screenshots/02_admin_toggle_after_on.png"
+    },
+    {
+      "id": "A-03",
+      "title": "Scoring ON calculates score and qualifies Acme",
+      "status": "PASS",
+      "detail": "Acme scored 55 points, auto-qualified without (paused) label.",
+      "screenshot": "screenshots/03_on_account_scored_and_qualified.png"
+    },
+    {
+      "id": "A-04",
+      "title": "Scoring ON /assignment defaults to Qualified and unassigned",
+      "status": "PASS",
+      "detail": "Default ON pool shows Acme Annual Summit Assoc and hides unscored Cedar Unscored Assoc.",
+      "screenshot": "screenshots/04_on_assignment_qualified_only.png"
+    },
+    {
+      "id": "A-05",
+      "title": "Scoring ON blocks SDR contact search on score=50 account",
+      "status": "PASS",
+      "detail": "SDR sees manager approval required message; search button hidden.",
+      "screenshot": "screenshots/05_on_sdr_mid_score_blocked.png"
+    },
+    {
+      "id": "T-01",
+      "title": "Queued qualification job paused safely on toggle OFF",
+      "status": "PASS",
+      "detail": "Job paused cleanly, Cedar remained unscored, Acme score preserved (55).",
+      "screenshot": "screenshots/06_transition_queued_job_paused.png"
+    },
+    {
+      "id": "B-01",
+      "title": "Unscored account stays Discovered while scoring is OFF",
+      "status": "PASS",
+      "detail": "Cedar Unscored Assoc displays Not scored and paused-scoring guidance.",
+      "screenshot": "screenshots/07_off_imported_remains_discovered.png"
+    },
+    {
+      "id": "B-02",
+      "title": "Scoring OFF /assignment defaults to Unassigned with Discovered + (paused) score",
+      "status": "PASS",
+      "detail": "Manager saw Discovered Cedar and paused Acme score, and assigned Cedar to Riya.",
+      "screenshot": "screenshots/08_off_assignment_includes_discovered.png"
+    },
+    {
+      "id": "B-03",
+      "title": "Manual override while OFF does not force automatic scoring",
+      "status": "PASS",
+      "detail": "Meridian Trade Assoc stored override=1 with score=NULL (no fake 0 score).",
+      "screenshot": "screenshots/09_off_manual_override_no_forced_score.png"
+    },
+    {
+      "id": "B-04",
+      "title": "SDR My Accounts shows unscored account and (paused) labels",
+      "status": "PASS",
+      "detail": "SDR sees Cedar Unscored Assoc alongside previously scored accounts labeled (paused).",
+      "screenshot": "screenshots/10_off_sdr_my_accounts_paused_score.png"
+    },
+    {
+      "id": "B-05",
+      "title": "SDR manual contact search (offline) and outreach work while OFF",
+      "status": "PASS",
+      "detail": "Offline search saved Alex Rivera with 0 credit charges; call + tomorrow follow-up logged.",
+      "screenshot": "screenshots/12_off_sdr_contact_search_and_outreach_after.png"
+    },
+    {
+      "id": "B-06",
+      "title": "Suppression and RBAC remain enforced while scoring is OFF",
+      "status": "PASS",
+      "detail": "SDR /operations returned 403; suppressed account blocked from enrichment.",
+      "screenshot": "screenshots/13_off_suppression_and_rbac_independent.png"
+    },
+    {
+      "id": "T-02",
+      "title": "Toggle back ON preserves scores and overrides without auto-launching jobs",
+      "status": "PASS",
+      "detail": "Acme score 55 and Meridian override=1/score=NULL preserved; no new jobs queued.",
+      "screenshot": "screenshots/14_transition_back_on_preserves_history.png"
+    }
+  ],
+  "console_errors": [
+    "Failed to load resource: the server responded with a status of 404 (NOT FOUND)",
+    "Failed to load resource: the server responded with a status of 403 (FORBIDDEN)"
+  ],
+  "page_errors": [],
+  "provider_calls": [
+    {
+      "account_id": 6,
+      "action": "people_search",
+      "key": "6490dda193ef49a9a9a0210501818dcf"
+    }
+  ],
+  "final_snapshot": {
+    "scoring_enabled": true,
+    "qualifications": {
+      "1": {
+        "score": 55,
+        "override": null
+      },
+      "2": {
+        "score": 20,
+        "override": null
+      },
+      "3": {
+        "score": 25,
+        "override": null
+      },
+      "4": {
+        "score": 50,
+        "override": null
+      },
+      "7": {
+        "score": null,
+        "override": 1
+      }
+    },
+    "account_work": {
+      "1": {
+        "stage": "qualified",
+        "owner_id": null
+      },
+      "2": {
+        "stage": "disqualified",
+        "owner_id": null
+      },
+      "3": {
+        "stage": "assigned",
+        "owner_id": 2
+      },
+      "4": {
+        "stage": "assigned",
+        "owner_id": 2
+      },
+      "5": {
+        "stage": "assigned",
+        "owner_id": 2
+      },
+      "6": {
+        "stage": "working",
+        "owner_id": 2
+      },
+      "7": {
+        "stage": "qualified",
+        "owner_id": null
+      }
+    },
+    "qualification_jobs": [
+      {
+        "id": 1,
+        "state": "done",
+        "job_kind": "qualification",
+        "processed": 3,
+        "scored": 2,
+        "qualified": 1,
+        "error": null
+      },
+      {
+        "id": 2,
+        "state": "failed",
+        "job_kind": "qualification",
+        "processed": 0,
+        "scored": 0,
+        "qualified": 0,
+        "error": "Paused because workspace scoring was turned OFF. Turn scoring ON and retry to resume."
+      }
+    ],
+    "credit_jobs": [
+      {
+        "id": 1,
+        "account_id": 6,
+        "action": "people_search",
+        "state": "done",
+        "auto": 0,
+        "error": null
+      }
+    ],
+    "credit_ledger_count": 0,
+    "people_count": 2,
+    "activity_count": 1
+  }
+}
