@@ -36,6 +36,8 @@ ENTITY_ACTIONS = {
     "classification_backfill_run": ("config", None),
     "classification_confirmed": ("account", None),
     "organization_type_changed": ("account", None),
+    "account_name_changed": ("account", None),
+    "account_name_source_recorded": ("account", None),
 }
 QUALIFICATION_FIELDS = (
     "conference_terms", "platform_domains", "scoring_weights", "qualified_at", "daily_auto_budget", "auto_enabled",
@@ -84,6 +86,8 @@ CLASSIFICATION_SETTINGS_FIELDS = (
 CLASSIFICATION_RUN_FIELDS = ("updated", "total", "skipped_manual", "preserved_source", "pending_review", "type_counts")
 CLASSIFICATION_CONFIRMED_FIELDS = ("organization_type", "type_rule", "type_review_status")
 ORG_TYPE_CHANGED_FIELDS = ("organization_type", "type_rule")
+ACCOUNT_NAME_FIELDS = ("name", "source", "reason")
+ACCOUNT_NAME_SOURCE_FIELDS = ("name", "source")
 MERGE_FIELDS = ("from_ids", "allocations_before", "qualifications_before", "to_id", "counts")
 MERGE_COUNTS = {
     "source_records", "imported_source_evidence", "source_review_decisions", "people", "activities", "tasks",
@@ -112,6 +116,8 @@ SNAPSHOT_FIELDS = {
     "classification_backfill_run": CLASSIFICATION_RUN_FIELDS,
     "classification_confirmed": CLASSIFICATION_CONFIRMED_FIELDS,
     "organization_type_changed": ORG_TYPE_CHANGED_FIELDS,
+    "account_name_changed": ACCOUNT_NAME_FIELDS,
+    "account_name_source_recorded": ACCOUNT_NAME_SOURCE_FIELDS,
 }
 
 
@@ -288,5 +294,13 @@ def project_event(action, account_id, details, actor_id, at):
     elif action == "organization_type_changed":
         before = _fields({"organization_type": details.get("previous")}, ORG_TYPE_CHANGED_FIELDS)
         after = _fields({"organization_type": details.get("type"), "type_rule": "manual"}, ORG_TYPE_CHANGED_FIELDS)
+    elif action == "account_name_changed":
+        before_raw = details.get("before") if isinstance(details.get("before"), dict) else {}
+        after_raw = details.get("after") if isinstance(details.get("after"), dict) else {}
+        before = _fields({"name": before_raw.get("name"), "source": before_raw.get("source")}, ACCOUNT_NAME_FIELDS)
+        after = _fields({"name": after_raw.get("name"), "source": after_raw.get("source"),
+                         "reason": details.get("reason")}, ACCOUNT_NAME_FIELDS)
+    elif action == "account_name_source_recorded":
+        after = _fields({"name": details.get("name"), "source": details.get("source")}, ACCOUNT_NAME_SOURCE_FIELDS)
     recorded_id = str(entity_id) if type(entity_id) in (int, str) else None
     return entity, recorded_id, clean_snapshot(action, before), clean_snapshot(action, after)

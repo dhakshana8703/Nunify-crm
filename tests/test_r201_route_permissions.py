@@ -62,6 +62,7 @@ ROUTE_POLICIES = {
         "POST /sources/runs/<int:run_id>/queue",
         "GET /sources/runs/<int:run_id>/errors.csv",
         "POST /sources/<slug>/schedule",
+        "POST /sources/<slug>/stop",
         "POST /sources/keys",
         "POST /sources/<slug>/keys/revoke",
         "POST /sources/<slug>/promotion",
@@ -69,6 +70,9 @@ ROUTE_POLICIES = {
         "POST /operations/users/<int:user_id>/quota",
         "POST /operations/qualification-settings",
         "POST /operations/scoring-toggle",
+        "POST /operations/personas",
+        "POST /operations/personas/<int:persona_id>",
+        "POST /operations/personas/<int:persona_id>/toggle",
         "GET /suppression",
         "POST /suppression",
         "POST /suppression/<int:rule_id>/remove",
@@ -83,6 +87,7 @@ ROUTE_POLICIES = {
         "GET /assignment/requests",
         "POST /assignment/<int:account_id>",
         "POST /assignment/bulk",
+        "POST /assignment/bulk-action",
         "POST /assignment/round-robin",
         "POST /assignment/export",
         "GET /source-review",
@@ -123,6 +128,7 @@ ROUTE_POLICIES = {
         "GET /people",
         "GET /campaigns",
         "GET /campaigns/<int:campaign_id>",
+        "GET /events",
         "GET /api/events",
         "GET /api/credits/daily",
     ),
@@ -209,7 +215,7 @@ class RoutePermissionsTest(unittest.TestCase):
             "account_id": self.account_id, "person_id": self.person_id, "event_id": self.event_id,
             "source_id": self.directory_id, "task_id": self.task_id, "user_id": 1, "manager_id": 1,
             "run_id": 1, "job_id": 1, "rule_id": 1, "coverage_id": 1, "handoff_id": 1,
-            "view_id": 1, "campaign_id": self.campaign_id, "member_id": self.member_id, "row_number": 1, "activity_id": self.activity_id,
+            "view_id": 1, "persona_id": 1, "campaign_id": self.campaign_id, "member_id": self.member_id, "row_number": 1, "activity_id": self.activity_id,
         }
         for name, value in values.items():
             path = path.replace(f"<int:{name}>", str(value)).replace(f"<{name}>", str(value))

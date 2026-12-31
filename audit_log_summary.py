@@ -48,6 +48,8 @@ FALLBACK = {
     "classification_backfill_run": "Ran account type classification.",
     "classification_confirmed": "Confirmed the account organization type classification.",
     "organization_type_changed": "Updated the organization type.",
+    "account_name_changed": "Updated the account name.",
+    "account_name_source_recorded": "Recorded account name provenance.",
     "enrichment_auto_queued": "Queued an automatic free Apollo contact search.",
     "enrichment_approved": "Approved a free Apollo contact search.",
 }
@@ -221,4 +223,11 @@ def summarize_audit_entry(item, user_labels):
         if isinstance(before.get("organization_type"), str):
             return f"Changed organization type from {before['organization_type']} to {after['organization_type']}."
         return f"Set organization type to {after['organization_type']}."
+    if action == "account_name_changed" and isinstance(after.get("name"), str):
+        if isinstance(before.get("name"), str) and before["name"] != after["name"]:
+            return f"Changed account name from {before['name']} to {after['name']}."
+        return f"Set account name to {after['name']}."
+    if action == "account_name_source_recorded" and isinstance(after.get("name"), str):
+        source = f" ({after['source']})" if isinstance(after.get("source"), str) and after["source"] else ""
+        return f"Recorded name source for {after['name']}{source}."
     return FALLBACK.get(action, "Change details are unavailable.")

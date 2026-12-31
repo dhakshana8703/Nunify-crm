@@ -60,8 +60,8 @@
       {% for item in items %}
         <li><strong>{{ item.value }}</strong> - {{ item.kind }} - {{ item.reason_label }} - {{ item.source_label }}
           {% if item.reason_note %}<p>{{ item.reason_note }}</p>{% endif %}
-          <form class="workflow-form" method="post" action="{{ url_for('growth_ops.remove_rule', rule_id=item.id) }}">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button type="submit">Remove rule</button>
+          <form method="post" action="{{ url_for('growth_ops.remove_rule', rule_id=item.id) }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="button button-small" type="submit">Remove rule</button>
           </form>
         </li>
       {% else %}<li>No rules match.</li>{% endfor %}

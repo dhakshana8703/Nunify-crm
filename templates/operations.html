@@ -206,6 +206,61 @@
         <button type="submit">Save settings</button>
       </form>
     </section>
+    <section class="source-panel workflow-panel" aria-labelledby="named-personas-heading">
+      <header class="panel-header"><h2 id="named-personas-heading">Named personas</h2></header>
+      <div class="workflow-panel-body">
+        <p>Define reusable P1 and P2 personas with title keywords, seniorities, and departments. Unknown accounts fall back to Corporate personas.</p>
+        <ul class="workflow-list">
+          {% for persona in named_personas %}
+            <li>
+              <strong>{{ persona.name }}</strong> - {{ persona.org_type }} {{ persona.tier }}
+              <span class="workflow-badge{% if not persona.active %} is-blocked{% endif %}">{{ 'Active' if persona.active else 'Inactive' }}</span>
+              <details class="event-details">
+                <summary>Edit persona</summary>
+                <form class="workflow-form" method="post" action="{{ url_for('growth_ops.update_persona', persona_id=persona.id) }}">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                  <label>Name <input name="name" value="{{ persona.name }}" maxlength="120" required></label>
+                  <label>Organization type <select name="org_type">
+                    {% for kind in ('Corporate', 'Association', 'Agency', 'Organizer', 'University', 'Government', 'Other') %}
+                      <option value="{{ kind }}"{% if persona.org_type == kind %} selected{% endif %}>{{ kind }}</option>
+                    {% endfor %}
+                  </select></label>
+                  <label>Tier <select name="tier">
+                    <option value="P1"{% if persona.tier == 'P1' %} selected{% endif %}>P1</option>
+                    <option value="P2"{% if persona.tier == 'P2' %} selected{% endif %}>P2</option>
+                  </select></label>
+                  <label>Title keywords (comma separated) <input name="title_keywords" value="{{ persona.title_keywords|join(', ') }}" required></label>
+                  <label>Seniorities (comma separated) <input name="seniorities" value="{{ persona.seniorities|join(', ') }}"></label>
+                  <label>Departments (comma separated) <input name="departments" value="{{ persona.departments|join(', ') }}"></label>
+                  <div><button class="button button-small" type="submit">Save persona</button></div>
+                </form>
+              </details>
+              <form method="post" action="{{ url_for('growth_ops.toggle_persona', persona_id=persona.id) }}">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <button class="button button-small" type="submit">{{ 'Deactivate' if persona.active else 'Activate' }}</button>
+              </form>
+            </li>
+          {% endfor %}
+        </ul>
+        <details class="event-details">
+          <summary>Add named persona</summary>
+          <form class="workflow-form" method="post" action="{{ url_for('growth_ops.create_persona') }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <label>Name <input name="name" maxlength="120" required placeholder="e.g. Association Education VP"></label>
+            <label>Organization type <select name="org_type">
+              {% for kind in ('Corporate', 'Association', 'Agency', 'Organizer', 'University', 'Government', 'Other') %}
+                <option value="{{ kind }}">{{ kind }}</option>
+              {% endfor %}
+            </select></label>
+            <label>Tier <select name="tier"><option value="P1">P1</option><option value="P2">P2</option></select></label>
+            <label>Title keywords (comma separated) <input name="title_keywords" required placeholder="VP Education, Learning Director"></label>
+            <label>Seniorities (comma separated) <input name="seniorities" placeholder="vp, director"></label>
+            <label>Departments (comma separated) <input name="departments" placeholder="education, events"></label>
+            <div><button class="button button-primary button-small" type="submit">Add persona</button></div>
+          </form>
+        </details>
+      </div>
+    </section>
   {% endif %}
   <section class="source-panel workflow-panel" aria-labelledby="enrichment-approvals-heading">
     <header class="panel-header">

@@ -149,7 +149,7 @@
                   {% else %}
                     {{ ev.name }}
                   {% endif %}
-                  <small> - Role: {{ ev.role|capitalize }}</small>
+                  <span class="stage-pill role-pill is-role-{{ ev.role }}">{{ ev.role|capitalize }}</span>
                 </h4>
                 {% if ev.platform %}<p class="organizer">Platform: <strong>{{ ev.platform }}</strong></p>{% endif %}
               </article>

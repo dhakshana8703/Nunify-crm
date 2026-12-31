@@ -114,6 +114,12 @@
           <span class="count-tag">{{ pending_positive_handoffs }}</span>
         </div>
       {% endif %}
+      {% if source_health_alert_count %}
+        <div class="workflow-notice is-error" role="alert">
+          <a class="text-link" href="{{ url_for('source_ops.index', _anchor='source-health-heading') }}">Source health alerts requiring review</a>
+          <span class="count-tag">{{ source_health_alert_count }}</span>
+        </div>
+      {% endif %}
       {% for category, message in get_flashed_messages(with_categories=true) %}
         <div class="workflow-notice{% if category in ('error', 'danger') %} is-error{% endif %}" role="status">{{ message }}</div>
       {% endfor %}

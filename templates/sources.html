@@ -30,6 +30,9 @@
           {% else %}
             <p>CSV, XLSX, XLS and JSON uploads</p>
           {% endif %}
+          {% if source.slug == 'cvent' and cvent_latest %}
+            <p class="cvent-latest-counts">Latest run #{{ cvent_latest.run_id }} ({{ cvent_latest.input_name }} - {{ label(cvent_latest.state) }}): {{ cvent_latest.staged }} staged · {{ cvent_latest.created }} created · {{ cvent_latest.merged }} merged{% if cvent_latest.unchanged %} · {{ cvent_latest.unchanged }} unchanged{% endif %}{% if cvent_latest.suppressed %} · {{ cvent_latest.suppressed }} suppressed{% endif %}{% if cvent_latest.review or cvent_latest.invalid %} · {{ cvent_latest.review }} review, {{ cvent_latest.invalid }} invalid{% endif %}</p>
+          {% endif %}
           {% if source.slug == 'directory' and directory_latest %}
             <p class="directory-latest-counts">Latest run #{{ directory_latest.run_id }} ({{ directory_latest.input_name }} - {{ label(directory_latest.state) }}): {{ directory_latest.staged }} staged · {{ directory_latest.created }} promoted · {{ directory_latest.merged }} merged with existing · {% if directory_latest.unchanged %}{{ directory_latest.unchanged }} unchanged · {% endif %}{{ directory_latest.suppressed }} suppressed · {{ directory_latest.not_promoted }} not promoted{% if directory_latest.filtered or directory_latest.duplicate or directory_latest.invalid or directory_latest.review or directory_latest.awaiting %} ({{ directory_latest.filtered }} filtered, {{ directory_latest.duplicate }} duplicate, {{ directory_latest.invalid }} invalid, {{ directory_latest.review }} review{% if directory_latest.awaiting %}, {{ directory_latest.awaiting }} awaiting confirmation{% endif %}){% endif %}{% if directory_latest.preview_stale %} · <strong>Policy changed - recalculate preview</strong>{% endif %}</p>
           {% endif %}
@@ -62,7 +65,13 @@
             {% if source.adapter == 'cvent' %}
               <form method="post" action="{{ url_for('source_ops.queue', slug=source.slug) }}">
                 {{ csrf() }}
-                <button class="button button-small" type="submit">Stage Cvent export</button>
+                <button class="button button-small" type="submit">Run now (stage Cvent export)</button>
+              </form>
+            {% endif %}
+            {% if active_runs is defined and source.slug in active_runs %}
+              <form method="post" action="{{ url_for('source_ops.stop_run', slug=source.slug) }}">
+                {{ csrf() }}
+                <button class="button button-small" type="submit">Stop run #{{ active_runs[source.slug].id }}</button>
               </form>
             {% endif %}
           </div>

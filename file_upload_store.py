@@ -69,6 +69,8 @@ CREATE TABLE IF NOT EXISTS account_sources (
     row_number INTEGER NOT NULL,
     sheet_name TEXT NOT NULL DEFAULT '',
     observed_at TEXT NOT NULL,
+    source_record_url TEXT,
+    last_seen TEXT,
     PRIMARY KEY (source_slug, run_id, row_number)
 );
 CREATE INDEX IF NOT EXISTS account_sources_account ON account_sources(account_id, source_slug);
@@ -106,6 +108,12 @@ def migrate_file_upload(connection):
         connection.execute("ALTER TABLE file_upload_runs ADD COLUMN preview_stale INTEGER NOT NULL DEFAULT 0 CHECK (preview_stale IN (0, 1))")
     if "policy_json" not in upload_columns:
         connection.execute("ALTER TABLE file_upload_runs ADD COLUMN policy_json TEXT")
+    as_columns = {row[1] for row in connection.execute("PRAGMA table_info(account_sources)")}
+    if as_columns:
+        if "source_record_url" not in as_columns:
+            connection.execute("ALTER TABLE account_sources ADD COLUMN source_record_url TEXT")
+        if "last_seen" not in as_columns:
+            connection.execute("ALTER TABLE account_sources ADD COLUMN last_seen TEXT")
     admin = connection.execute("SELECT id FROM users WHERE role = 'admin' AND active = 1 ORDER BY id LIMIT 1").fetchone()
     if admin is not None:
         ensure_directory_template(connection, admin["id"])

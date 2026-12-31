@@ -508,7 +508,8 @@ def assignment():
         organization_type=organization_type, owner_options=owner_options, owner=owner,
         stage_options=stage_options, stage=stage, show_suppressed=include_suppressed,
         account_request_count=SqlAccountRequestStore(db()).count(),
-        regions=regions, platform_options=ASSIGNMENT_PLATFORMS, scoring_enabled=scoring_enabled, **facts,
+        regions=regions, platform_options=ASSIGNMENT_PLATFORMS, scoring_enabled=scoring_enabled,
+        disqualification_reasons=DISQUALIFICATION_REASONS, **facts,
     )
 
 
@@ -599,6 +600,62 @@ def assign_bulk():
         if count else "The selected accounts already have that owner.",
         "success",
     )
+    return redirect(url_for("workflow.assignment", **_assignment_filters()), code=303)
+
+
+@bp.post("/assignment/bulk-action")
+def assign_bulk_action():
+    staff_required()
+    bulk_action = (request.form.get("bulk_action") or "").strip().casefold()
+    reason = (request.form.get("disqualification_reason") or "").strip()
+    if bulk_action not in {"nurture", "disqualified", "enrich"}:
+        abort(400, "Choose Nurture, Disqualify, or Enrich contacts.")
+    if bulk_action == "disqualified" and reason not in DISQUALIFICATION_REASONS:
+        abort(400, "Choose a disqualification reason.")
+    connection = db()
+    updated = skipped = 0
+    with _work_request():
+        changes, _ = _bulk_selection()
+        if not changes:
+            abort(400, "Select at least one account first.")
+        from crm_core.account_stage import PROTECTED_STAGES
+        from crm_core.growth import GrowthConflict, GrowthInvalid, GrowthMissing, GrowthRestricted, request_enrichment
+        from growth_store import SqlGrowthStore
+
+        with transaction(connection):
+            user = staff_required(connection=connection)
+            observed = now()
+            work_store = SqlWorkStore(connection)
+            growth_store = SqlGrowthStore(connection)
+            for account_id, expected_revision in changes.items():
+                account = account_required(account_id)
+                require_revision(account, expected_revision)
+                if work_store.restriction_for(account_id):
+                    skipped += 1
+                    continue
+                if bulk_action == "enrich":
+                    try:
+                        request_enrichment(growth_store, account, None, user, observed=observed)
+                        updated += 1
+                    except (GrowthConflict, GrowthInvalid, GrowthMissing, GrowthRestricted, PermissionError, ValueError):
+                        skipped += 1
+                else:
+                    if account["stage"] in PROTECTED_STAGES:
+                        skipped += 1
+                        continue
+                    stored_reason = reason if bulk_action == "disqualified" else ""
+                    if account["stage"] == bulk_action and (
+                        bulk_action != "disqualified" or work_store.manual_disqualification_reason(account_id) == stored_reason
+                    ):
+                        skipped += 1
+                        continue
+                    work_store.save_account_stage(account, user["id"], bulk_action, stored_reason, observed)
+                    updated += 1
+    verb = "Queued contact search for" if bulk_action == "enrich" else (
+        "Disqualified" if bulk_action == "disqualified" else "Moved to Nurture"
+    )
+    suffix = f" ({skipped} skipped due to suppression, protected stage, or eligibility.)" if skipped else ""
+    flash(f"{verb} {updated} {'account' if updated == 1 else 'accounts'}.{suffix}", "success")
     return redirect(url_for("workflow.assignment", **_assignment_filters()), code=303)
 
 

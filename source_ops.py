@@ -388,14 +388,17 @@ def index():
     promotion_modes = {item["slug"]: get_promotion(connection, item["slug"])
                        for item in sources if item["adapter"] == "external"}
     defaults = _saved_directory_policy(connection)
+    cvent_latest = store.latest_source_run_summary("cvent")
     directory_latest = store.latest_source_run_summary("directory")
+    active_runs = store.active_runs_by_source()
     external_latest = {
         item["slug"]: store.latest_source_run_summary(item["slug"])
         for item in sources if item["adapter"] == "external"
     }
     return render_template("sources.html", sources=sources, runs=runs, search=search, source_filter=source,
                            state=state, order="ASC" if oldest else "DESC", directory_defaults=defaults,
-                           directory_latest=directory_latest, external_latest=external_latest,
+                           cvent_latest=cvent_latest, directory_latest=directory_latest,
+                           external_latest=external_latest, active_runs=active_runs,
                            saved_exports=connectors, health_events=store.health_events(), promotion_modes=promotion_modes,
                            pagination=pagination,
                            upload_sources=[item for item in sources if item["adapter"] in {"upload", "external", "directory"}],
@@ -750,6 +753,19 @@ def schedule(slug):
         flash(str(error), "error")
         return redirect(url_for("source_ops.index"), code=303)
     flash("Schedule updated.", "success")
+    return redirect(url_for("source_ops.index"), code=303)
+
+
+@bp.post("/sources/<slug>/stop")
+def stop_run(slug):
+    connection = _admin_db()
+    with transaction(connection):
+        _admin_db(connection)
+        stopped_id = SqlSourceRuns(connection).stop_active_run(slug, g.crm_user["id"], utcnow())
+    if stopped_id is None:
+        flash("No active run to stop for this source.", "error")
+    else:
+        flash(f"Stopped run #{stopped_id}.", "success")
     return redirect(url_for("source_ops.index"), code=303)
 
 

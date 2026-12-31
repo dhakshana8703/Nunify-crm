@@ -80,6 +80,8 @@ def create_app(database_path=None, *, demo=False):
         sequencer_store.initialize(connection)
         initialize_account_facts(connection)
         initialize_classification(connection)
+        from persona_store import initialize_personas
+        initialize_personas(connection)
         if demo:
             workflow_store.seed_demo_users(connection)
     app.register_blueprint(workflow_web.bp)
@@ -133,10 +135,14 @@ def create_app(database_path=None, *, demo=False):
     @app.context_processor
     def workspace():
         user = g.get("crm_user")
+        health_alerts = 0
+        if user and user["role"] == "admin":
+            health_alerts = source_ops.SqlSourceRuns(db()).urgent_health_alert_count()
         return {
             "current_user": user,
             "credit_overview": credit_reporting_web.workspace_credits(),
             "pending_positive_handoffs": sales_extensions.workspace_handoff_count(user),
+            "source_health_alert_count": health_alerts,
             "accounts": workflow_web.readable_accounts()[:8] if user and user["role"] == "sdr" else [],
             "review_count": unlinked_source_count(db()) if user and user["role"] in workflow_web.STAFF else None,
         }

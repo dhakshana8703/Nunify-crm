@@ -214,6 +214,8 @@ def index():
             else:
                 crawl_jobs.append(job)
     config = store.rules()
+    from persona_store import SqlPersonaStore
+    named_personas = SqlPersonaStore(connection).list_personas() if viewer["role"] == "admin" else []
     return render_template(
         "operations.html", **context, selected=selected, workload=store.workload(observed),
         apollo=apollo_web_status(),
@@ -227,6 +229,7 @@ def index():
         approval_candidates=store.enrichment_approval_candidates(config),
         auto_usage_today=store.auto_usage(utc_day(observed)),
         nightly_fit_status=store.nightly_recalculation_state(),
+        named_personas=named_personas,
         qualification_scopes=QUALIFICATION_SCOPES, qualification_active=bool(store.any_active_qualification_job()),
     )
 
@@ -467,6 +470,82 @@ def edit_rules():
         )
     flash("Qualification settings saved.", "success")
     return redirect(url_for("growth_ops.index"), code=303)
+
+
+@bp.post("/operations/personas")
+def create_persona():
+    from persona_store import SqlPersonaStore
+    from workflow_store import audit, transaction
+
+    connection = db()
+    with _errors(), transaction(connection):
+        user = admin(connection=connection)
+        try:
+            pid = SqlPersonaStore(connection).create(
+                org_type=request.form.get("org_type", ""),
+                tier=request.form.get("tier", ""),
+                name=request.form.get("name", ""),
+                title_keywords=request.form.get("title_keywords", ""),
+                seniorities=request.form.get("seniorities", ""),
+                departments=request.form.get("departments", ""),
+                active=True,
+            )
+        except ValueError as error:
+            abort(400, str(error))
+        audit(connection, user["id"], None, "persona_created", {"persona_id": pid}, now())
+    flash("Persona created.", "success")
+    return redirect(url_for("growth_ops.index", _anchor="named-personas-heading"), code=303)
+
+
+@bp.post("/operations/personas/<int:persona_id>")
+def update_persona(persona_id):
+    from persona_store import SqlPersonaStore
+    from workflow_store import audit, transaction
+
+    connection = db()
+    with _errors(), transaction(connection):
+        user = admin(connection=connection)
+        store = SqlPersonaStore(connection)
+        existing = store.get(persona_id)
+        if existing is None:
+            abort(404, "Persona not found.")
+        try:
+            store.update(
+                persona_id,
+                org_type=request.form.get("org_type", existing["org_type"]),
+                tier=request.form.get("tier", existing["tier"]),
+                name=request.form.get("name", existing["name"]),
+                title_keywords=request.form.get("title_keywords", ""),
+                seniorities=request.form.get("seniorities", ""),
+                departments=request.form.get("departments", ""),
+                active=existing["active"],
+            )
+        except ValueError as error:
+            abort(400, str(error))
+        audit(connection, user["id"], None, "persona_updated", {"persona_id": persona_id}, now())
+    flash("Persona updated.", "success")
+    return redirect(url_for("growth_ops.index", _anchor="named-personas-heading"), code=303)
+
+
+@bp.post("/operations/personas/<int:persona_id>/toggle")
+def toggle_persona(persona_id):
+    from persona_store import SqlPersonaStore
+    from workflow_store import audit, transaction
+
+    connection = db()
+    with _errors(), transaction(connection):
+        user = admin(connection=connection)
+        store = SqlPersonaStore(connection)
+        existing = store.get(persona_id)
+        if existing is None:
+            abort(404, "Persona not found.")
+        new_state = not existing["active"]
+        store.set_active(persona_id, new_state)
+        audit(connection, user["id"], None, "persona_toggled", {
+            "persona_id": persona_id, "active": new_state,
+        }, now())
+    flash("Persona activated." if new_state else "Persona deactivated.", "success")
+    return redirect(url_for("growth_ops.index", _anchor="named-personas-heading"), code=303)
 
 
 @bp.get("/suppression")

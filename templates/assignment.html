@@ -148,6 +148,20 @@
         </div>
       </details>
     </form>
+    {% if 'campaigns.create_view' in view_endpoints|default([]) %}
+      <details class="workflow-panel-body">
+        <summary>Save current view</summary>
+        <form class="workflow-filters" action="{{ url_for('campaigns.create_view') }}" method="post">
+          {{ csrf() }}
+          <label>View name <input name="name" maxlength="120" required placeholder="e.g. Cvent associations 4-9m"></label>
+          <input type="hidden" name="organization_type" value="{{ organization_type }}">
+          <input type="hidden" name="platform" value="{{ platform if platform in ('', 'cvent', 'unknown', 'none', 'unknown_or_none') else '' }}">
+          <input type="hidden" name="event_window" value="{{ event_window }}">
+          <label class="assignment-check-label"><input type="checkbox" name="is_play" value="1"> Save as play</label>
+          <button type="submit" class="button button-small">Save view</button>
+        </form>
+      </details>
+    {% endif %}
     <div id="assignment-results" data-assignment-results>
     {% if search %}
       <div class="workflow-panel-body">
@@ -173,6 +187,25 @@
         {% endif %}
         <button type="submit" class="button button-primary">Apply bulk assignment</button>
       </form>
+      <div class="workflow-filters assignment-bulk-bar">
+        <label>Bulk action
+          <select name="bulk_action" form="bulk-assignment-form">
+            <option value="nurture">Change stage: Nurture</option>
+            <option value="disqualified">Disqualify selected</option>
+            <option value="enrich">Queue free contact search</option>
+          </select>
+        </label>
+        <label>Disqualification reason
+          <select name="disqualification_reason" form="bulk-assignment-form">
+            <option value="">Select reason (for disqualify)</option>
+            {% for code, text in disqualification_reasons.items() %}
+              <option value="{{ code }}">{{ text }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <button type="submit" class="button" form="bulk-assignment-form" formnovalidate
+                formaction="{{ url_for('workflow.assign_bulk_action', **assignment_filters) }}">Apply bulk action</button>
+      </div>
       {% if assignable_items|rejectattr('owner_id')|list %}
         <details class="workflow-panel-body">
           <summary>Distribute across SDRs</summary>
@@ -227,6 +260,7 @@
           {% endif %}
           <dl class="assignment-details">
             <div><dt>Stage</dt><dd><span class="stage-pill is-{{ item.stage }}">{{ label(item.stage) }}</span></dd></div>
+            <div><dt>Platform</dt><dd>{% if item.platform == 'cvent' %}Cvent{% elif item.platform_detail %}{{ item.platform_detail }}{% elif item.platform == 'none' %}None{% elif item.platform and item.platform != 'unknown' %}{{ label(item.platform) }}{% else %}<span class="is-empty">Unknown</span>{% endif %}</dd></div>
             <div><dt>Current owner</dt><dd>{{ item.owner_name or 'Unassigned' }}</dd></div>
             <div><dt>Fit score</dt><dd>{% if item.fit_score is not none %}{{ item.fit_score }}{% if scoring_enabled is defined and not scoring_enabled %} <small class="assignment-score-note">(paused)</small>{% endif %}{% else %}<span class="is-empty">-</span>{% endif %}</dd></div>
             <div><dt>Source</dt><dd>{% if item.evidence_labels %}<span class="assignment-sources">{% for src in item.evidence_labels %}<span class="assignment-source-pill" title="{{ src }}">{{ 'Directory' if src == 'Directory of Associations' else src }}</span>{% endfor %}</span>{% else %}<span class="is-empty">-</span>{% endif %}</dd></div>

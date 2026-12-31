@@ -1,5 +1,6 @@
 """SQL persistence and read projections for source registrations and staged runs."""
 
+import hashlib
 import json
 
 from workflow_store import audit, timestamp, transaction
@@ -30,10 +31,23 @@ CREATE TABLE IF NOT EXISTS source_runs (
     error TEXT,
     request_key TEXT,
     request_hash TEXT,
+    pages_fetched INTEGER,
+    accounts_new INTEGER,
+    accounts_merged INTEGER,
+    errors INTEGER,
     UNIQUE (source_slug, request_key)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS source_run_one_active ON source_runs(source_slug)
     WHERE state IN ('queued', 'running');
+CREATE TABLE IF NOT EXISTS raw_pages (
+    id INTEGER PRIMARY KEY,
+    run_id INTEGER NOT NULL REFERENCES source_runs(id),
+    url TEXT NOT NULL,
+    content TEXT NOT NULL,
+    content_hash TEXT NOT NULL,
+    fetched_at TEXT NOT NULL,
+    UNIQUE (run_id, url)
+);
 CREATE TABLE IF NOT EXISTS source_run_rows (
     run_id INTEGER NOT NULL REFERENCES source_runs(id),
     row_number INTEGER NOT NULL,
@@ -125,6 +139,9 @@ def initialize(connection):
             connection.execute("ALTER TABLE source_runs ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0")
         if "retry_after" not in columns:
             connection.execute("ALTER TABLE source_runs ADD COLUMN retry_after TEXT")
+        for extra_col in ("pages_fetched", "accounts_new", "accounts_merged", "errors"):
+            if extra_col not in columns:
+                connection.execute(f"ALTER TABLE source_runs ADD COLUMN {extra_col} INTEGER")
         row_columns = {row[1] for row in connection.execute("PRAGMA table_info(source_run_rows)")}
         if "validation_flags" not in row_columns:
             connection.execute("ALTER TABLE source_run_rows ADD COLUMN validation_flags TEXT NOT NULL DEFAULT '[]'")
@@ -458,6 +475,76 @@ class SqlSourceRuns:
             SELECT e.*, s.name FROM source_health_events e JOIN ingest_sources s ON s.slug = e.source_slug
             ORDER BY e.id DESC LIMIT 10
         """).fetchall()
+
+    def urgent_health_alert_count(self):
+        return self.connection.execute("""
+            SELECT COUNT(*) FROM source_health_events
+            WHERE kind IN ('failed', 'low_yield', 'zero_records')
+        """).fetchone()[0]
+
+    def active_runs_by_source(self):
+        return {
+            row["source_slug"]: dict(row)
+            for row in self.connection.execute(
+                "SELECT id, source_slug, state FROM source_runs WHERE state IN ('queued', 'running')"
+            ).fetchall()
+        }
+
+    def stop_active_run(self, source_slug, actor_id, observed):
+        at = timestamp(observed)
+        active = self.active(source_slug)
+        if active is None:
+            return None
+        self.connection.execute(
+            "UPDATE source_runs SET state = 'failed', finished_at = ?, lease_until = NULL, error = ? WHERE id = ?",
+            (at, "Stopped by Admin.", active["id"]),
+        )
+        audit(self.connection, actor_id, None, "source_run_stopped", {
+            "source": source_slug, "run_id": active["id"],
+        }, observed)
+        return active["id"]
+
+    def save_raw_page(self, run_id, url, content, fetched_at):
+        text = str(content or "")
+        digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        at = timestamp(fetched_at)
+        self.connection.execute(
+            """INSERT INTO raw_pages(run_id, url, content, content_hash, fetched_at)
+               VALUES (?, ?, ?, ?, ?)
+               ON CONFLICT(run_id, url) DO UPDATE SET
+                   content = excluded.content,
+                   content_hash = excluded.content_hash,
+                   fetched_at = excluded.fetched_at""",
+            (run_id, str(url).strip(), text, digest, at),
+        )
+        return digest
+
+    def raw_pages(self, run_id):
+        return self.connection.execute(
+            "SELECT * FROM raw_pages WHERE run_id = ? ORDER BY id", (run_id,),
+        ).fetchall()
+
+    def record_run_metrics(self, run_id, *, pages_fetched=None, accounts_new=None, accounts_merged=None, errors=None):
+        self.connection.execute(
+            """UPDATE source_runs
+               SET pages_fetched = COALESCE(?, pages_fetched),
+                   accounts_new = COALESCE(?, accounts_new),
+                   accounts_merged = COALESCE(?, accounts_merged),
+                   errors = COALESCE(?, errors)
+               WHERE id = ?""",
+            (pages_fetched, accounts_new, accounts_merged, errors, run_id),
+        )
+
+    def reextract_from_raw_pages(self, run_id, extractor):
+        """Re-run a pure deterministic extractor over stored raw_pages without network access."""
+        extracted = []
+        for page in self.raw_pages(run_id):
+            extracted.append({
+                "url": page["url"],
+                "content_hash": page["content_hash"],
+                "records": list(extractor(page["url"], page["content"])),
+            })
+        return extracted
 
     def row_counts(self, run_id):
         if self.connection.execute("SELECT 1 FROM file_upload_runs WHERE run_id = ?", (run_id,)).fetchone():
