@@ -76,7 +76,9 @@
       {% if nightly_fit_status and nightly_fit_status.done_day %}
         <p>Last nightly fit recalculation: <time datetime="{{ nightly_fit_status.done_day }}">{{ nightly_fit_status.done_day }}</time></p>
       {% endif %}
-      {% if qualification_active %}
+      {% if not config.scoring_enabled %}
+        <p class="workflow-notice">Bulk qualification is paused while workspace scoring is OFF. Turn scoring ON in Qualification settings to score accounts.</p>
+      {% elif qualification_active %}
         <p>A qualification job is active. Refresh to see its progress.</p>
       {% else %}
         <form class="workflow-form" method="post" action="{{ url_for('growth_ops.queue_qualification') }}">
@@ -93,7 +95,7 @@
             <p>{{ job.processed }} of {{ job.total }} processed, {{ job.scored }} newly scored,
               {{ job.qualified }} passed fit checks, {{ job.suppressed }} suppressed</p>
             {% if job.error %}<p class="workflow-notice is-error">{{ job.error }}</p>{% endif %}
-            {% if job.state == 'failed' and not qualification_active %}
+            {% if job.state == 'failed' and not qualification_active and config.scoring_enabled %}
               <form class="workflow-form" method="post" action="{{ url_for('growth_ops.retry_qualification', job_id=job.id) }}">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button type="submit">Retry qualification</button>
               </form>
@@ -268,7 +270,7 @@
     </header>
     <div class="workflow-panel-body">
       {% if not config.scoring_enabled %}
-        <p>Scoring criteria are currently paused (OFF). Manual approvals apply to overridden accounts below {{ config.auto_at }}. Daily auto-search usage today: {{ auto_usage_today }} of {{ config.daily_auto_budget }} companies.</p>
+        <p>Scoring criteria are currently paused (OFF). Automatic score-triggered searches are paused. Existing scored accounts below {{ config.auto_at }} (score {{ config.qualified_at }}+ or manually overridden Qualified) and unscored accounts overridden Qualified remain listed here for optional approval. Authorized users can also queue manual contact searches directly on eligible accounts. Daily auto-search usage today: {{ auto_usage_today }} of {{ config.daily_auto_budget }} companies.</p>
       {% elif config.qualified_at >= config.auto_at %}
         <p>Qualification threshold ({{ config.qualified_at }}+) is at or above the auto-search cutoff ({{ config.auto_at }}+). Accounts manually overridden below {{ config.auto_at }} require explicit approval before Apollo search. Approving queues a free contact search only; email unlocks remain a separate action. Daily auto-search usage today: {{ auto_usage_today }} of {{ config.daily_auto_budget }} companies.</p>
       {% else %}
@@ -283,7 +285,7 @@
                 <label class="workflow-checkbox">
                   <input type="checkbox" name="account_ids" value="{{ cand.account_id }}">
                   <a class="text-link" href="{{ url_for('account_detail', account_id=cand.account_id) }}">{{ cand.name }}</a>
-                  - {{ cand.score }} points · {{ cand.organization_type }} · {{ 'Assigned to ' ~ cand.owner_name if cand.owner_id else 'Unassigned' }}{% if cand.override == 1 %} · Manager override{% endif %}
+                  - {{ (cand.score ~ ' points') if cand.score is not none else 'Unscored' }} · {{ cand.organization_type }} · {{ 'Assigned to ' ~ cand.owner_name if cand.owner_id else 'Unassigned' }}{% if cand.override == 1 %} · Manager override{% endif %}
                 </label>
                 <button class="button button-small" type="submit" name="account_id" value="{{ cand.account_id }}">Approve search</button>
               </li>

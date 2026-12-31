@@ -187,6 +187,7 @@ class GrowthStore(Protocol):
     def existing_disqualification_reason(self, account_id): ...
     def apply_stage(self, account_id, stage, expected_revision, *, disqualification_reason=None): ...
     def set_qualification_override(self, account_id, override): ...
+    def save_qualification_override(self, account_id, override, observed, *, rules_version=1): ...
     def qualification(self, account_id): ...
     def recalculate_all_scored(self, config, observed, *, planning=(4, 9)): ...
     def nightly_recalculation_state(self): ...
@@ -266,15 +267,23 @@ def _offset_months(day, count):
     return date(year, month + 1, min(day.day, calendar.monthrange(year, month + 1)[1]))
 
 
+def scoring_is_enabled(config) -> bool:
+    """Return the single authoritative workspace scoring ON/OFF setting."""
+    return bool((config or {}).get("scoring_enabled", False))
+
+
 def fit_satisfies(qualification, config, *, suppressed=False):
     if suppressed:
         return False
-    if not (config or {}).get("scoring_enabled", False):
+    if not scoring_is_enabled(config):
         if qualification and qualification["override"] is not None:
             return bool(qualification["override"])
         return True
-    return bool(qualification and (qualification["override"] if qualification["override"] is not None
-                                   else qualification["score"] >= config["qualified_at"]))
+    if not qualification:
+        return False
+    if qualification["override"] is not None:
+        return bool(qualification["override"])
+    return qualification["score"] is not None and qualification["score"] >= config["qualified_at"]
 
 
 def require_admin(user):
@@ -287,7 +296,7 @@ def account_credit_access(store: GrowthStore, user, qualification, config, *, ob
     return {
         "can_approve": user["role"] in STAFF,
         "can_enrich": fit_satisfies(qualification, config, suppressed=suppressed),
-        "scoring_enabled": bool((config or {}).get("scoring_enabled", False)),
+        "scoring_enabled": scoring_is_enabled(config),
         "auto_at": config["auto_at"],
         "remaining": quota["remaining"] if quota else None,
         "reset": quota["reset"] if quota else None,
@@ -346,7 +355,7 @@ def score_qualification(store: GrowthStore, account, *, observed, day=None, conf
                         planning=(4, 9), update_stage=True, refresh_facts=True, force=False):
     account_id = account["id"] if isinstance(account, dict) or hasattr(account, "__getitem__") else account
     cfg = merged_qualification_rules(config)
-    if not cfg.get("scoring_enabled", False) and not force:
+    if not scoring_is_enabled(cfg) and not force:
         return None
     eval_day = day or observed.date()
     evidence = store.fit_evidence(account_id, day=eval_day, config=cfg)
@@ -386,26 +395,36 @@ def set_qualification_override(store: GrowthStore, account, user, decision, *, o
     if restriction:
         raise GrowthConflict(f"Qualification override is blocked by suppression ({restriction}).")
     cfg = merged_qualification_rules(store.rules())
+    scoring_on = scoring_is_enabled(cfg)
     previous = store.qualification(account_id)
     prev_override = previous["override"] if previous is not None else None
-    if previous is None:
-        score_qualification(store, account, observed=observed, day=local_day(user, observed),
-                            config=cfg, planning=planning, update_stage=False, refresh_facts=False, force=True)
     new_override = decisions[decision]
-    store.set_qualification_override(account_id, new_override)
-    qual = store.qualification(account_id)
-    fit = fit_satisfies(qual, cfg)
-    state = store.work_state(account_id)
-    if decision == "disqualified" and state is not None and state["owner_id"] is None and state["stage"] in FIT_STAGES:
-        store.apply_stage(account_id, "disqualified", state["revision"], disqualification_reason="manager_override")
-    elif decision == "auto" and state is not None and state["owner_id"] is None and state["stage"] == "disqualified":
-        if not fit:
-            store.apply_stage(account_id, "disqualified", state["revision"], disqualification_reason="low_fit")
+    if previous is None:
+        if scoring_on:
+            score_qualification(store, account, observed=observed, day=local_day(user, observed),
+                                config=cfg, planning=planning, update_stage=False, refresh_facts=False, force=True)
+            store.set_qualification_override(account_id, new_override)
         else:
-            _stage(store, account_id, fit, qualification=qual)
+            store.save_qualification_override(account_id, new_override, observed, rules_version=cfg["rules_version"])
     else:
-        _stage(store, account_id, fit, qualification=qual,
-               disqualification_reason="manager_override" if decision == "disqualified" else None)
+        store.set_qualification_override(account_id, new_override)
+    qual = store.qualification(account_id)
+    state = store.work_state(account_id)
+    if not scoring_on and decision == "auto":
+        if state is not None and state["owner_id"] is None and state["stage"] in FIT_STAGES and state["stage"] != "discovered":
+            store.apply_stage(account_id, "discovered", state["revision"])
+    else:
+        fit = fit_satisfies(qual, cfg)
+        if decision == "disqualified" and state is not None and state["owner_id"] is None and state["stage"] in FIT_STAGES:
+            store.apply_stage(account_id, "disqualified", state["revision"], disqualification_reason="manager_override")
+        elif decision == "auto" and state is not None and state["owner_id"] is None and state["stage"] == "disqualified":
+            if not fit:
+                store.apply_stage(account_id, "disqualified", state["revision"], disqualification_reason="low_fit")
+            else:
+                _stage(store, account_id, fit, qualification=qual)
+        else:
+            _stage(store, account_id, fit, qualification=qual,
+                   disqualification_reason="manager_override" if decision == "disqualified" else None)
     store.audit(user["id"], account_id, "qualification_overridden", {
         "previous_override": prev_override, "override": new_override, "decision": decision,
     }, observed)
@@ -424,7 +443,7 @@ def run_nightly_fit_recalculation(store: GrowthStore, *, clock, limit=QUALIFICAT
     processed = 0
     with store.atomic():
         cfg = merged_qualification_rules(store.rules())
-        if not cfg.get("scoring_enabled", False):
+        if not scoring_is_enabled(cfg):
             return None
         targets = list(store.nightly_recalculation_targets(cursor, limit))
         for account_id in targets:
@@ -452,9 +471,14 @@ def run_nightly_fit_recalculation(store: GrowthStore, *, clock, limit=QUALIFICAT
 def queue_qualification_job(store: GrowthStore, user, scope, observed, planning):
     if scope not in QUALIFICATION_SCOPES:
         raise GrowthInvalid("Choose a valid qualification source.")
+    config = merged_qualification_rules(store.rules())
+    if not scoring_is_enabled(config):
+        raise GrowthConflict(
+            "Bulk qualification is paused while workspace scoring is OFF. "
+            "Turn scoring ON in Qualification settings to score accounts."
+        )
     if store.any_active_qualification_job():
         return None
-    config = store.rules()
     job_id = store.create_qualification_job(user["id"], scope, config, observed, local_day(user, observed), planning)
     account_ids = [candidate["account_id"] for candidate in store.qualification_candidates()
                    if qualification_target(candidate, scope, config)]
@@ -468,6 +492,11 @@ def retry_qualification_job(store: GrowthStore, user, job_id, observed):
     job = store.qualification_status(job_id)
     if not job or job["state"] != "failed":
         raise GrowthConflict("Only a failed qualification job can be retried.")
+    if not scoring_is_enabled(store.rules()):
+        raise GrowthConflict(
+            "Bulk qualification is paused while workspace scoring is OFF. "
+            "Turn scoring ON in Qualification settings before retrying."
+        )
     if store.any_active_qualification_job():
         raise GrowthConflict("Wait for the active qualification job to finish before retrying.")
     store.requeue_qualification_job(job_id)
@@ -775,8 +804,15 @@ def run_qualification_batch(store: GrowthStore, scorer, *, clock, limit):
             job = store.active_qualification_job()
             if job is None:
                 return None
+            live_config = merged_qualification_rules(store.rules())
+            if not scoring_is_enabled(live_config):
+                store.fail_qualification_batch(
+                    job,
+                    "Paused because workspace scoring was turned OFF. Turn scoring ON and retry to resume.",
+                )
+                return job["id"]
             targets = store.qualification_targets(job, limit)
-            config = job["config"]
+            config = dict(job["config"], scoring_enabled=True)
             observed = datetime.fromisoformat(job["observed_at"])
             day = date.fromisoformat(job["observed_day"])
             planning = (job["planning_start"], job["planning_end"])
@@ -795,7 +831,8 @@ def run_qualification_batch(store: GrowthStore, scorer, *, clock, limit):
                     ):
                         _stage(store, account_id, False, qualification=qual, disqualification_reason="suppressed")
                     continue
-                if store.qualification(account_id) is None:
+                existing = store.qualification(account_id)
+                if existing is None or existing["score"] is None:
                     scorer(store.account(account_id, job["observed_day"]), observed=observed, day=day, config=config,
                            planning=planning, update_stage=False)
                     scored += 1
@@ -846,6 +883,8 @@ def unlock_unavailable(person, provider_id, job, access, apollo, actor_id):
     if person["blocked"]:
         return person["blocked"]
     if not access["can_enrich"]:
+        if not access.get("scoring_enabled", True):
+            return "Email unlock is blocked by a manual disqualification override."
         return "Email unlock requires a qualified account."
     if not provider_id and (apollo is not None or person["origin"] != "apollo_offline"):
         return "No verified Apollo match for this contact and company."
@@ -874,10 +913,16 @@ def queue_enrichment(store: GrowthStore, account, person_id, user, *, observed, 
     config = store.rules()
     qualification = store.qualification(account_id)
     if (manual_request and user["role"] == "sdr" and not person_id
-            and qualification and qualification["score"] < config["auto_at"]):
+            and scoring_is_enabled(config)
+            and qualification and qualification["score"] is not None
+            and qualification["score"] < config["auto_at"]):
         raise GrowthRestricted("A manager must approve enrichment for this score.")
     if not fit_satisfies(qualification, config):
-        raise GrowthConflict("Qualify the account before using enrichment credits.")
+        raise GrowthConflict(
+            "Account is disqualified by a manual override."
+            if not scoring_is_enabled(config)
+            else "Qualify the account before using enrichment credits."
+        )
     provider_id = None
     if person_id:
         person = store.person(account_id, person_id)
@@ -931,7 +976,7 @@ def retry_enrichment(store: GrowthStore, user, job_id, observed):
 def queue_eligible_auto_searches(store: GrowthStore, *, observed, limit=None):
     """Queue free Apollo people_search jobs for score >= auto_at accounts within daily_auto_budget."""
     config = merged_qualification_rules(store.rules())
-    if not config.get("scoring_enabled", False) or not config.get("auto_enabled"):
+    if not scoring_is_enabled(config) or not config.get("auto_enabled"):
         return []
     budget_day = utc_day(observed)
     remaining = max(0, int(config["daily_auto_budget"]) - store.auto_usage(budget_day))
@@ -1001,7 +1046,12 @@ def approve_enrichment_batch(store: GrowthStore, user, account_ids, *, observed)
             continue
         qualification = store.qualification(account_id)
         if not fit_satisfies(qualification, config):
-            skipped.append((account_id, "Account is not qualified."))
+            skipped.append((
+                account_id,
+                "Account is disqualified by a manual override."
+                if not scoring_is_enabled(config)
+                else "Account is not qualified.",
+            ))
             continue
         if store.has_credit_job(account_id, "people_search", None):
             skipped.append((account_id, "Search already queued or completed."))
@@ -1011,8 +1061,9 @@ def approve_enrichment_batch(store: GrowthStore, user, account_ids, *, observed)
                 user["id"],
                 account_id,
                 "enrichment_approved",
-                {"score": qualification["score"], "action": "people_search",
-                 "override": qualification["override"]},
+                {"score": qualification["score"] if qualification is not None else None,
+                 "action": "people_search",
+                 "override": qualification["override"] if qualification is not None else None},
                 observed,
             )
             approved.append(account_id)
@@ -1070,9 +1121,20 @@ def enrich_next(store: GrowthStore, provider: EnrichmentProvider, *, clock, job_
             store.hold_credit_job(job_id, f"Suppression blocked provider delivery ({restriction}).")
             return job_id
         config = merged_qualification_rules(store.rules())
+        if job["auto"] and not scoring_is_enabled(config):
+            store.hold_credit_job(
+                job_id,
+                "Automatic score-triggered enrichment is paused while workspace scoring is OFF.",
+            )
+            return job_id
         qualification = store.qualification(account_id)
         if not fit_satisfies(qualification, config, suppressed=False):
-            store.hold_credit_job(job_id, "Account is no longer qualified for enrichment.")
+            store.hold_credit_job(
+                job_id,
+                "Account is disqualified by a manual override."
+                if not scoring_is_enabled(config)
+                else "Account is no longer qualified for enrichment.",
+            )
             return job_id
         titles = config["persona_titles"]
         organization_type = _persona_type(job["organization_type"])
@@ -1291,7 +1353,7 @@ def change_qualification_rules(
     store.save_rules(config)
     store.audit(user["id"], None, "qualification_settings", {"budget": budget, "enabled": enabled,
                                                                "before": before, "after": updated}, observed)
-    if scoring_changed and config.get("scoring_enabled", False):
+    if scoring_changed and scoring_is_enabled(config):
         store.recalculate_all_scored(config, observed, planning=planning)
 
 

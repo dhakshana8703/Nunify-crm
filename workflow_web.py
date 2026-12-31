@@ -396,9 +396,13 @@ def my_accounts():
     else:
         context = account_list(rows, pool=pool)
         visible_sources = {} if pool else account_sources(db(), (row["id"] for row in context["items"]))
+    from crm_core.growth import scoring_is_enabled
+    from growth_store import SqlGrowthStore
+    scoring_enabled = scoring_is_enabled(SqlGrowthStore(db()).rules())
     return render_template("my_accounts.html", **context, selected=selected, filter=selected,
                            show_suppressed=include_suppressed, sources_by_account=visible_sources,
-                           sdr_list=sdr_list, account_request_key=uuid4().hex if is_sdr else None)
+                           sdr_list=sdr_list, scoring_enabled=scoring_enabled,
+                           account_request_key=uuid4().hex if is_sdr else None)
 
 
 @bp.get("/people")
@@ -460,9 +464,10 @@ def assignment():
     def param(key, default=""):
         return request.args[key] if key in request.args else view_params.get(key, default)
 
+    from crm_core.growth import scoring_is_enabled
     growth_rules = SqlGrowthStore(db()).rules()
     platform_domains = growth_rules.get("platform_domains")
-    scoring_enabled = bool(growth_rules.get("scoring_enabled", False))
+    scoring_enabled = scoring_is_enabled(growth_rules)
     default_filter = "qualified_unassigned" if scoring_enabled else "unassigned"
     selected = str(param("filter", default_filter)).casefold()
     if selected not in {"all", "unassigned", "qualified_unassigned", "assigned"}:
@@ -727,8 +732,9 @@ def assign_round_robin():
 
         connection = db()
         store = SqlAssignmentStore(connection)
+        from crm_core.growth import scoring_is_enabled
         from growth_store import SqlGrowthStore
-        allow_discovered = not bool(SqlGrowthStore(connection).rules().get("scoring_enabled", False))
+        allow_discovered = not scoring_is_enabled(SqlGrowthStore(connection).rules())
         with transaction(connection):
             user = staff_required(connection=connection)
             accounts = ((account_required(account_id), rev) for account_id, rev in selection)

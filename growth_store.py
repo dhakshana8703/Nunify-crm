@@ -32,7 +32,7 @@ from workflow_store import (
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS qualifications (
     account_id INTEGER PRIMARY KEY REFERENCES accounts(id),
-    score INTEGER NOT NULL,
+    score INTEGER,
     signals TEXT NOT NULL,
     observed_at TEXT NOT NULL,
     override INTEGER CHECK (override IN (0, 1)),
@@ -189,11 +189,50 @@ def initialize(connection):
         ):
             if column not in qual_fields:
                 connection.execute(f"ALTER TABLE qualifications ADD COLUMN {column} {definition}")
+        _migrate_qualifications_nullable_score(connection)
         if table_exists(connection, "account_work"):
             work_fields = {row["name"] for row in connection.execute("PRAGMA table_info(account_work)")}
             if "disqualification_reason" not in work_fields:
                 connection.execute("ALTER TABLE account_work ADD COLUMN disqualification_reason TEXT")
         initialize_credit_ledger(connection)
+
+
+def _migrate_qualifications_nullable_score(connection):
+    """Allow override-only rows (score IS NULL) when staff override unscored accounts while scoring is OFF."""
+    dialect = getattr(connection, "dialect", "sqlite")
+    if dialect == "sqlite":
+        info = connection.execute("PRAGMA table_info(qualifications)").fetchall()
+        score_col = next((row for row in info if row[1] == "score"), None)
+        if score_col is None or not score_col[3]:
+            return
+        columns = {row[1] for row in info}
+        breakdown_expr = "breakdown_json" if "breakdown_json" in columns else "'[]'"
+        version_expr = "rules_version" if "rules_version" in columns else "1"
+        connection.execute("""
+            CREATE TABLE qualifications_new (
+                account_id INTEGER PRIMARY KEY REFERENCES accounts(id),
+                score INTEGER,
+                signals TEXT NOT NULL,
+                observed_at TEXT NOT NULL,
+                override INTEGER CHECK (override IN (0, 1)),
+                breakdown_json TEXT NOT NULL DEFAULT '[]',
+                rules_version INTEGER NOT NULL DEFAULT 1
+            )
+        """)
+        connection.execute(f"""
+            INSERT INTO qualifications_new(account_id, score, signals, observed_at, override, breakdown_json, rules_version)
+            SELECT account_id, score, signals, observed_at, override, {breakdown_expr}, {version_expr}
+            FROM qualifications
+        """)
+        connection.execute("DROP TABLE qualifications")
+        connection.execute("ALTER TABLE qualifications_new RENAME TO qualifications")
+    else:
+        row = connection.execute("""
+            SELECT is_nullable FROM information_schema.columns
+            WHERE table_schema = current_schema() AND table_name = 'qualifications' AND column_name = 'score'
+        """).fetchone()
+        if row is not None and str(row[0]).upper() == "NO":
+            connection.execute("ALTER TABLE qualifications ALTER COLUMN score DROP NOT NULL")
 
 
 def recalculate_scored_accounts(connection, account_ids, *, observed=None, planning=(4, 9)):
@@ -208,6 +247,7 @@ def recalculate_scored_accounts(connection, account_ids, *, observed=None, plann
         FROM qualifications q
         JOIN accounts a ON a.id = q.account_id
         WHERE q.account_id IN (SELECT value FROM json_each(?))
+          AND q.score IS NOT NULL
           AND a.deleted_at IS NULL
           AND NOT EXISTS (SELECT 1 FROM account_merges WHERE from_id = a.id)
         ORDER BY q.account_id
@@ -537,6 +577,21 @@ class SqlGrowthStore:
             (override, account_id),
         )
 
+    def save_qualification_override(self, account_id, override, observed, *, rules_version=1):
+        qual_fields = self._table_columns("qualifications")
+        if "breakdown_json" in qual_fields and "rules_version" in qual_fields:
+            self.connection.execute("""
+                INSERT INTO qualifications(account_id, score, signals, breakdown_json, rules_version, observed_at, override)
+                VALUES (?, NULL, '[]', '[]', ?, ?, ?)
+                ON CONFLICT(account_id) DO UPDATE SET override = excluded.override
+            """, (account_id, int(rules_version or 1), timestamp(observed), override))
+        else:
+            self.connection.execute("""
+                INSERT INTO qualifications(account_id, score, signals, observed_at, override)
+                VALUES (?, NULL, '[]', ?, ?)
+                ON CONFLICT(account_id) DO UPDATE SET override = excluded.override
+            """, (account_id, timestamp(observed), override))
+
     def work_state(self, account_id):
         return self.connection.execute("SELECT owner_id, stage, revision FROM account_work WHERE account_id = ?",
                                        (account_id,)).fetchone()
@@ -596,7 +651,9 @@ class SqlGrowthStore:
             SELECT q.account_id
             FROM qualifications q
             JOIN accounts a ON a.id = q.account_id
-            WHERE a.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM account_merges WHERE from_id = a.id)
+            WHERE q.score IS NOT NULL
+              AND a.deleted_at IS NULL
+              AND NOT EXISTS (SELECT 1 FROM account_merges WHERE from_id = a.id)
             ORDER BY q.account_id
         """).fetchall()
         for row in rows:
@@ -626,7 +683,8 @@ class SqlGrowthStore:
             SELECT q.account_id
             FROM qualifications q
             JOIN accounts a ON a.id = q.account_id
-            WHERE a.deleted_at IS NULL
+            WHERE q.score IS NOT NULL
+              AND a.deleted_at IS NULL
               AND NOT EXISTS (SELECT 1 FROM account_merges WHERE from_id = a.id)
               AND q.account_id > ?
             ORDER BY q.account_id
@@ -1412,8 +1470,9 @@ class SqlGrowthStore:
             JOIN accounts a ON a.id = q.account_id AND a.deleted_at IS NULL
             LEFT JOIN account_work w ON w.account_id = a.id
             LEFT JOIN users u ON u.id = w.owner_id
-            WHERE q.score < ?
-              AND (q.override = 1 OR (q.override IS NULL AND q.score >= ?))
+            WHERE ((q.score IS NOT NULL AND q.score < ?
+                    AND (q.override = 1 OR (q.override IS NULL AND q.score >= ?)))
+                   OR (q.override = 1 AND q.score IS NULL))
               AND TRIM(COALESCE(a.domain, '')) <> ''
               {merge_guard}
               {suppressed_guard}
@@ -1423,7 +1482,7 @@ class SqlGrowthStore:
                     AND (j.state IN ('queued', 'processing', 'failed', 'done')
                          OR EXISTS (SELECT 1 FROM credit_ledger l WHERE l.job_id = j.id))
               )
-            ORDER BY q.score DESC, a.name, a.id
+            ORDER BY CASE WHEN q.score IS NULL THEN 1 ELSE 0 END, q.score DESC, a.name, a.id
         """, (int(config["auto_at"]), int(config["qualified_at"]))).fetchall()
         return [dict(row) for row in rows]
 
@@ -1566,7 +1625,7 @@ class SqlGrowthStore:
                 GROUP BY e.source_name
             )
             SELECT e.source_name, COUNT(*) AS discovered,
-                   COUNT(CASE WHEN EXISTS(SELECT 1 FROM qualifications q WHERE q.account_id = e.account_id)
+                   COUNT(CASE WHEN EXISTS(SELECT 1 FROM qualifications q WHERE q.account_id = e.account_id AND q.score IS NOT NULL)
                               THEN 1 END) AS scored,
                    COUNT(CASE WHEN EXISTS(SELECT 1 FROM account_work w
                                           WHERE w.account_id = e.account_id AND w.owner_id IS NOT NULL)
