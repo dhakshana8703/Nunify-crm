@@ -39,13 +39,13 @@ class R504CampaignStepsTest(unittest.TestCase):
             {
                 "source": "cvent", "source_id": "evt-2", "source_url": "https://example.test/e2",
                 "source_file": "fixture.json", "identity_key": "a2", "reason": None,
-                "details": {"event_name": "Beta Summit", "start_date_iso": "2027-06-16"},
+                "details": {"event_name": "Beta Summit", "start_date_iso": "2026-12-22"},
                 "raw": {"event_name": "Beta Summit"},
             },
             {
                 "source": "cvent", "source_id": "evt-3", "source_url": "https://example.test/e3",
                 "source_file": "fixture.json", "identity_key": "a3", "reason": None,
-                "details": {"event_name": "Gamma Summit", "start_date_iso": "2027-06-17"},
+                "details": {"event_name": "Gamma Summit", "start_date_iso": "2026-12-21"},
                 "raw": {"event_name": "Gamma Summit"},
             },
         ])
@@ -112,6 +112,72 @@ class R504CampaignStepsTest(unittest.TestCase):
                 INSERT INTO campaign_members(campaign_id, person_id, added_by, added_at, status)
                 VALUES (?, ?, ?, ?, ?)
             """, (campaign_id, person_id, self.manager_id, added_at, status)).lastrowid
+
+    def test_r105_shows_event_page_contact_without_changing_saved_origin(self):
+        with closing(connect(self.database)) as connection, connection:
+            connection.execute("UPDATE people SET origin = 'cvent' WHERE id = ?", (self.person_1,))
+        sdr = self.login("riya@example.test")
+        page = sdr.get(f"/accounts/{self.account_1}/contacts/{self.person_1}")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn(b"Event page contact", page.data)
+        self.assertIn(b"Event page contact", sdr.get("/people").data)
+        with closing(connect(self.database)) as connection:
+            self.assertEqual(connection.execute("SELECT origin FROM people WHERE id = ?", (self.person_1,)).fetchone()[0],
+                             "cvent")
+
+    def test_r111_events_default_to_upcoming_with_scoped_past_filter(self):
+        with closing(connect(self.database)) as connection, connection:
+            discovered = connection.execute("""
+                INSERT INTO events(identity_key, name, start_date, observed_at)
+                VALUES ('discovered-event', 'Discovered Summit', '2027-06-19', ?)
+            """, (timestamp(self.now),)).lastrowid
+            connection.executemany("INSERT INTO event_orgs(event_id, account_id, role) VALUES (?, ?, ?)", (
+                (discovered, self.account_1, "host"), (discovered, self.account_2, "producer"),
+            ))
+        manager = self.login("manager@example.test")
+        upcoming = manager.get("/events")
+        self.assertEqual(upcoming.status_code, 200)
+        self.assertIn(b"Alpha Summit", upcoming.data)
+        self.assertIn(b"Beta Summit", upcoming.data)
+        self.assertEqual(upcoming.data.count(b"Discovered Summit"), 1)
+        self.assertNotIn(b"Gamma Summit", upcoming.data)
+        past = manager.get("/events?when=past")
+        self.assertIn(b"Gamma Summit", past.data)
+        self.assertNotIn(b"Beta Summit", past.data)
+        self.assertNotIn(b"Gamma Summit", self.login("riya@example.test").get("/events?when=past").data)
+        self.assertEqual(self.login("ae@example.test").get("/events").status_code, 403)
+
+    def test_r101_later_hold_pauses_member_and_blocks_existing_campaign_step(self):
+        manager = self.login("manager@example.test")
+        campaign_url = f"/campaigns/{self.campaign_id}"
+        csrf, _ = self.csrf_from(manager, campaign_url)
+        manager.post(f"{campaign_url}/steps", data={
+            "csrf_token": csrf, "day_offset": "0", "step_type": "call", "instruction_text": "Call",
+        })
+        member = self.add_member(self.campaign_id, self.person_1)
+        other = self.add_member(self.campaign_id, self.person_2)
+        with closing(connect(self.database)) as connection:
+            with transaction(connection):
+                self.assertEqual(advance_campaign_steps(CampaignStore(connection), self.now.date(), self.now), 2)
+                task_id = connection.execute("SELECT id FROM tasks WHERE campaign_member_id = ?", (member,)).fetchone()[0]
+                rule_id = save_suppression_rule(connection, "domain", "alpha.org", "manual", self.admin_id, self.now)
+            self.assertEqual(connection.execute("SELECT status FROM campaign_members WHERE id = ?", (member,)).fetchone()[0], "paused")
+            self.assertEqual(connection.execute("SELECT status FROM campaign_members WHERE id = ?", (other,)).fetchone()[0], "active")
+
+        status_url = f"{campaign_url}/members/{member}/status"
+        self.assertEqual(manager.post(status_url, data={"csrf_token": csrf, "status": "active"}).status_code, 403)
+        sdr = self.login("riya@example.test")
+        sdr_csrf, html = self.csrf_from(sdr, "/today")
+        self.assertNotIn(f"task_id={task_id}".encode(), html)
+        self.assertEqual(sdr.post(f"/tasks/{task_id}", data={"csrf_token": sdr_csrf, "action": "complete"}).status_code, 403)
+
+        admin = self.login("admin@example.test")
+        token, _ = self.csrf_from(admin, "/suppression")
+        self.assertEqual(admin.post(f"/suppression/{rule_id}/remove", data={"csrf_token": token}).status_code, 303)
+        self.assertNotIn(f"task_id={task_id}".encode(), sdr.get("/today").data)
+        with closing(connect(self.database)) as connection:
+            self.assertEqual(connection.execute("SELECT status FROM campaign_members WHERE id = ?", (member,)).fetchone()[0], "paused")
+            self.assertEqual(connection.execute("SELECT status FROM tasks WHERE id = ?", (task_id,)).fetchone()[0], "open")
 
     def test_ac1_define_steps_same_day_offset_validation_and_permissions(self):
         manager = self.login("manager@example.test")

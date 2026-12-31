@@ -46,7 +46,10 @@ class ReviewRepository(Protocol):
 
 
 def version(row):
-    values = (row["run_id"], row["row_number"], row["payload_json"], row["result"], row["detail"], row["revision"])
+    values = (
+        row["run_id"], row["row_number"], row["payload_json"], row["result"], row["detail"],
+        dict(row).get("validation_flags", "[]"), row["revision"],
+    )
     return hashlib.sha256(json.dumps(values).encode("utf-8")).hexdigest()
 
 
@@ -141,9 +144,31 @@ def _new_account_details(payload, new_name, new_domain, evidence_url, organizati
     return name, root, organization_type_or_unknown(organization_type), details
 
 
+def _revalidate_extraction(row, details, observed_day, start_date, end_date):
+    from crm_core.extraction_validation import event_extraction_flags
+    from source_identity import parse_date_to_iso
+
+    if row["source_slug"] != "cvent" or not json.loads(dict(row).get("validation_flags", "[]")):
+        return details
+    corrected = dict(details)
+    for field, value in (("start_date", start_date), ("end_date", end_date)):
+        if value:
+            parsed = parse_date_to_iso(value)
+            if not parsed:
+                raise ReviewError(400, "Use a valid date for the corrected event fields.")
+            corrected[field] = parsed
+    flags = event_extraction_flags(corrected, corrected.get("organizer_domain", ""), observed_day)
+    if flags:
+        raise ReviewError(409, "The record still has extraction flags: " + ", ".join(flag["rule"] for flag in flags) + ".")
+    corrected["start_date_iso"] = parse_date_to_iso(corrected.get("start_date") or corrected.get("start_date_iso", ""))
+    corrected.pop("date_review", None)
+    return corrected
+
+
 def decide(store: ReviewRepository, run_id, row_number, state, reason, expected_version,
            evidence_url, corrected_name, account_id, actor_id, observed,
-           *, new_domain="", new_name="", organization_type="Unknown"):
+           *, new_domain="", new_name="", organization_type="Unknown", start_date="", end_date="",
+           validation_day=None):
     if state not in {"held", "excluded", "linked", "created"}:
         raise ReviewError(400, "Choose a review decision.")
     reason = reason.strip()
@@ -178,6 +203,7 @@ def decide(store: ReviewRepository, run_id, row_number, state, reason, expected_
             raise ReviewError(400, "Choose an existing account to link.")
         details = reviewed_link(row, payload, account, evidence_url, corrected_name,
                                 blocked=store.is_blocked(account_id), linked=store.existing_link(source, source_id))
+        details = _revalidate_extraction(row, details, validation_day or observed.date(), start_date, end_date)
         store.save_link(source, source_id, account_id, details, payload)
     elif state == "created":
         payload = json.loads(row["payload_json"])
@@ -191,6 +217,7 @@ def decide(store: ReviewRepository, run_id, row_number, state, reason, expected_
             payload, new_name, new_domain, evidence_url, organization_type,
             store=store, source=source, source_id=source_id,
         )
+        details = _revalidate_extraction(row, details, validation_day or observed.date(), start_date, end_date)
         account_id = store.create_account(name, root, org_type)
         if account_id is None:
             raise ReviewError(409, "An account already exists for this root domain. Use Link to existing account instead.")

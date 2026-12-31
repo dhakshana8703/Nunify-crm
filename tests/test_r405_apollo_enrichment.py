@@ -288,6 +288,12 @@ class R405ApolloEnrichmentTest(unittest.TestCase):
         # Blind retry refused with 409.
         self.assertEqual(self.post(manager, f"/operations/credits/{unlock_job['id']}/retry").status_code, 409)
 
+    def test_r112_unknown_accounts_use_corporate_titles(self):
+        config = {"persona_tiers": {"corporate": {"P1": ["Revenue Director"], "P2": ["Marketing Manager"]}}}
+        self.assertEqual(ordered_persona_titles(config, "Unknown"), ordered_persona_titles(config, "Corporate"))
+        self.assertEqual(classify_candidate_persona("Revenue Director", config, "Unknown"), "P1")
+        self.assertNotEqual(ordered_persona_titles(config, "Other"), ordered_persona_titles(config, "Corporate"))
+
     def test_admin_can_edit_persona_tiers_and_sdr_quota_ignores_auto_search(self):
         admin = self.login("admin@example.test", "/operations")
         res = self.post(admin, "/operations/qualification-settings", {

@@ -394,6 +394,8 @@ def update_member_status(store: CampaignRepository, campaign, member, *, status,
     reason = _clean_text(removed_reason, 300) if status == "removed" else ""
     if status == "removed" and not reason:
         raise CampaignError(400, "Enter a reason when removing a contact from a campaign.")
+    if status == "active" and store.is_blocked(member["account_id"], member["person_id"]):
+        raise CampaignError(403, "Contact or account is suppressed or marked do not contact.")
     if status == "active" and member["status"] != "active":
         if store.active_in_other_campaign(campaign["id"], member["person_id"]):
             raise CampaignError(409, "This contact is active in another campaign.")

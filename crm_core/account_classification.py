@@ -281,8 +281,8 @@ def classify_account(account, signals=None, config=None):
         return _result(industry_target, "industry:tie_breaker", "medium",
                        f"Matched Apollo industry '{apollo_industry}'.", industry_used=apollo_industry)
     if apollo_industry:
-        return _result("Corporate", "fallback:corporate", "medium",
-                       f"Defaulted to Corporate with Apollo industry '{apollo_industry}'.",
+        return _result("Corporate", "fallback:corporate", "low",
+                       f"Defaulted to Corporate because Apollo industry '{apollo_industry}' did not match a rule.",
                        industry_used=apollo_industry)
     return _result("Corporate", "fallback:corporate", "low",
                    "Defaulted to Corporate with no keyword, TLD, or Apollo industry evidence.",

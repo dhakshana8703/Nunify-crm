@@ -56,8 +56,11 @@ CREATE TABLE IF NOT EXISTS suppression (
     created_by INTEGER REFERENCES users(id),
     created_at TEXT NOT NULL,
     removed_at {SUPPRESSION_METADATA_COLUMNS["removed_at"]},
+    protection_owner TEXT GENERATED ALWAYS AS (
+        CASE WHEN source = 'hubspot' THEN 'hubspot' ELSE 'local' END
+    ) STORED,
     {SUPPRESSION_REASON_CHECK},
-    UNIQUE (kind, value)
+    UNIQUE (kind, value, protection_owner)
 );
 """
 
@@ -212,20 +215,32 @@ def _legacy_suppression_row(rule, columns):
 
 
 def _migrate_suppression_metadata(connection):
-    columns = {row[1] for row in connection.execute("PRAGMA table_info(suppression)")}
+    postgres = getattr(connection, "dialect", "sqlite") == "postgresql"
+    schema_query = "PRAGMA table_info(suppression)" if postgres else "PRAGMA table_xinfo(suppression)"
+    columns = {row[1] for row in connection.execute(schema_query)}
     missing = SUPPRESSION_METADATA_COLUMNS.keys() - columns
-    if not missing:
+    owner_missing = "protection_owner" not in columns
+    if not missing and not owner_missing:
         return False
 
     rows = [_legacy_suppression_row(rule, columns) for rule in connection.execute("SELECT * FROM suppression")]
-    if getattr(connection, "dialect", "sqlite") == "postgresql":
+    if postgres:
         for column, definition in SUPPRESSION_METADATA_COLUMNS.items():
             if column in missing:
                 connection.execute(f"ALTER TABLE suppression ADD COLUMN {column} {definition}")
-        connection.executemany("""
-            UPDATE suppression SET reason = ?, source = ?, reason_note = ? WHERE id = ?
-        """, [(row[3], row[4], row[5], row[0]) for row in rows])
-        connection.execute(f"ALTER TABLE suppression ADD {SUPPRESSION_REASON_CHECK}")
+        if missing:
+            connection.executemany("""
+                UPDATE suppression SET reason = ?, source = ?, reason_note = ? WHERE id = ?
+            """, [(row[3], row[4], row[5], row[0]) for row in rows])
+            connection.execute(f"ALTER TABLE suppression ADD {SUPPRESSION_REASON_CHECK}")
+        if owner_missing:
+            connection.execute("""
+                ALTER TABLE suppression ADD COLUMN protection_owner TEXT GENERATED ALWAYS AS (
+                    CASE WHEN source = 'hubspot' THEN 'hubspot' ELSE 'local' END
+                ) STORED
+            """)
+            connection.execute("ALTER TABLE suppression DROP CONSTRAINT IF EXISTS suppression_kind_value_key")
+            connection.execute("ALTER TABLE suppression ADD UNIQUE (kind, value, protection_owner)")
     else:
         connection.execute("ALTER TABLE suppression RENAME TO suppression_pre_r101")
         connection.execute(SUPPRESSION_SCHEMA)
@@ -500,15 +515,17 @@ def account_relation(connection, account, user, now=None):
 
 def save_suppression_rule(connection, kind, value, reason, actor_id, observed_at, *,
                           source="manual", reason_note="", refresh=True):
+    owner = "hubspot" if source == "hubspot" else "local"
     prior = None
     if actor_id is not None:
         prior = connection.execute("""
-            SELECT kind, value, reason, source, removed_at FROM suppression WHERE kind = ? AND value = ?
-        """, (kind, value)).fetchone()
+            SELECT kind, value, reason, source, removed_at FROM suppression
+            WHERE kind = ? AND value = ? AND protection_owner = ?
+        """, (kind, value, owner)).fetchone()
     result = connection.execute("""
         INSERT INTO suppression(kind, value, reason, source, reason_note, created_by, created_at)
         VALUES (?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT (kind, value) DO UPDATE SET reason = excluded.reason,
+        ON CONFLICT (kind, value, protection_owner) DO UPDATE SET reason = excluded.reason,
             source = excluded.source, reason_note = excluded.reason_note,
             created_by = excluded.created_by, created_at = excluded.created_at, removed_at = NULL
         WHERE suppression.removed_at IS NOT NULL
@@ -517,13 +534,48 @@ def save_suppression_rule(connection, kind, value, reason, actor_id, observed_at
         return None
     if refresh and kind in ("domain", "account"):
         refresh_account_suppression(connection)
-    rule_id = connection.execute("SELECT id FROM suppression WHERE kind = ? AND value = ?", (kind, value)).fetchone()[0]
+    pause_restricted_campaign_members(connection, observed_at, actor_id=actor_id)
+    rule_id = connection.execute("""
+        SELECT id FROM suppression WHERE kind = ? AND value = ? AND protection_owner = ?
+    """, (kind, value, owner)).fetchone()[0]
     if actor_id is not None:
         audit(connection, actor_id, int(value) if kind == "account" else None, "suppression_add", {
             "rule_id": rule_id, "before": dict(prior) if prior else None,
             "after": {"kind": kind, "value": value, "reason": reason, "source": source, "removed_at": None},
         }, observed_at)
     return rule_id
+
+
+def pause_restricted_campaign_members(connection, observed_at, *, actor_id=None, person_id=None):
+    if not connection.execute("PRAGMA table_info(campaign_members)").fetchone():
+        return
+    parameters = () if person_id is None else (person_id,)
+    person_filter = "" if person_id is None else " AND p.id = ?"
+    members = connection.execute("""
+        SELECT m.id, m.campaign_id, p.id AS person_id, p.account_id, p.email,
+               p.status, p.outreach_status, p.do_not_contact, a.domain
+        FROM campaign_members m JOIN people p ON p.id = m.person_id
+        JOIN accounts a ON a.id = p.account_id
+        WHERE m.status = 'active'
+    """ + person_filter, parameters).fetchall()
+    if not members:
+        return
+    aliases = account_aliases(connection, (member["account_id"] for member in members))
+    rules = suppression_rules(connection)
+    for member in members:
+        account_id = member["account_id"]
+        rule = matching_rule(rules, account_id, member["domain"], (member["email"],),
+                             aliases=aliases.get(account_id, ()))
+        if rule is None and not contact_has_restriction(member):
+            continue
+        result = connection.execute("UPDATE campaign_members SET status = 'paused' WHERE id = ? AND status = 'active'",
+                                    (member["id"],))
+        if result.rowcount:
+            audit(connection, actor_id, account_id, "campaign_member_status_changed", {
+                "campaign_id": member["campaign_id"], "person_id": member["person_id"],
+                "previous_status": "active", "status": "paused", "reason": "suppression",
+                "rule_id": rule["id"] if rule is not None else None,
+            }, observed_at)
 
 
 def suppression_reason(connection, account_id, person_id=None, *, candidate_email=None):

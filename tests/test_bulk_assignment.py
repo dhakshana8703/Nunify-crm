@@ -90,6 +90,23 @@ class BulkAssignmentTest(unittest.TestCase):
             row = connection.execute("SELECT owner_id FROM account_work WHERE account_id = ?", (account_id,)).fetchone()
             return row["owner_id"] if row else None
 
+    def test_r111_accounts_use_fit_then_event_date_order(self):
+        manager = self.sign_in("manager")
+        with closing(connect(self.database)) as db, db:
+            for account, day in ((self.directory, "2027-05-20"), (self.cvent, "2027-04-20")):
+                db.execute("UPDATE accounts SET next_event_date = ?, facts_as_of = '2026-11-20' WHERE id = ?",
+                           (day, account))
+            db.execute("""
+                INSERT INTO qualifications(account_id, score, signals, observed_at)
+                VALUES (?, 72, '[]', '2026-11-20')
+            """, (self.cvent,))
+        page = manager.get("/assignment?filter=all")
+        self.assertEqual(self.selections(page)[:2], [f"{self.cvent}:0", f"{self.directory}:0"])
+        self.assertIn(b"<h1>Accounts</h1>", page.data)
+        self.assertIn(b"Nunify Outbound", page.data)
+        for label in (b"Events per year", b"Members", b"Leads unlocked / total"):
+            self.assertIn(label, page.data)
+
     def test_r211_qualified_pool_combines_region_platform_event_and_fit_range(self):
         manager = self.sign_in("manager")
         with closing(connect(self.database)) as db, db:

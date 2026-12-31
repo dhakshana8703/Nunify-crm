@@ -123,9 +123,17 @@ def can_manage_task(task, account, actor_id):
     return task["owner_id"] in (actor_id, account["owner_id"])
 
 
+def campaign_task_on_hold(task):
+    return dict(task).get("campaign_member_status") not in (None, "active")
+
+
 def update_task(store: TaskStore, task, account, action, due_on, actor_timezone, occurred_at, *, snooze_days=None):
+    if task["status"] != "done" and campaign_task_on_hold(task):
+        raise OutreachBlocked("Outreach is blocked. This campaign member is on hold.")
     if action == "complete":
         if task["status"] != "done":
+            if dict(task).get("campaign_member_id") is not None:
+                _require_follow_up_allowed(store, account["id"], task["person_id"])
             store.complete_task(task["id"], occurred_at)
         return
     if action != "snooze":
@@ -145,6 +153,8 @@ def reassign_task(store: TaskStore, task, account, user, owner_id, expected_owne
         raise TaskAccessDenied("Only a Manager can reassign a follow-up.")
     if task["status"] == "done":
         raise TaskConflict("This follow-up was completed. Reload the page.")
+    if campaign_task_on_hold(task):
+        raise OutreachBlocked("Outreach is blocked. This campaign member is on hold.")
     if task["owner_id"] != expected_owner_id:
         raise TaskConflict("This follow-up has a different owner. Reload the page.")
     if not isinstance(owner_id, int) or not 0 < owner_id < 2**63:

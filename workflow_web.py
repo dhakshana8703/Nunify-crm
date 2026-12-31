@@ -168,6 +168,12 @@ def label(value):
     return LABELS.get(value, value.replace("_", " ").capitalize())
 
 
+def contact_origin_label(origin):
+    if origin in {"cvent", "cvent_event"}:
+        return "Event page contact"
+    return label(origin) if origin else "Source unavailable"
+
+
 def page_items(rows):
     size = request.args.get("page_size", 25, type=int)
     if size not in {25, 50, 100}:
@@ -193,7 +199,7 @@ def list_params(rows, get_text, sort_keys, default_sort, *, search=None):
     return {"items": items, "pagination": pagination, "search": search, "query": search, "sort": sort}
 
 
-def account_list(rows, *, include_fit_score=False, search=None, pool=False):
+def account_list(rows, *, include_fit_score=False, search=None, pool=False, default_sort="name"):
     def by_name(row):
         return row["name"].casefold()
 
@@ -205,10 +211,12 @@ def account_list(rows, *, include_fit_score=False, search=None, pool=False):
         return list_params(rows, lambda row: row["name"], sort_keys, "name", search=search)
     sort_keys["stage"] = lambda row: (row["stage"], by_name(row))
     if include_fit_score:
-        sort_keys["fit_score"] = lambda row: (row["fit_score"] is None, -(row["fit_score"] or 0), by_name(row))
+        sort_keys["fit_score"] = lambda row: (
+            row["fit_score"] is None, -(row["fit_score"] or 0), row["next_event"] or "9999", by_name(row), row["id"],
+        )
     return list_params(
         rows, lambda row: f"{row['name']} {row['domain']} {row['owner_name'] or ''}",
-        sort_keys, "name", search=search,
+        sort_keys, default_sort, search=search,
     )
 
 
@@ -217,7 +225,7 @@ def _activity_form_context(account, store, *, include_suppressed=False):
     contacts, has_suppressed = contact_rows(store, {account_id: account}, store.people_on_account(account_id),
                                             include_suppressed)
     for contact in contacts:
-        contact["origin_label"] = label(contact["origin"]) if contact["origin"] else "Source unavailable"
+        contact["origin_label"] = contact_origin_label(contact["origin"])
     return {
         "work": dict(account, can_work=bool(account["owner_id"]), blocked=store.restriction_for(account_id)),
         "contacts": contacts, "has_suppressed_contacts": has_suppressed, "show_suppressed": include_suppressed,
@@ -407,7 +415,7 @@ def people():
     if outreach_status:
         visible = [person for person in visible if person["outreach_status"] == outreach_status]
     for person in visible:
-        person["origin_label"] = label(person["origin"]) if person["origin"] else "Source unavailable"
+        person["origin_label"] = contact_origin_label(person["origin"])
         if person["blocked"] or (person["origin"] == "apollo" and not person["unlocked"]):
             person["email"] = ""
     return render_template(
@@ -481,8 +489,17 @@ def assignment():
         filters.pop("search", None)
     else:
         filters.pop("company", None)
-    results = account_list([company] if company else filtered_rows, include_fit_score=True,
+    results = account_list([company] if company else filtered_rows, include_fit_score=True, default_sort="fit_score",
                            search="" if company else None)
+    page_accounts = {account["id"]: account for account in results["items"]}
+    work_store = SqlWorkStore(db())
+    contacts, _ = contact_rows(work_store, page_accounts, work_store.people_on_accounts(page_accounts), False)
+    for account in page_accounts.values():
+        account["lead_total"] = account["lead_unlocked"] = 0
+    for contact in contacts:
+        account = page_accounts[contact["account_id"]]
+        account["lead_total"] += 1
+        account["lead_unlocked"] += int(bool(contact["unlocked"]))
     return render_template(
         "assignment.html", **results,
         company_options=company_options, selected_company=company["id"] if company else None,
@@ -729,7 +746,7 @@ def contact_detail(account_id, person_id):
     if active_id != account_id:
         options = {"show_suppressed": 1} if show_suppressed() else {}
         return redirect(url_for("workflow.contact_detail", account_id=active_id, person_id=person_id, **options))
-    contact = dict(row, origin_label=label(row["origin"]),
+    contact = dict(row, origin_label=contact_origin_label(row["origin"]),
                    linkedin_href=normalized_linkedin_profile(row["linkedin_url"]))
     activities, tasks, evidence = contact_history(store, account_id, person_id, blocked)
     local_day = account_day(account).isoformat()

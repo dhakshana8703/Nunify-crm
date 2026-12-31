@@ -140,6 +140,13 @@ class R406CrossSourceVisibilityTest(unittest.TestCase):
             (slug, input_name, timestamp(self.day_two)),
         ).lastrowid
 
+    def test_r111_event_workspace_reads_the_persisted_source_projection(self):
+        with closing(connect(self.database)) as conn, transaction(conn):
+            evaluate_saved(SourceStore(conn), "cvent", _cvent_event(), {}, promote=True)
+        manager = self.login("manager@example.test", "/assignment")
+        self.assertIn(b"Annual Summit 2027", manager.get("/events").data)
+        self.assertNotIn(b"Annual Summit 2027", manager.get("/events?when=past").data)
+
     def test_account_header_sources_first_seen_stability_and_legacy_unavailable(self):
         # Day 1: Cvent event creates the account.
         with closing(connect(self.database)) as conn, transaction(conn), \
@@ -166,6 +173,7 @@ class R406CrossSourceVisibilityTest(unittest.TestCase):
             updated_cvent = _cvent_event("evt-100")
             updated_cvent["raw"]["event_name"] = "Annual Summit 2027 Updated"
             evaluate_saved(store, "cvent", updated_cvent, {}, promote=True)
+            self.assertEqual(evaluate_saved(store, "cvent", updated_cvent, {}, promote=True)[0], "unchanged")
 
             run2 = self._new_run(conn, "directory", "dir-dec.json")
             payload2 = _directory_upload_payload(run2, 1, members="5,000-9,999")
@@ -210,9 +218,12 @@ class R406CrossSourceVisibilityTest(unittest.TestCase):
             self.assertEqual(len(by_acc[acc_id]), 2)
             self.assertEqual(merged_sources["cvent"], ("Cvent", timestamp(self.day_one)))
             self.assertEqual(merged_sources["directory"], ("Directory of Associations", timestamp(self.day_two)))
+            self.assertEqual({item["slug"]: item["last_seen_at"] for item in by_acc[acc_id]},
+                             {"cvent": timestamp(self.day_three), "directory": timestamp(self.day_three)})
             self.assertEqual(len(by_acc[single_acc]), 1)
             self.assertEqual(by_acc[single_acc][0]["slug"], "upload")
             self.assertIsNone(by_acc[legacy_acc][0]["first_seen_at"])
+            self.assertIsNone(by_acc[legacy_acc][0]["last_seen_at"])
             # Latest observed_at updated on imported_source_evidence while first_seen_at stayed Day 2.
             ev = conn.execute(
                 "SELECT observed_at, first_seen_at FROM imported_source_evidence WHERE source_slug = 'directory' AND account_id = ?",

@@ -4,6 +4,7 @@ import json
 
 from flask import Blueprint, abort, flash, redirect, render_template, request, url_for
 
+from account_facts_store import crm_business_day
 from crm_core.account_profile import ORGANIZATION_TYPES
 from crm_core.source_review import (
     RECOVERY_CLASS_LABELS, SOURCES, ReviewError, decide as apply_decision, identity, source_row_id, version,
@@ -70,6 +71,7 @@ def detail(run_id, row_number):
         organizer=organizer, host=host, candidate_domain=candidate_domain,
         recovery_label=RECOVERY_CLASS_LABELS.get(recovery_class, ""),
         recovery_flags=details.get("recovery_flags") or [],
+        extraction_flags=json.loads(row["validation_flags"]),
         alternate_domains=details.get("alternate_domains") or [],
         organization_types=ORGANIZATION_TYPES,
         search=search, accounts=candidate_accounts, suggested_account_id=suggested_account_id,
@@ -86,14 +88,18 @@ def decide(run_id, row_number):
             user = staff_required(connection=connection)
             if state == "created" and user["role"] != "admin":
                 abort(403, "Only admins can create accounts from source review.")
+            observed = now()
             apply_decision(
                 ReviewStore(connection), run_id, row_number, state, request.form.get("reason", ""),
                 request.form.get("version"), request.form.get("evidence_url", ""),
                 request.form.get("corrected_name", ""), request.form.get("account_id", type=int),
-                user["id"], now(),
+                user["id"], observed,
                 new_domain=request.form.get("new_domain", ""),
                 new_name=request.form.get("new_name", ""),
                 organization_type=request.form.get("organization_type", "Unknown"),
+                start_date=request.form.get("start_date", ""),
+                end_date=request.form.get("end_date", ""),
+                validation_day=crm_business_day(observed),
             )
     except ReviewError as error:
         abort(error.status, str(error))

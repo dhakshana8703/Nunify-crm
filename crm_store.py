@@ -52,6 +52,7 @@ CREATE TABLE IF NOT EXISTS source_records (
     details_json TEXT NOT NULL,
     raw_json TEXT NOT NULL,
     first_seen_at TEXT,
+    last_seen_at TEXT,
     UNIQUE (source, source_id),
     CHECK ((account_id IS NULL) = (review_reason IS NOT NULL))
 );
@@ -114,6 +115,8 @@ def initialize(database_path):
             sr_columns = {row[1] for row in connection.execute("PRAGMA table_info(source_records)")}
             if "first_seen_at" not in sr_columns:
                 connection.execute("ALTER TABLE source_records ADD COLUMN first_seen_at TEXT")
+            if "last_seen_at" not in sr_columns:
+                connection.execute("ALTER TABLE source_records ADD COLUMN last_seen_at TEXT")
 
 
 def has_accounts(connection):

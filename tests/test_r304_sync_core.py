@@ -95,9 +95,6 @@ class FakeSyncStore:
     def active_hubspot_rules(self):
         return [dict(row, id=rule_id) for rule_id, row in self.rules.items()]
 
-    def existing_non_hubspot_domains(self):
-        return set(self.protected)
-
     def upsert_hubspot_rule(self, domain, reason, at):
         for rule_id, row in self.rules.items():
             if row["value"] == domain:
@@ -128,11 +125,15 @@ class HubSpotSyncCoreTest(unittest.TestCase):
         ))
         outcome = sync_hubspot_suppression(store, provider, "248280177", actor={"id": 1, "role": "admin"}, clock=lambda: NOW)
         self.assertEqual(outcome["status"], "ok")
-        self.assertEqual(outcome["added"], 2)
+        self.assertEqual(outcome["added"], 4)
         self.assertEqual(
             {row["value"]: row["reason"] for row in store.active_hubspot_rules()},
-            {"acme.com": "customer", "open-deal.co.uk": "open_deal"},
+            {
+                "acme.com": "customer", "open-deal.co.uk": "open_deal",
+                "manual-customer.example": "customer", "cvent.com": "open_deal",
+            },
         )
+        self.assertEqual(store.protected, {"manual-customer.example", "cvent.com"})
         self.assertEqual(store.refreshed, 1)
         self.assertEqual(len(store.audits), 1)
         self.assertEqual(store.audits[0][2], "hubspot_suppression_synced")

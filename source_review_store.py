@@ -28,7 +28,7 @@ CREATE INDEX IF NOT EXISTS source_review_queue_rows ON source_run_rows(result, r
 """
 REVIEW_ROWS = """
 WITH staged AS (
-    SELECT sr.run_id, sr.row_number, sr.payload_json, sr.result, sr.detail, run.source_slug,
+    SELECT sr.run_id, sr.row_number, sr.payload_json, sr.result, sr.detail, sr.validation_flags, run.source_slug,
            COALESCE(json_extract(sr.payload_json, '$.source_id'), '') AS source_id,
            COALESCE(json_extract(sr.payload_json, '$.details.event_name'),
                     json_extract(sr.payload_json, '$.details.name'), '') AS title,
@@ -111,18 +111,21 @@ class ReviewStore:
         return SourceStore(self.connection).create_account(name, domain, organization_type)
 
     def save_link(self, source, source_id, account_id, details, payload):
+        observed = timestamp()
         linked = self.connection.execute("""
             INSERT INTO source_records
-                (source, source_id, source_url, source_file, account_id, review_reason, details_json, raw_json, first_seen_at)
-            VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?)
+                (source, source_id, source_url, source_file, account_id, review_reason,
+                 details_json, raw_json, first_seen_at, last_seen_at)
+            VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)
             ON CONFLICT (source, source_id) DO UPDATE SET
                 source_url = excluded.source_url, source_file = excluded.source_file,
                 account_id = excluded.account_id, review_reason = NULL,
                 details_json = excluded.details_json, raw_json = excluded.raw_json,
-                first_seen_at = COALESCE(source_records.first_seen_at, excluded.first_seen_at)
+                first_seen_at = COALESCE(source_records.first_seen_at, excluded.first_seen_at),
+                last_seen_at = excluded.last_seen_at
             WHERE source_records.account_id IS NULL
         """, (source, source_id, payload["source_url"], payload["source_file"], account_id,
-              json.dumps(details, sort_keys=True), json.dumps(payload["raw"], sort_keys=True), timestamp()))
+              json.dumps(details, sort_keys=True), json.dumps(payload["raw"], sort_keys=True), observed, observed))
         if linked.rowcount:
             refresh_account_facts(self.connection, (account_id,))
 

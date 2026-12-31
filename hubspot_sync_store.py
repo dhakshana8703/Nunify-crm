@@ -4,7 +4,7 @@ from crm_core.hubspot_delivery import SafeHubSpotFailure
 from growth_store import reconcile_suppression_qualification_changes
 from hubspot_store import SqlHubSpotStore
 from suppression_projection import refresh_account_suppression
-from workflow_store import audit, timestamp, transaction, utcnow
+from workflow_store import audit, pause_restricted_campaign_members, timestamp, transaction, utcnow
 
 
 def migrate_suppression_sync(connection):
@@ -99,20 +99,12 @@ class SqlHubSpotSyncStore:
         """).fetchall()
         return [dict(row) for row in rows]
 
-    def existing_non_hubspot_domains(self):
-        rows = self.db.execute("""
-            SELECT LOWER(value) FROM suppression
-            WHERE kind='domain' AND source<>'hubspot' AND removed_at IS NULL
-        """).fetchall()
-        return {row[0] for row in rows}
-
     def upsert_hubspot_rule(self, domain, reason, at):
         existing = self.db.execute("""
-            SELECT id, reason, source, removed_at FROM suppression WHERE kind='domain' AND value=?
+            SELECT id, reason, removed_at FROM suppression
+            WHERE kind='domain' AND value=? AND protection_owner = 'hubspot'
         """, (domain,)).fetchone()
         if existing is not None and existing["removed_at"] is None:
-            if existing["source"] != "hubspot":
-                return "unchanged"
             if existing["reason"] == reason:
                 return "unchanged"
             self.db.execute("""
@@ -123,7 +115,7 @@ class SqlHubSpotSyncStore:
         self.db.execute("""
             INSERT INTO suppression(kind, value, reason, source, reason_note, created_by, created_at)
             VALUES ('domain', ?, ?, 'hubspot', '', NULL, ?)
-            ON CONFLICT (kind, value) DO UPDATE SET
+            ON CONFLICT (kind, value, protection_owner) DO UPDATE SET
                 reason=excluded.reason, source='hubspot', reason_note='',
                 created_by=NULL, created_at=excluded.created_at, removed_at=NULL
             WHERE suppression.removed_at IS NOT NULL
@@ -138,6 +130,7 @@ class SqlHubSpotSyncStore:
 
     def refresh_suppressed_accounts(self):
         suppressed_ids, unsuppressed_ids = refresh_account_suppression(self.db)
+        pause_restricted_campaign_members(self.db, self._clock())
         if suppressed_ids or unsuppressed_ids:
             reconcile_suppression_qualification_changes(
                 self.db, suppressed_ids, unsuppressed_ids, observed=self._clock(),

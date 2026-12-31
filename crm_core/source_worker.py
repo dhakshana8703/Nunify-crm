@@ -5,7 +5,9 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Callable, Protocol
 
+from crm_core.account_facts import business_day
 from crm_core.directory_fields import DEFAULT_DIRECTORY_POLICY, directory_upload_policy_reason
+from crm_core.extraction_validation import event_extraction_flags
 from crm_core.ingest import SourceRepository, evaluate_intake, evaluate_saved
 from crm_core.file_uploads import map_row, matches_filters, validation_reason
 from organization_identity import organization_host, text_value as _text
@@ -48,6 +50,7 @@ class WorkerRepository(Protocol):
     def stage(self, run_id, rows): ...
     def rows(self, run_id, *, after=None, limit=None): ...
     def save_results(self, results): ...
+    def save_validation_flags(self, run_id, row_number, flags_json): ...
     def has_review_results(self, run_id): ...
     def replay(self, source, payload): ...
     def remember_progress(self, run_id, cursor, lease_until): ...
@@ -94,12 +97,12 @@ def _claim(store: WorkerRepository, readers, observed):
 def _observe_yield(store: WorkerRepository, run, clock):
     totals = store.recent_row_counts(run)
     count = store.count_rows(run["id"])
-    if totals and count < 0.30 * (sum(totals) / len(totals)):
+    if len(totals) == 5 and count * 50 < sum(totals) * 3:
         store.health_event(run["source_slug"], run["id"], "low_yield",
-                           f"The run collected {count} rows, below 30% of its recent average.", clock())
+                           f"The run collected {count} rows, below 30% of the previous five runs' average.", clock())
 
 
-def _process_saved(store: WorkerRepository, run, config, reader, clock, evaluator, batch_size):
+def _process_saved(store: WorkerRepository, run, config, reader, clock, evaluator, batch_size, timezone_name):
     run_id = run["id"]
     promote = config["phase"] == "promote"
     policy = json.loads(config["policy_json"])
@@ -108,12 +111,19 @@ def _process_saved(store: WorkerRepository, run, config, reader, clock, evaluato
             raise ValueError("The preview has no staged rows. Start a new preview.")
         records = reader.read()
         if not records:
-            raise ValueError("The saved export did not contain any records.")
+            observed = clock()
+            message = "The saved export did not contain any records."
+            with store.transaction():
+                if store.owns(run):
+                    store.health_event(run["source_slug"], run_id, "zero_records", message, observed)
+                    fail_run(store, run, message, observed=observed, retryable=False)
+            return
         with store.transaction():
             if not store.owns(run):
                 return
             store.stage(run_id, enumerate(records, 1))
     cursor = config["last_row"]
+    observed_day = business_day(clock(), timezone_name)
     while True:
         with store.transaction():
             if not store.owns(run):
@@ -131,6 +141,17 @@ def _process_saved(store: WorkerRepository, run, config, reader, clock, evaluato
             for row in rows:
                 payload = json.loads(row["payload_json"])
                 decision = store.replay(run["adapter"], payload)
+                if (run["adapter"] == "cvent" and "details" in payload
+                        and not payload.get("error") and not payload.get("duplicate")):
+                    flags = event_extraction_flags(payload["details"], payload.get("domain", ""), observed_day)
+                    flags_json = json.dumps(flags, ensure_ascii=False)
+                    if flags_json != dict(row).get("validation_flags", "[]"):
+                        store.save_validation_flags(run_id, row["row_number"], flags_json)
+                    if flags and not decision:
+                        preview = evaluator(store.intake, run["adapter"], payload, policy, promote=False)
+                        decision = preview if preview[0] == "suppressed" else (
+                            "review", "Correct or verify the flagged extraction fields before promotion.",
+                        )
                 result, detail = decision or evaluator(store.intake, run["adapter"], payload, policy, promote=promote)
                 changes.append((result, detail, run_id, row["row_number"]))
             store.save_results(changes)
@@ -259,7 +280,7 @@ def _process_file_upload(store: WorkerRepository, run, config, clock, batch_size
 
 
 def process_next(store: WorkerRepository, readers, clock, *, saved_evaluator=evaluate_saved,
-                 batch_size=SAVED_EXPORT_BATCH_SIZE, storage_errors=()):
+                 batch_size=SAVED_EXPORT_BATCH_SIZE, storage_errors=(), timezone_name="Asia/Kolkata"):
     run = _claim(store, readers, clock())
     if run is None:
         return None
@@ -275,7 +296,7 @@ def process_next(store: WorkerRepository, readers, clock, *, saved_evaluator=eva
             config = store.saved_run(run["id"])
             if config is None:
                 raise ValueError("This saved-file run predates full export staging. Start a new preview in Sources.")
-            _process_saved(store, run, config, reader, clock, saved_evaluator, batch_size)
+            _process_saved(store, run, config, reader, clock, saved_evaluator, batch_size, timezone_name)
     except (ValueError, KeyError, *retryable) as error:
         message = str(error) if isinstance(error, ValueError) else f"{type(error).__name__} while reading source data."
         with store.transaction():

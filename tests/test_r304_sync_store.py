@@ -66,23 +66,51 @@ class SyncStoreTest(unittest.TestCase):
             self.deal_acct = self.db.execute("SELECT id FROM accounts WHERE identity_key='deal-acct'").fetchone()[0]
             save_suppression_rule(self.db, "domain", "manual.example", "manual", self.admin, fixtures.NOW, source="manual")
 
+    def test_r101_hubspot_and_manual_holds_are_independent_in_both_orders(self):
+        store = SqlHubSpotSyncStore(self.db)
+        sync_hubspot_suppression(
+            store, FakeInbound(customers=["manual.example", "deal.example"]),
+            "99", clock=lambda: fixtures.NOW,
+        )
+        with transaction(self.db):
+            added = save_suppression_rule(self.db, "domain", "deal.example", "manual", self.admin, fixtures.NOW)
+            self.assertIsNotNone(added)
+            self.db.execute("UPDATE suppression SET removed_at = ? WHERE source = 'manual' AND value = 'manual.example'",
+                            (fixtures.NOW.isoformat(),))
+            store.refresh_suppressed_accounts()
+        reasons = dict(self.db.execute("SELECT id, suppress_reason FROM accounts WHERE id IN (?, ?)",
+                                       (self.manual_acct, self.deal_acct)))
+        self.assertEqual(reasons, {self.manual_acct: "customer", self.deal_acct: "manual"})
+
+        sync_hubspot_suppression(store, FakeInbound(), "99", clock=lambda: fixtures.NOW + timedelta(hours=1))
+        reasons = dict(self.db.execute("SELECT id, suppress_reason FROM accounts WHERE id IN (?, ?)",
+                                       (self.manual_acct, self.deal_acct)))
+        self.assertEqual(reasons, {self.manual_acct: None, self.deal_acct: "manual"})
+        with transaction(self.db):
+            self.db.execute("UPDATE suppression SET removed_at = ? WHERE id = ?", (fixtures.NOW.isoformat(), added))
+            store.refresh_suppressed_accounts()
+        self.assertIsNone(self.db.execute("SELECT suppress_reason FROM accounts WHERE id = ?", (self.deal_acct,)).fetchone()[0])
+
     def test_sync_adds_updates_and_removes_only_hubspot_rules_and_updates_account_flags(self):
         provider = FakeInbound(customers=["manual.example", "customer.example"], open_deals=["deal.example"])
         store = SqlHubSpotSyncStore(self.db)
         first = sync_hubspot_suppression(store, provider, "99", clock=lambda: fixtures.NOW)
-        self.assertEqual((first["status"], first["added"], first["removed"]), ("ok", 2, 0))
+        self.assertEqual((first["status"], first["added"], first["removed"]), ("ok", 3, 0))
         self.assertEqual(tuple(self.db.execute("SELECT suppressed, suppress_reason FROM accounts WHERE id=?",
                                                (self.deal_acct,)).fetchone()), (True, "open_deal"))
-        self.assertEqual(self.db.execute("SELECT source FROM suppression WHERE value='manual.example'").fetchone()[0], "manual")
+        sources = {row[0] for row in self.db.execute("SELECT source FROM suppression WHERE value='manual.example'")}
+        self.assertEqual(sources, {"manual", "hubspot"})
 
         second_provider = FakeInbound(customers=[], open_deals=[])
         second = sync_hubspot_suppression(store, second_provider, "99", clock=lambda: fixtures.NOW + timedelta(hours=1))
-        self.assertEqual((second["status"], second["removed"]), ("ok", 2))
+        self.assertEqual((second["status"], second["removed"]), ("ok", 3))
         self.assertEqual(tuple(self.db.execute("SELECT suppressed, suppress_reason FROM accounts WHERE id=?",
                                                (self.deal_acct,)).fetchone()), (False, None))
         self.assertEqual(tuple(self.db.execute("SELECT suppressed, suppress_reason FROM accounts WHERE id=?",
                                                (self.manual_acct,)).fetchone()), (True, "manual"))
-        self.assertIsNone(self.db.execute("SELECT removed_at FROM suppression WHERE value='manual.example'").fetchone()[0])
+        self.assertIsNone(self.db.execute("""
+            SELECT removed_at FROM suppression WHERE value='manual.example' AND source='manual'
+        """).fetchone()[0])
 
     def test_nightly_schedule_runs_when_due_and_retries_transient_failures(self):
         store = SqlHubSpotSyncStore(self.db)

@@ -10,7 +10,7 @@
   {% if all_open and selected_sdr is not none %}<input type="hidden" name="sdr" value="{{ selected_sdr }}">{% endif %}
 {% endmacro %}
 
-{% block title %}{{ 'Team queue' if all_open else 'Tomorrow' if bucket == 'tomorrow' else 'Today' }} | Nunify CRM{% endblock %}
+{% block title %}{{ 'Team queue' if all_open else 'Tomorrow' if bucket == 'tomorrow' else 'Today' }} | Nunify Outbound{% endblock %}
 
 {% block content %}
   <header class="page-header workflow-heading">

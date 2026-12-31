@@ -81,10 +81,10 @@ class R107ClassificationCoreTest(unittest.TestCase):
         corp_low = classify_account({"name": "Globex Corp", "domain": "globex.com"}, {})
         self.assertEqual((corp_low["organization_type"], corp_low["type_rule"], corp_low["type_confidence"],
                           corp_low["type_review_status"]), ("Corporate", "fallback:corporate", "low", "pending"))
-        corp_med = classify_account({"name": "Globex Corp", "domain": "globex.com",
+        corp_unmapped = classify_account({"name": "Globex Corp", "domain": "globex.com",
                                      "apollo_industry": "Computer Software"}, {})
-        self.assertEqual((corp_med["organization_type"], corp_med["type_rule"], corp_med["type_confidence"],
-                          corp_med["type_review_status"]), ("Corporate", "fallback:corporate", "medium", "confirmed"))
+        self.assertEqual((corp_unmapped["organization_type"], corp_unmapped["type_rule"], corp_unmapped["type_confidence"],
+                          corp_unmapped["type_review_status"]), ("Corporate", "fallback:corporate", "low", "pending"))
 
     def test_r107_2_apollo_industry_tie_breaker(self):
         nonprofit = classify_account({"name": "Civic Futures", "domain": "civicfutures.com",

@@ -4,7 +4,9 @@ import json
 import sqlite3
 
 from crm_core.campaign import EVENT_COUNTER_FIELDS, SEEDED_PLAYS
-from workflow_store import audit, is_blocked, save_suppression_rule, timestamp, transaction
+from workflow_store import (
+    audit, is_blocked, pause_restricted_campaign_members, save_suppression_rule, timestamp, transaction, utcnow,
+)
 
 
 SYSTEM_EMAIL = "sequencer-integration@nunify.invalid"
@@ -291,6 +293,7 @@ def initialize(connection):
             _migrate_campaign_members(connection)
             _migrate_task_campaign_links(connection)
             _seed_plays(connection)
+            pause_restricted_campaign_members(connection, utcnow())
     else:
         _migrate_sales_views(connection)
         _migrate_campaign_members(connection)
@@ -298,6 +301,7 @@ def initialize(connection):
             _migrate_campaigns(connection)
             _migrate_task_campaign_links(connection)
             _seed_plays(connection)
+            pause_restricted_campaign_members(connection, utcnow())
 
 
 class CampaignStore:

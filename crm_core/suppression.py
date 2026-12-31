@@ -37,7 +37,8 @@ def matching_rule(rules, account_id, account_domain, emails=(), *, aliases=()):
     identities = {str(account_id), *(str(alias_id) for alias_id, _ in aliases)}
     organization_hosts = {account_domain, *(host for _, host in aliases)} - {"", None}
     contact_hosts = {address.rpartition("@")[2] for address in contacts}
-    for rule in rules:
+    ordered_rules = iter(rules)
+    for rule in ordered_rules:
         value = rule["value"].casefold()
         if (
             (rule["kind"] == "account" and value in identities)
@@ -47,6 +48,10 @@ def matching_rule(rules, account_id, account_domain, emails=(), *, aliases=()):
                 or any(matches_domain(host, rule["value"]) for host in contact_hosts)
             ))
         ):
+            if dict(rule).get("source") == "hubspot":
+                return next((candidate for candidate in ordered_rules
+                             if candidate["kind"] == rule["kind"] and candidate["value"].casefold() == value
+                             and dict(candidate).get("source") != "hubspot"), rule)
             return rule
     return None
 

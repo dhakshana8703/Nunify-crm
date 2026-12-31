@@ -1,6 +1,6 @@
 {% extends 'base.html' %}
 {% from 'workflow_ui.html' import csrf, label with context %}
-{% block title %}Source review record - Nunify CRM{% endblock %}
+{% block title %}Source review record - Nunify Outbound{% endblock %}
 
 {% block content %}
 <header class="page-header">
@@ -13,6 +13,14 @@
   <header class="panel-header"><h2 id="staged-evidence-heading">Staged evidence</h2></header>
   <div class="workflow-panel-body">
     <p>{{ row.detail or 'Further evidence is needed.' }}</p>
+    {% if extraction_flags %}
+      <h3>Extraction flags</h3>
+      <ul>
+        {% for flag in extraction_flags %}
+          <li><strong>{{ label(flag.rule) }}</strong> - {{ label(flag.field) }}: {{ flag.value or 'Blank' }}. {{ flag.suggestion }}</li>
+        {% endfor %}
+      </ul>
+    {% endif %}
     <dl class="evidence-list">
       <dt>Source ID</dt><dd>{{ row.source_id or 'Unavailable' }}</dd>
       <dt>Organization</dt><dd>{{ organizer or 'Unavailable' }}</dd>
@@ -65,6 +73,10 @@
             </select></label>
             <label>Organization evidence URL<input name="evidence_url" type="url" required maxlength="500" placeholder="https://organization.example/event"></label>
             <label>Corrected organization name<input name="corrected_name" maxlength="200" placeholder="If the captured name differs"></label>
+            {% if extraction_flags %}
+              <label>Corrected start date<input name="start_date" type="date"></label>
+              <label>Corrected end date<input name="end_date" type="date"></label>
+            {% endif %}
             <label>Reason<input name="reason" required maxlength="500"></label>
             <button class="button button-primary" type="submit" name="decision" value="linked">Confirm account link</button>
           </form>
@@ -80,6 +92,10 @@
               <input type="hidden" name="version" value="{{ version }}">
               <label>Organization name<input name="new_name" required maxlength="200" value="{{ organizer if organizer and (' ' in organizer or organizer|length <= 15) else '' }}" placeholder="Verified company name"></label>
               <label>Organization domain<input name="new_domain" required maxlength="200" value="{{ host or candidate_domain }}" placeholder="organization.example"></label>
+              {% if extraction_flags %}
+                <label>Corrected start date<input name="start_date" type="date"></label>
+                <label>Corrected end date<input name="end_date" type="date"></label>
+              {% endif %}
               <label>Organization type<select name="organization_type">
                 {% for kind in organization_types %}<option value="{{ kind }}"{% if kind == 'Unknown' %} selected{% endif %}>{{ kind }}</option>{% endfor %}
               </select></label>

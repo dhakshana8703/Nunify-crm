@@ -96,21 +96,28 @@ class SourceStore:
         return None
 
     def save_record(self, source, row, account_id, details):
-        first_seen = timestamp() if account_id is not None else None
+        observed_at = timestamp() if account_id is not None else None
         changed = self.connection.execute("""
             INSERT INTO source_records
-              (source, source_id, source_url, source_file, account_id, review_reason, details_json, raw_json, first_seen_at)
-            VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?)
+              (source, source_id, source_url, source_file, account_id, review_reason,
+               details_json, raw_json, first_seen_at, last_seen_at)
+            VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)
             ON CONFLICT (source, source_id) DO UPDATE SET
                 source_url = excluded.source_url, source_file = excluded.source_file,
-                details_json = excluded.details_json, raw_json = excluded.raw_json
+                details_json = excluded.details_json, raw_json = excluded.raw_json,
+                last_seen_at = excluded.last_seen_at
             WHERE source_records.source_url <> excluded.source_url
                OR source_records.source_file <> excluded.source_file
                OR source_records.details_json <> excluded.details_json
                OR source_records.raw_json <> excluded.raw_json
         """, (source, row["source_id"], row["source_url"], row["source_file"], account_id,
               json.dumps(details, sort_keys=True, ensure_ascii=False),
-              json.dumps(row["raw"], sort_keys=True, ensure_ascii=False), first_seen))
+              json.dumps(row["raw"], sort_keys=True, ensure_ascii=False), observed_at, observed_at))
+        if not changed.rowcount and observed_at is not None:
+            self.connection.execute("""
+                UPDATE source_records SET last_seen_at = ? WHERE source = ? AND source_id = ?
+                  AND (last_seen_at IS NULL OR last_seen_at < ?)
+            """, (observed_at, source, row["source_id"], observed_at))
         if account_id is not None:
             type_changed = self._apply_classification(account_id, source)
             if changed.rowcount or type_changed:
@@ -274,7 +281,7 @@ class FileUploadPreviewStore(SourceStore):
 
 
 def account_sources(connection, account_ids=None):
-    """Return distinct registered sources with earliest recorded first-seen timestamp per account."""
+    """Return registered sources with recorded first and latest observations per account."""
     account_filter = ""
     parameters = ()
     if account_ids is not None:
@@ -285,13 +292,15 @@ def account_sources(connection, account_ids=None):
         account_filter = f"WHERE evidence.account_id IN ({placeholders})"
     rows = connection.execute(f"""
         WITH linked_sources AS (
-            SELECT account_id, source AS slug, first_seen_at FROM source_records WHERE account_id IS NOT NULL
+            SELECT account_id, source AS slug, first_seen_at, COALESCE(last_seen_at, first_seen_at) AS last_seen_at
+            FROM source_records WHERE account_id IS NOT NULL
             UNION ALL
-            SELECT account_id, source_slug AS slug, first_seen_at FROM imported_source_evidence
+            SELECT account_id, source_slug AS slug, first_seen_at, observed_at AS last_seen_at FROM imported_source_evidence
             UNION ALL
-            SELECT account_id, source_slug AS slug, observed_at AS first_seen_at FROM account_sources
+            SELECT account_id, source_slug AS slug, observed_at AS first_seen_at, observed_at AS last_seen_at FROM account_sources
         )
-        SELECT evidence.account_id, source.slug, source.name, MIN(evidence.first_seen_at) AS first_seen_at
+        SELECT evidence.account_id, source.slug, source.name,
+               MIN(evidence.first_seen_at) AS first_seen_at, MAX(evidence.last_seen_at) AS last_seen_at
         FROM linked_sources evidence
         JOIN ingest_sources source ON source.slug = evidence.slug
         {account_filter}

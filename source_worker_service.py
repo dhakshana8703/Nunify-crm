@@ -1,5 +1,6 @@
 """Compose configured file readers with the SQL source worker adapter."""
 
+import os
 import sqlite3
 from functools import partial
 
@@ -20,4 +21,5 @@ def work_one(connection, *, cvent_dir=CVENT_DIR, directory_dir=DIRECTORY_DIR, co
         for slug, connector in connectors.items()
     }
     return process_next(SourceWorkerStore(connection), readers, clock, saved_evaluator=saved_evaluator,
-                        batch_size=batch_size, storage_errors=(sqlite3.Error,))
+                        batch_size=batch_size, storage_errors=(sqlite3.Error,),
+                        timezone_name=os.environ.get("CRM_BUSINESS_TIMEZONE", "Asia/Kolkata"))

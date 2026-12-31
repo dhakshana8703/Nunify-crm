@@ -5,7 +5,9 @@ import sqlite3
 
 from crm_core.contacts import DUPLICATE_CONTACT_MESSAGE, ContactConflict
 from legacy_contact_store import evidence_for_account
-from workflow_store import active_coverage, audit, save_suppression_rule, suppression_reason, timestamp
+from workflow_store import (
+    active_coverage, audit, pause_restricted_campaign_members, save_suppression_rule, suppression_reason, timestamp,
+)
 
 
 class SqlWorkStore:
@@ -54,7 +56,9 @@ class SqlWorkStore:
 
     def task(self, task_id):
         return self.connection.execute("""
-            SELECT t.* FROM tasks t LEFT JOIN people p ON p.id = t.person_id
+            SELECT t.*, m.status AS campaign_member_status FROM tasks t
+            LEFT JOIN people p ON p.id = t.person_id
+            LEFT JOIN campaign_members m ON m.id = t.campaign_member_id
             WHERE t.id = ? AND p.deleted_at IS NULL
         """, (task_id,)).fetchone()
 
@@ -129,6 +133,8 @@ class SqlWorkStore:
             note = "Marked do not contact" if status == "do_not_contact" else ""
             save_suppression_rule(self.connection, "email", contact["email"], reason, actor_id, occurred_at,
                                   source="outreach", reason_note=note)
+        if blocked:
+            pause_restricted_campaign_members(self.connection, occurred_at, actor_id=actor_id, person_id=person_id)
         details = {"person_id": person_id, "previous_status": previous, "status": outreach_status}
         if status == "do_not_contact":
             details["operation"] = "do_not_contact"
@@ -136,8 +142,9 @@ class SqlWorkStore:
 
     def due_tasks(self, account_id, cutoff):
         return self.connection.execute("""
-            SELECT t.*, p.name AS contact_name FROM tasks t
+            SELECT t.*, p.name AS contact_name, m.status AS campaign_member_status FROM tasks t
             LEFT JOIN people p ON p.id = t.person_id AND p.account_id = t.account_id AND p.deleted_at IS NULL
+            LEFT JOIN campaign_members m ON m.id = t.campaign_member_id
             WHERE t.account_id = ? AND t.status IN ('open', 'snoozed') AND t.due_on <= ?
         """, (account_id, cutoff.isoformat())).fetchall()
 
@@ -146,8 +153,9 @@ class SqlWorkStore:
         parameters = (owner_id,) if owner_id is not None else ()
         return self.connection.execute(f"""
             SELECT t.id, t.account_id, t.person_id, t.owner_id, t.activity_id, t.title, t.kind, t.note, t.due_on, t.status,
-                   u.name AS owner_name
+                   u.name AS owner_name, m.status AS campaign_member_status
             FROM tasks t JOIN users u ON u.id = t.owner_id
+            LEFT JOIN campaign_members m ON m.id = t.campaign_member_id
             WHERE u.role = 'sdr' AND t.status IN ('open', 'snoozed'){owner_filter}
             ORDER BY t.due_on, t.id
         """, parameters).fetchall()
@@ -256,13 +264,18 @@ class SqlWorkStore:
             SELECT t.*, u.name AS owner_name, p.name AS contact_name
             FROM tasks t JOIN users u ON u.id = t.owner_id
             LEFT JOIN people p ON p.id = t.person_id
-            WHERE t.account_id = ? AND (p.deleted_at IS NULL OR t.status = 'done') ORDER BY t.due_on, t.id
+            LEFT JOIN campaign_members m ON m.id = t.campaign_member_id
+            WHERE t.account_id = ? AND (p.deleted_at IS NULL OR t.status = 'done')
+              AND (t.campaign_member_id IS NULL OR m.status = 'active' OR t.status = 'done')
+            ORDER BY t.due_on, t.id
         """, (account_id,)).fetchall()
 
     def contact_tasks(self, account_id, person_id):
         return self.connection.execute("""
             SELECT t.*, u.name AS owner_name FROM tasks t JOIN users u ON u.id = t.owner_id
+            LEFT JOIN campaign_members m ON m.id = t.campaign_member_id
             WHERE t.account_id = ? AND t.person_id = ? AND t.status IN ('open', 'snoozed')
+              AND (t.campaign_member_id IS NULL OR m.status = 'active')
             ORDER BY t.due_on, t.id
         """, (account_id, person_id)).fetchall()
 

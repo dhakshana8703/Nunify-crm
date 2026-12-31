@@ -188,7 +188,7 @@ class SourceWorkerStore:
         _stage(self.connection, run_id, rows)
 
     def rows(self, run_id, *, after=None, limit=None):
-        query = "SELECT row_number, payload_json FROM source_run_rows WHERE run_id = ?"
+        query = "SELECT row_number, payload_json, validation_flags FROM source_run_rows WHERE run_id = ?"
         params = (run_id,)
         if after is not None:
             query += " AND row_number > ?"
@@ -203,6 +203,11 @@ class SourceWorkerStore:
         self.connection.executemany("""
             UPDATE source_run_rows SET result = ?, detail = ? WHERE run_id = ? AND row_number = ?
         """, results)
+
+    def save_validation_flags(self, run_id, row_number, flags_json):
+        self.connection.execute("""
+            UPDATE source_run_rows SET validation_flags = ? WHERE run_id = ? AND row_number = ?
+        """, (flags_json, run_id, row_number))
 
     def has_review_results(self, run_id):
         return self.connection.execute("""

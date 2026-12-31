@@ -102,9 +102,14 @@ def merged_persona_tiers(raw=None):
     return merged
 
 
+def _persona_type(org_type):
+    key = (org_type or "").strip().casefold()
+    return "corporate" if key in {"", "unknown"} else key
+
+
 def ordered_persona_titles(config, org_type):
     tiers = merged_persona_tiers((config or {}).get("persona_tiers"))
-    key = (org_type or "").strip().casefold()
+    key = _persona_type(org_type)
     entry = tiers[key] if key in tiers else tiers["other"]
     p1 = tuple(entry["P1"])
     p2 = tuple(entry["P2"])
@@ -1070,7 +1075,7 @@ def enrich_next(store: GrowthStore, provider: EnrichmentProvider, *, clock, job_
             store.hold_credit_job(job_id, "Account is no longer qualified for enrichment.")
             return job_id
         titles = config["persona_titles"]
-        organization_type = job["organization_type"].casefold()
+        organization_type = _persona_type(job["organization_type"])
         persona = organization_type if organization_type in titles else "other"
         job["title"] = titles[persona]
         if live and not person_id:

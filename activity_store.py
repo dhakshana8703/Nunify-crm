@@ -2,7 +2,7 @@
 
 from crm_core.activity import ActivityChange
 from crm_core.task_fields import activity_task_kind, task_due_at
-from workflow_store import save_suppression_rule, suppression_reason, timestamp
+from workflow_store import pause_restricted_campaign_members, save_suppression_rule, suppression_reason, timestamp
 
 
 class SqlActivityStore:
@@ -52,12 +52,18 @@ class SqlActivityStore:
         if change.opt_out_email:
             save_suppression_rule(self.connection, "email", change.opt_out_email, "opt_out", data.actor_id,
                                      change.saved_at, source="outreach")
+        if change.do_not_contact and change.person_id is not None:
+            pause_restricted_campaign_members(self.connection, change.saved_at, actor_id=data.actor_id,
+                                              person_id=change.person_id)
         if change.stage:
             self.connection.execute("UPDATE account_work SET stage = ? WHERE account_id = ?",
                                     (change.stage, change.account_id))
-        if change.complete_task_id is not None:
+        if change.complete_task_id is not None and not self.restriction_for(change.account_id, change.person_id):
             self.connection.execute("""
                 UPDATE tasks SET status = 'done', completed_at = ?
                 WHERE id = ? AND account_id = ? AND status != 'done'
                   AND (person_id IS NULL OR person_id = ?)
+                  AND (campaign_member_id IS NULL OR EXISTS (
+                      SELECT 1 FROM campaign_members m WHERE m.id = tasks.campaign_member_id AND m.status = 'active'
+                  ))
             """, (created_at, change.complete_task_id, change.account_id, change.person_id))

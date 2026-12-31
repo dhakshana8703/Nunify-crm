@@ -68,6 +68,10 @@ class ApolloUiTest(unittest.TestCase):
     def test_saved_candidates_at_50_can_be_unlocked_individually_without_search(self):
         self.app.config["APOLLO_ALLOW_PAID"] = True
         with closing(connect(self.database)) as db, transaction(db):
+            settings = SqlGrowthStore(db)
+            rules = settings.rules()
+            rules["scoring_enabled"] = True
+            settings.save_rules(rules)
             target = self.qualified(db, "saved-members")
             db.execute("UPDATE qualifications SET score = 50 WHERE account_id = ?", (target,))
             people = [self.imported_candidate(db, target, f"saved-{i}", name, "team.saved-members.example")
@@ -296,13 +300,14 @@ class ApolloUiTest(unittest.TestCase):
             self.assertEqual([row["role"] for row in roles], ["admin", "sdr"])
             self.assertEqual(db.execute("SELECT count(*) FROM credit_ledger").fetchone()[0], 0)
 
-    def test_unknown_type_search_uses_multiple_event_leadership_titles(self):
+    def test_unknown_type_search_uses_multiple_corporate_titles(self):
         with closing(connect(self.database)) as db, transaction(db):
             account_id = self.qualified(db, "unknown-type-search")
         self.assertEqual(self.submit(self.login("riya"), account_id).status_code, 303)
         self.provider.assert_called_once()
         titles = set(self.provider.call_args.args[0]["titles"])
-        self.assertTrue({"Head of Events", "Event Director"} <= titles)
+        self.assertTrue({"CMO", "Head of Events", "Head of Field Marketing"} <= titles)
+        self.assertNotIn("Event Lead", titles)
 
     def test_stale_empty_result_cannot_repeat_newer_empty_search(self):
         with closing(connect(self.database)) as db, transaction(db):

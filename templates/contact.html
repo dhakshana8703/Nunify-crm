@@ -1,7 +1,7 @@
 {% extends 'base.html' %}
 {% from 'workflow_ui.html' import csrf, label, outreach_badges, overdue_badge, task_details, task_form with context %}
 
-{% block title %}{{ 'Suppressed contact' if blocked else contact.name }} | Nunify CRM{% endblock %}
+{% block title %}{{ 'Suppressed contact' if blocked else contact.name }} | Nunify Outbound{% endblock %}
 
 {% block content %}
   <header class="page-header">

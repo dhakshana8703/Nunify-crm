@@ -1,11 +1,11 @@
 {% extends 'base.html' %}
 {% from 'workflow_ui.html' import csrf, label, page_size, page_links with context %}
 
-{% block title %}Campaigns | Nunify CRM{% endblock %}
+{% block title %}Campaigns | Nunify Outbound{% endblock %}
 {% block content %}
   <header class="page-header">
     <h1>Campaigns and plays</h1>
-    <p>Membership is saved locally in Nunify CRM.{% if not sequencer_connected %} Live sequencer connection pending.{% endif %}</p>
+    <p>Membership is saved locally in Nunify Outbound.{% if not sequencer_connected %} Live sequencer connection pending.{% endif %}</p>
   </header>
   {% if current_user.role in ('admin', 'manager') %}
     <div class="source-grid workflow-section">

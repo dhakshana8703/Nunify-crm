@@ -22,6 +22,6 @@ Goutham's [R3-04 story](stories/05_R3_hubspot_handoff.md#r3-04-inbound-sync---su
 ## Recorded engineering decisions
 
 - **Default nightly schedule**: daily at `02:00` in `UTC` using `source_schedule.calendar_schedule("daily", "UTC", "02:00", None)` and `next_calendar_run`, with up to 3 attempts on failure (`RETRY_DELAYS = (60, 300)` seconds).
-- **Precedence & source safety**: `customer` overrides `open_deal` for the same domain when both exist in HubSpot; non-HubSpot active rules (`manual`, `csv`, `seed`, `outreach`, `sequencer`, `legacy`) take precedence over `source = 'hubspot'` for the same `(kind, value)` key so HubSpot churn/close-lost never erases manual or seeded blocks.
+- **Precedence and source safety**: `customer` takes precedence over `open_deal` within HubSpot. Local and HubSpot rules have independent protection owners for the same `(kind, value)`. The local reason is shown when both exact keys are active. Removing either rule leaves the other effective. Older rule IDs and history survive migration.
 - **Audit actor rule**: manual Admin **Sync now** writes an `audit_events` / `audit_log` entry (`hubspot_suppression_synced`) under the Admin's `actor_id`; unattended worker syncs record their run outcome, timestamps, and counts in `hubspot_suppression_sync` without inventing a synthetic user actor.
 - **Local verification boundary**: Automated and browser tests use offline `HubSpotInboundProvider` doubles and synthetic domains; live developer-portal (`248280177`) sync verification requires explicit operator credentials and target confirmation.

@@ -8,6 +8,7 @@ from datetime import date as calendar_date
 from pathlib import Path
 from urllib.parse import unquote
 
+from crm_core.extraction_validation import MAX_EVENT_DURATION_DAYS
 from organization_identity import (
     domain_family as _domain_family,
     is_platform_domain as _platform,
@@ -32,7 +33,6 @@ EVENT_SUBDOMAINS = {
     "conference", "attend", "alumni-events", "oee-events",
 }
 SHARED_ROOTS = {"co.uk", "org.uk", "gov.uk", "com.au", "org.au", "gov.au", "co.nz", "ca.gov"}
-MAX_EVENT_DURATION_DAYS = 14  # R1-04 date review criterion.
 
 
 def _legacy_domain(host):
@@ -153,8 +153,10 @@ def load_rows(directory):
     directory = Path(directory)
     with (directory / FILE_NAME).open(encoding="utf-8-sig") as stream:
         raw = json.load(stream)
-    if not isinstance(raw, list) or not raw:
-        raise ValueError("The saved Cvent export must contain a nonempty JSON list.")
+    if not isinstance(raw, list):
+        raise ValueError("The saved Cvent export must contain a JSON list.")
+    if not raw:
+        return []
     known = defaultdict(set)
     for host, name in _known_domains(directory).items():
         host = _host(host)

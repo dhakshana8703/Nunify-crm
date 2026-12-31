@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS source_run_rows (
     run_id INTEGER NOT NULL REFERENCES source_runs(id),
     row_number INTEGER NOT NULL,
     payload_json TEXT NOT NULL,
+    validation_flags TEXT NOT NULL DEFAULT '[]',
     result TEXT NOT NULL DEFAULT 'staged'
         CHECK (result IN ('staged', 'imported', 'unchanged', 'review', 'suppressed', 'invalid')),
     detail TEXT,
@@ -124,6 +125,9 @@ def initialize(connection):
             connection.execute("ALTER TABLE source_runs ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0")
         if "retry_after" not in columns:
             connection.execute("ALTER TABLE source_runs ADD COLUMN retry_after TEXT")
+        row_columns = {row[1] for row in connection.execute("PRAGMA table_info(source_run_rows)")}
+        if "validation_flags" not in row_columns:
+            connection.execute("ALTER TABLE source_run_rows ADD COLUMN validation_flags TEXT NOT NULL DEFAULT '[]'")
         evidence_columns = {row[1] for row in connection.execute("PRAGMA table_info(imported_source_evidence)")}
         if "first_seen_at" not in evidence_columns:
             connection.execute("ALTER TABLE imported_source_evidence ADD COLUMN first_seen_at TEXT")

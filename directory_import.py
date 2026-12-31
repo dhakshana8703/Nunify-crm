@@ -59,8 +59,8 @@ def load_rows(directory_dir):
     """Read the local export and retain the selected original listing values."""
     with (Path(directory_dir) / FILE_NAME).open(encoding="utf-8-sig") as stream:
         data = json.load(stream)
-    if not isinstance(data, list) or not data:
-        raise ValueError("The saved directory export must contain a nonempty JSON list.")
+    if not isinstance(data, list):
+        raise ValueError("The saved directory export must contain a JSON list.")
     records = [_record(row) for row in data]
     ids = Counter(row["source_id"] for row in records if row["source_id"])
     names_by_root = defaultdict(list)

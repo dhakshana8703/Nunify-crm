@@ -6,7 +6,7 @@ from typing import Protocol
 from crm_core.activity import DEFAULT_FOLLOW_UP_TITLE, DEFAULT_PERSON_FOLLOW_UP_PREFIX, REPLIES
 from crm_core.calendar_dates import offset_months
 from crm_core.task_fields import task_due_at, task_is_overdue
-from crm_core.tasks import account_date, can_manage_task
+from crm_core.tasks import account_date, campaign_task_on_hold, can_manage_task
 
 
 class AgendaStore(Protocol):
@@ -28,7 +28,7 @@ def open_followups(store: AgendaStore, accounts, owner_id, actor_timezone, curre
     rows = []
     for task in store.open_tasks(owner_id):
         account = accounts_by_id.get(task["account_id"])
-        if account is None or store.restriction_for(task["account_id"], task["person_id"]):
+        if account is None or campaign_task_on_hold(task) or store.restriction_for(task["account_id"], task["person_id"]):
             continue
         local_day = account_date(account, actor_timezone, current_time)
         rows.append(_task_row(task, account, local_day, reason="Follow-up"))
@@ -63,7 +63,8 @@ def delegated_followups(store: AgendaStore, tasks, accounts, bucket, actor_timez
     rows = []
     for task in tasks:
         account = accounts.get(task["account_id"])
-        if account is None or not account["owner_id"] or store.restriction_for(account["id"], task["person_id"]):
+        if (account is None or not account["owner_id"] or campaign_task_on_hold(task)
+                or store.restriction_for(account["id"], task["person_id"])):
             continue
         local_day = account_date(account, actor_timezone, current_time)
         if _visible_due(task, local_day, bucket):
@@ -107,7 +108,7 @@ def queue_items(store: AgendaStore, accounts, bucket, day, actor_timezone, curre
                 ))
                 if not grant or datetime.fromisoformat(grant["ends_at"]) <= day_starts_at:
                     continue
-            if store.restriction_for(account_id, task["person_id"]):
+            if campaign_task_on_hold(task) or store.restriction_for(account_id, task["person_id"]):
                 continue
             rows.append(_task_row(task, account, local_day))
         if bucket == "tomorrow" or not account["owner_id"]:

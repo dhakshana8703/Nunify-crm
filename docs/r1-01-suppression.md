@@ -39,6 +39,7 @@ When importing saved contacts, evaluate domain rules against the original hostna
 
 Hosted migration, live provider proof, and rollout remain separate checks.
 
-## Remaining verification from the two-source review
+## Post-enrollment suppression
 
-- New campaign enrollment checks suppression. Adding a suppression rule after enrollment leaves the local membership status Active. The live sequencer pre-send check remains unverified.
+- Applying an effective restriction pauses matching local campaign memberships. Previously generated tasks stay in history and cannot advance the paused membership. Removing a rule restores eligibility only. Campaign reactivation requires an explicit action and a current permission and suppression check.
+- The December missed-items report recorded the pre-fix Active membership. The implementation tracker records the regression and later verification. External membership identity, provider stop delivery and queued-send prevention require separate acceptance.

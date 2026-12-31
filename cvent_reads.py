@@ -65,7 +65,6 @@ def get_all_cvent_events(
     if scoped_ids is not None:
         conditions.append("company_id IN (SELECT value FROM json_each(:scoped_ids))")
         params["scoped_ids"] = json.dumps(scoped_ids)
-
     where = f"WHERE {' AND '.join(conditions)}"
     total = connection.execute(f"SELECT COUNT(*) FROM cvent_read e {where}", params).fetchone()[0]
     if page is not None:
@@ -79,6 +78,41 @@ def get_all_cvent_events(
         f"SELECT e.* FROM cvent_read e {where} ORDER BY {order_by} LIMIT :limit OFFSET :offset", params,
     )
     return {"events": [_event_dict(row) for row in rows], "total": total, "limit": limit, "offset": offset}
+
+
+def workspace_events(connection, account_ids, today, *, past, page, limit=25):
+    """List dated, linked events, with at most one visible organization per event."""
+    query = f"""
+        WITH scope(account_id) AS (SELECT value FROM json_each(:accounts)),
+        linked AS (
+            SELECT e.id, e.name AS event_name, e.start_date AS start_date_iso,
+                   a.id AS company_id, a.name AS company_name,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY e.id ORDER BY CASE WHEN eo.role = 'host' THEN 0 ELSE 1 END, a.id
+                   ) AS rank
+            FROM events e JOIN event_orgs eo ON eo.event_id = e.id
+            JOIN scope s ON s.account_id = eo.account_id JOIN accounts a ON a.id = s.account_id
+        ), combined AS (
+            SELECT e.id, 'cvent' AS origin, e.event_name, e.start_date_iso, e.company_id, e.company_name
+            FROM cvent_read e JOIN scope s ON s.account_id = e.company_id WHERE {SAVED_CVENT_EVENT}
+            UNION ALL
+            SELECT id, 'linked', event_name, start_date_iso, company_id, company_name FROM linked WHERE rank = 1
+        )
+        SELECT {{fields}} FROM combined
+        WHERE {{window}}
+    """
+    window = "start_date_iso < :today AND start_date_iso <> ''" if past else "start_date_iso >= :today"
+    params = {"accounts": json.dumps(list(account_ids)), "today": today}
+    total = connection.execute(query.format(fields="COUNT(*)", window=window), params).fetchone()[0]
+    pages = max(1, (total + limit - 1) // limit)
+    page = min(max(1, page), pages)
+    params.update(limit=limit, offset=(page - 1) * limit)
+    direction = "DESC" if past else "ASC"
+    rows = connection.execute(
+        query.format(fields="*", window=window) +
+        f" ORDER BY start_date_iso {direction}, origin, id LIMIT :limit OFFSET :offset", params,
+    ).fetchall()
+    return {"events": rows, "page": page, "pages": pages}
 
 
 def get_cvent_event_by_id(connection, event_id):

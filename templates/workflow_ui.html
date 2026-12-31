@@ -41,6 +41,9 @@
             {% else %}
               <small class="source-first-seen">First seen unavailable</small>
             {% endif %}
+            {% if source.last_seen_at and source.last_seen_at != source.first_seen_at %}
+              <small class="source-first-seen">Last seen <time datetime="{{ source.last_seen_at }}">{{ (source.last_seen_at|string)[:10] }}</time></small>
+            {% endif %}
           {% endif %}
         </li>
       {% endfor %}

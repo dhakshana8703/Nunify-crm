@@ -1,7 +1,7 @@
 {% extends 'base.html' %}
 {% from 'workflow_ui.html' import csrf, page_size, page_links, label with context %}
 
-{% block title %}Assignments | Nunify CRM{% endblock %}
+{% block title %}Accounts | Nunify Outbound{% endblock %}
 
 {% block content %}
   {% if allocation is defined %}
@@ -45,7 +45,7 @@
     </section>
   {% else %}
   <header class="page-header workflow-heading">
-    <h1>Assignments</h1>
+    <h1>Accounts</h1>
     <a class="button" href="{{ url_for('workflow.account_requests') }}">Account requests ({{ account_request_count }})</a>
   </header>
   <div class="assignment-layout">
@@ -231,6 +231,9 @@
             <div><dt>Fit score</dt><dd>{% if item.fit_score is not none %}{{ item.fit_score }}{% if scoring_enabled is defined and not scoring_enabled %} <small class="assignment-score-note">(paused)</small>{% endif %}{% else %}<span class="is-empty">-</span>{% endif %}</dd></div>
             <div><dt>Source</dt><dd>{% if item.evidence_labels %}<span class="assignment-sources">{% for src in item.evidence_labels %}<span class="assignment-source-pill" title="{{ src }}">{{ 'Directory' if src == 'Directory of Associations' else src }}</span>{% endfor %}</span>{% else %}<span class="is-empty">-</span>{% endif %}</dd></div>
             <div><dt>Next event</dt><dd>{% if item.next_event %}<time datetime="{{ item.next_event }}">{{ item.next_event }}</time>{% else %}<span class="is-empty">-</span>{% endif %}</dd></div>
+            <div><dt>Events per year</dt><dd>{{ item.events_per_year if item.events_per_year is not none else '-' }}</dd></div>
+            <div><dt>Members</dt><dd>{{ item.members if item.members is not none else '-' }}</dd></div>
+            <div><dt>Leads unlocked / total</dt><dd>{% if item.blocked %}-{% else %}{{ item.lead_unlocked }} / {{ item.lead_total }}{% endif %}</dd></div>
           </dl>
         </li>
       {% else %}

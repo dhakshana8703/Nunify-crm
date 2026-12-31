@@ -101,6 +101,70 @@ class SourceConnectorLifecycleTest(unittest.TestCase):
     def assert_worked(self, connectors, run_path):
         self.assertEqual(self.work(connectors), int(run_path.rsplit("/", 1)[1]))
 
+    def test_r104_worker_records_flags_and_review_revalidates_corrected_dates(self):
+        path = self.folder / "master_cvent_events.json"
+        fixtures = json.loads(path.read_text(encoding="utf-8"))
+        fixtures[0]["end_date"] = "2032-01-14"
+        path.write_text(json.dumps(fixtures), encoding="utf-8")
+        app = self.start_app("cvent")
+        admin = self.sign_in(app, "admin")
+        run = self.run_path(self.post(admin, "/sources/cvent/queue"))
+        self.assert_worked("cvent", run)
+        run_id = int(run.rsplit("/", 1)[1])
+        result, flags, original = self.query("""
+            SELECT result, validation_flags, payload_json FROM source_run_rows WHERE run_id = ? AND row_number = 1
+        """, run_id)[0]
+        self.assertEqual(result, "review")
+        self.assertEqual({flag["rule"] for flag in json.loads(flags)}, {"event_duration", "event_future_date"})
+        review_path = f"/source-review/{run_id}/1"
+        page = admin.get(review_path)
+        self.assertIn(b"2032-01-14", page.data)
+        form = RenderedForm(review_path)
+        form.feed(page.get_data(as_text=True))
+        values = {
+            **form.hidden, "decision": "created", "reason": "Verified the original event page.",
+            "new_name": "Example Trade Association", "new_domain": "trade.example",
+            "evidence_url": "https://trade.example/events",
+        }
+        self.assertEqual(self.post(admin, review_path, **values).status_code, 409)
+        self.assertEqual(self.post(admin, review_path, **values, end_date="2027-01-15").status_code, 303)
+        self.assertEqual(self.query("SELECT end_date FROM cvent_read WHERE source_id = ?", self.event_id),
+                         [("2027-01-15",)])
+        self.assertEqual(self.query("SELECT payload_json FROM source_run_rows WHERE run_id = ? AND row_number = 1",
+                                    run_id), [(original,)])
+        self.run_path(self.post(admin, run + "/queue"))
+        self.assert_worked("cvent", run)
+        self.assertEqual(self.query("SELECT end_date FROM cvent_read WHERE source_id = ?", self.event_id),
+                         [("2027-01-15",)])
+
+    def test_r113_empty_saved_source_emits_a_distinct_zero_record_alert(self):
+        (self.folder / "master_cvent_events.json").write_text("[]", encoding="utf-8")
+        app = self.start_app("cvent")
+        admin = self.sign_in(app, "admin")
+        run = self.run_path(self.post(admin, "/sources/cvent/queue"))
+        self.assert_worked("cvent", run)
+        run_id = int(run.rsplit("/", 1)[1])
+        self.assertEqual(self.query("SELECT kind FROM source_health_events WHERE run_id = ? ORDER BY kind", run_id),
+                         [("failed",), ("zero_records",)])
+
+    def test_r113_low_yield_uses_five_prior_runs_and_exact_threshold(self):
+        from unittest.mock import Mock
+        from crm_core.source_worker import _observe_yield
+
+        store = Mock()
+        run = {"id": 1, "source_slug": "cvent"}
+        store.count_rows.return_value = 29
+        store.recent_row_counts.return_value = [100] * 4
+        _observe_yield(store, run, lambda: self.clock)
+        store.health_event.assert_not_called()
+        store.recent_row_counts.return_value = [100] * 5
+        store.count_rows.return_value = 30
+        _observe_yield(store, run, lambda: self.clock)
+        store.health_event.assert_not_called()
+        store.count_rows.return_value = 29
+        _observe_yield(store, run, lambda: self.clock)
+        self.assertEqual(store.health_event.call_args.args[:3], ("cvent", 1, "low_yield"))
+
     def test_saved_connector_only_needs_to_read_rows(self):
         app = self.start_app("cvent")
         built_in = app.config["SOURCE_CONNECTORS"]["cvent"].adapter

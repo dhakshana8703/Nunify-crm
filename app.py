@@ -41,7 +41,7 @@ from crm_store import (
     configured_database, connect, directory_listings, has_accounts, initialize, record_evidence, unlinked_source_count,
 )
 from account_redirects import canonical_account_id
-from cvent_reads import get_all_cvent_events, get_cvent_event_by_id
+from cvent_reads import get_all_cvent_events, get_cvent_event_by_id, workspace_events
 from legacy_contact_store import evidence_for_account as cvent_contact_evidence, initialize_cvent_evidence
 from source_connectors import configured_saved_exports
 
@@ -240,6 +240,20 @@ def create_app(database_path=None, *, demo=False):
             search=search, host_filter=status, sort=sort, page_size=page_size,
             page=page, pages=pages, total=total,
         )
+
+    @app.get("/events")
+    def events():
+        if g.crm_user["role"] == "ae":
+            abort(403)
+        when = request.args.get("when", "upcoming")
+        if when not in {"upcoming", "past"}:
+            abort(400, "Choose Upcoming or Past.")
+        scope = [account["id"] for account in workflow_web.readable_accounts()]
+        data = workspace_events(
+            db(), scope, workflow_web.user_day().isoformat(), past=when == "past",
+            page=request.args.get("page", 1, type=int),
+        )
+        return render_template("events.html", when=when, **data)
 
     @app.get("/api/events")
     def api_get_events():
