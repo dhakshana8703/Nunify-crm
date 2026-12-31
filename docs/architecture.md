@@ -179,6 +179,8 @@
 
 Qualified threshold: 40. Enrich automatically at 60+; 40-59 on admin approval.
 
+> **Subsequent implementation note (2026-12-30):** Commits `a540144`, `590af02`, and `d2b39eb` added a workspace-wide `scoring_enabled` toggle (default `False` / paused) without altering the original weights or thresholds above. See [adr-scoring-policy.md](adr-scoring-policy.md) and [scoring-policy-investigation.md](scoring-policy-investigation.md) for current ON/OFF behavior, approval status, and open questions for product-owner ratification.
+
 ### 4.5 Plays (saved views that drive campaigns)
 
 | Play | Filter | Message angle |
