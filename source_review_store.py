@@ -161,6 +161,35 @@ class ReviewStore:
             WHERE d.decision_key = ? AND d.state IN ('excluded', 'linked')
         """, (source, source_id, f"{source}:{source_id}")).fetchone()
 
+    def linked_record(self, source, source_id):
+        row = self.connection.execute(
+            "SELECT account_id, details_json FROM source_records WHERE source = ? AND source_id = ?",
+            (source, source_id),
+        ).fetchone()
+        if row is None or row["account_id"] is None:
+            return None
+        return {"account_id": row["account_id"], "details": json.loads(row["details_json"] or "{}")}
+
+    def update_linked_details(self, source, source_id, account_id, details):
+        self.connection.execute(
+            "UPDATE source_records SET details_json = ?, last_seen_at = ? WHERE source = ? AND source_id = ?",
+            (json.dumps(details, sort_keys=True), timestamp(), source, source_id),
+        )
+        refresh_account_facts(self.connection, (account_id,))
+
+    def record_linked_edit(self, row, reason, actor_id, observed, diff):
+        self.connection.execute(
+            """UPDATE source_review_decisions
+               SET reason = ?, actor_id = ?, decided_at = ?, revision = revision + 1
+               WHERE decision_key = ?""",
+            (reason, actor_id, timestamp(observed), row["decision_key"]),
+        )
+        audit(self.connection, actor_id, row["account_id"], "source_review_decision", {
+            "source": row["source_slug"], "source_id": row["source_id"], "run_id": row["run_id"],
+            "row_number": row["row_number"], "action": "edited_linked", "reason": reason,
+            "changes": diff,
+        }, observed)
+
     def page(self, source, scope, result, search, run_id, sort, size, page):
         orders = {"newest": "run_id DESC, row_number", "oldest": "run_id, row_number",
                   "name": "title COLLATE NOCASE, run_id DESC, row_number"}

@@ -12,7 +12,10 @@ from workflow_store import utcnow
 
 
 def work_one(connection, *, cvent_dir=CVENT_DIR, directory_dir=DIRECTORY_DIR, connectors=None,
-             clock=utcnow, saved_evaluator=evaluate_saved, batch_size=SAVED_EXPORT_BATCH_SIZE):
+             clock=utcnow, saved_evaluator=evaluate_saved, batch_size=SAVED_EXPORT_BATCH_SIZE,
+             collectors=None, alert_port=None):
+    from collector_store import SqlCollectorStore
+
     if connectors is None:
         connectors = configured_saved_exports(cvent_dir=cvent_dir, directory_dir=directory_dir)
     readers = {
@@ -22,4 +25,7 @@ def work_one(connection, *, cvent_dir=CVENT_DIR, directory_dir=DIRECTORY_DIR, co
     }
     return process_next(SourceWorkerStore(connection), readers, clock, saved_evaluator=saved_evaluator,
                         batch_size=batch_size, storage_errors=(sqlite3.Error,),
-                        timezone_name=os.environ.get("CRM_BUSINESS_TIMEZONE", "Asia/Kolkata"))
+                        timezone_name=os.environ.get("CRM_BUSINESS_TIMEZONE", "Asia/Kolkata"),
+                        collectors=collectors,
+                        collector_store=SqlCollectorStore(connection) if collectors else None,
+                        alert_port=alert_port)

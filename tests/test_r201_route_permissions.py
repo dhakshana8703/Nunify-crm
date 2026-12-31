@@ -83,6 +83,7 @@ ROUTE_POLICIES = {
         "POST /account-classification/settings",
         "POST /account-classification/rerun",
         "POST /account-classification/<int:account_id>/confirm",
+        "POST /source-review/<int:run_id>/<int:row_number>/edit-linked",
     ),
     "staff": (
         "GET /review",

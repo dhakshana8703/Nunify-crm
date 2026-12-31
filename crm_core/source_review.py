@@ -43,6 +43,15 @@ class ReviewRepository(Protocol):
     def save_decision(self, row, state, reason, evidence_url, account_id, actor_id, observed,
                       *, audit_action=None): ...
     def replay_decision(self, source, source_id): ...
+    def linked_record(self, source, source_id): ...
+    def update_linked_details(self, source, source_id, account_id, details): ...
+    def record_linked_edit(self, row, reason, actor_id, observed, diff): ...
+
+
+LINKED_EDIT_FIELDS = {
+    "cvent": ("event_name", "organizer_company", "city", "state", "country", "venue_name", "start_date", "end_date"),
+    "directory": ("name", "city", "state", "country", "members", "category", "listing_type"),
+}
 
 
 def version(row):
@@ -246,3 +255,62 @@ def replay_result(store: ReviewRepository, source, payload):
             return "suppressed", "The confirmed account matches an outreach restriction."
         return "unchanged", "Previously linked in source review."
     return None
+
+
+def edit_linked_record(store: ReviewRepository, run_id, row_number, edits, reason,
+                       expected_version, actor_id, observed, *, validation_day=None):
+    """Edit allow-listed non-date and date fields on an already-linked review record without altering raw evidence."""
+    from crm_core.extraction_validation import event_extraction_flags
+    from source_identity import parse_date_to_iso
+
+    reason = (reason or "").strip()
+    if not reason or len(reason) > 500:
+        raise ReviewError(400, "Enter a valid reason.")
+    row = store.review_row(run_id, row_number)
+    if row is None:
+        raise ReviewError(404, "This row is unavailable for review.")
+    if row["decision"] != "linked" or expected_version != version(row):
+        raise ReviewError(409, "Reload the linked record before saving changes.")
+    source = row["source_slug"]
+    if store.active_run(source):
+        raise ReviewError(409, "Wait for the active source run to finish before editing.")
+    payload = json.loads(row["payload_json"])
+    source_id = source_row_id(row, payload)
+    linked = store.linked_record(source, source_id) if source_id else None
+    if linked is None:
+        raise ReviewError(409, "No linked source record was found to edit.")
+
+    current = dict(linked["details"])
+    updated = dict(current)
+    diff = {}
+    for field in LINKED_EDIT_FIELDS[source]:
+        if field not in edits:
+            continue
+        raw_val = (edits.get(field) or "").strip()
+        if len(raw_val) > 200:
+            raise ReviewError(400, f"Field '{field}' must be 200 characters or fewer.")
+        if field in {"start_date", "end_date"} and raw_val:
+            parsed = parse_date_to_iso(raw_val)
+            if not parsed:
+                raise ReviewError(400, "Use a valid date for the corrected event fields.")
+            raw_val = parsed
+        if field in {"organizer_company", "name"} and raw_val:
+            if " ".join(raw_val.casefold().split()) in _DISALLOWED_NEW_NAMES:
+                raise ReviewError(400, "Enter the actual organization name, not a placeholder or platform label.")
+        if raw_val != str(current.get(field) or ""):
+            updated[field] = raw_val
+            diff[field] = {"before": current.get(field, ""), "after": raw_val}
+            if field == "start_date":
+                updated["start_date_iso"] = raw_val
+    if not diff:
+        raise ReviewError(400, "Change at least one field before saving.")
+    if source == "cvent":
+        flags = event_extraction_flags(
+            updated, updated.get("organizer_domain", "") or payload.get("domain", ""),
+            validation_day or observed.date(),
+        )
+        if flags:
+            raise ReviewError(409, "The record still has extraction flags: " + ", ".join(f["rule"] for f in flags) + ".")
+    store.update_linked_details(source, source_id, linked["account_id"], updated)
+    store.record_linked_edit(row, reason, actor_id, observed, diff)
+    return diff

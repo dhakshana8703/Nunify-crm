@@ -7,7 +7,8 @@ from flask import Blueprint, abort, flash, redirect, render_template, request, u
 from account_facts_store import crm_business_day
 from crm_core.account_profile import ORGANIZATION_TYPES
 from crm_core.source_review import (
-    RECOVERY_CLASS_LABELS, SOURCES, ReviewError, decide as apply_decision, identity, source_row_id, version,
+    LINKED_EDIT_FIELDS, RECOVERY_CLASS_LABELS, SOURCES, ReviewError,
+    decide as apply_decision, edit_linked_record, identity, source_row_id, version,
 )
 from source_review_store import ReviewStore, initialize, replay_result
 from workflow_store import transaction
@@ -40,17 +41,21 @@ def index():
     items, pagination = store.page(source, scope, result, search, run_id, sort, size,
                                    request.args.get("page", 1, type=int))
     from account_classification_store import SqlAccountClassificationStore, has_classification_columns
+    from crm_core.account_classification import rule_label
 
     connection = db()
-    classification_review_count = (
-        len(SqlAccountClassificationStore(connection).pending_review())
+    pending_classifications = (
+        [dict(row, rule_label=rule_label(row["type_rule"]))
+         for row in SqlAccountClassificationStore(connection).pending_review()]
         if has_classification_columns(connection)
-        else 0
+        else []
     )
     return render_template("source_review.html", items=items, sources=SOURCES, selected=source, scope=scope,
                            result=result, search=search, sort=sort, run_id=run_id, pagination=pagination,
                            recovery_labels=RECOVERY_CLASS_LABELS,
-                           classification_review_count=classification_review_count)
+                           pending_classifications=pending_classifications,
+                           classification_review_count=len(pending_classifications),
+                           organization_types=ORGANIZATION_TYPES)
 
 
 @bp.get("/source-review/<int:run_id>/<int:row_number>")
@@ -64,6 +69,7 @@ def detail(run_id, row_number):
     details = payload.get("details") or {}
     source_id = source_row_id(row, payload)
     existing = store.existing_link(row["source_slug"], source_id) if source_id else None
+    linked_rec = store.linked_record(row["source_slug"], source_id) if source_id and existing else None
     organizer, host = identity(row, payload)
     candidate_domain = details.get("candidate_domain", "")
     recovery_class = details.get("recovery_class", "")
@@ -85,6 +91,8 @@ def detail(run_id, row_number):
         organization_types=ORGANIZATION_TYPES,
         search=search, accounts=candidate_accounts, suggested_account_id=suggested_account_id,
         version=version(row), existing=existing, can_link=bool(source_id) and not existing,
+        linked_details=linked_rec["details"] if linked_rec else None,
+        linked_edit_fields=LINKED_EDIT_FIELDS[row["source_slug"]],
     )
 
 
@@ -118,4 +126,29 @@ def decide(run_id, row_number):
         "linked": "Source evidence linked to the existing account.",
         "created": "New account created and source evidence linked.",
     }[state], "success")
+    return redirect(url_for("source_review.detail", run_id=run_id, row_number=row_number), code=303)
+
+
+@bp.post("/source-review/<int:run_id>/<int:row_number>/edit-linked")
+def edit_linked(run_id, row_number):
+    connection = db()
+    try:
+        with transaction(connection):
+            user = staff_required(connection=connection)
+            if user["role"] != "admin":
+                abort(403, "Only admins can edit linked source records.")
+            observed = now()
+            row = ReviewStore(connection).review_row(run_id, row_number)
+            if row is None:
+                abort(404, "This row is unavailable for review.")
+            allowed = LINKED_EDIT_FIELDS[row["source_slug"]]
+            edits = {field: request.form[field] for field in allowed if field in request.form}
+            edit_linked_record(
+                ReviewStore(connection), run_id, row_number, edits,
+                request.form.get("reason", ""), request.form.get("version"),
+                user["id"], observed, validation_day=crm_business_day(observed),
+            )
+    except ReviewError as error:
+        abort(error.status, str(error))
+    flash("Linked source record updated. Original evidence preserved.", "success")
     return redirect(url_for("source_review.detail", run_id=run_id, row_number=row_number), code=303)

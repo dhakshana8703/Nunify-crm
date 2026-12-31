@@ -54,4 +54,41 @@
   </div>
   {{ page_links(pagination) }}
 </section>
+
+<section class="source-panel workflow-section" aria-labelledby="classification-review-heading">
+  <header class="panel-header">
+    <h2 id="classification-review-heading">Low-confidence account classifications ({{ classification_review_count|default(0) }})</h2>
+    <a class="text-link" href="{{ url_for('account_classification.index') }}">Open full classification rules</a>
+  </header>
+  <div class="workflow-list">
+    {% for item in pending_classifications|default([]) %}
+      <div class="workflow-row">
+        <div>
+          <strong><a class="text-link" href="{{ url_for('account_detail', account_id=item.id) }}">{{ item.name }}</a></strong>
+          <p>{{ item.domain or 'No domain' }} · Suggested: <strong>{{ item.organization_type }}</strong> · {{ item.rule_label }} ({{ item.type_confidence }})</p>
+        </div>
+        {% if current_user and current_user.role == 'admin' %}
+          <div class="workflow-item-actions">
+            <form method="post" action="{{ url_for('account_classification.confirm_account', account_id=item.id) }}">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <input type="hidden" name="next" value="source_review">
+              <button class="button button-small button-primary" type="submit">Confirm {{ item.organization_type }}</button>
+            </form>
+            <form class="workflow-inline" method="post" action="{{ url_for('account_profile.update_type', account_id=item.id) }}">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <input type="hidden" name="previous_type" value="{{ item.organization_type }}">
+              <input type="hidden" name="next" value="source_review">
+              <select name="organization_type" aria-label="Change type for {{ item.name }}">
+                {% for kind in organization_types %}<option value="{{ kind }}"{% if item.organization_type == kind %} selected{% endif %}>{{ kind }}</option>{% endfor %}
+              </select>
+              <button class="button button-small" type="submit">Save</button>
+            </form>
+          </div>
+        {% endif %}
+      </div>
+    {% else %}
+      <p class="empty-state">No non-suppressed low-confidence account classifications awaiting review.</p>
+    {% endfor %}
+  </div>
+</section>
 {% endblock %}

@@ -107,6 +107,9 @@ def confirm_account(account_id):
         if confirmed is None:
             abort(404)
     flash(f"Confirmed {confirmed['name']} as {confirmed['organization_type']}.", "success")
-    if request.form.get("next") == "account":
+    nxt = request.form.get("next")
+    if nxt == "account":
         return redirect(url_for("account_detail", account_id=account_id), code=303)
+    if nxt == "source_review":
+        return redirect(url_for("source_review.index", _anchor="classification-review-heading"), code=303)
     return redirect(url_for("account_classification.index"), code=303)

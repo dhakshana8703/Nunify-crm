@@ -94,4 +94,6 @@ def update_type(account_id):
     except ValueError as error:
         abort(400, str(error))
     flash("Organization type saved.", "success")
+    if request.form.get("next") == "source_review":
+        return redirect(url_for("source_review.index", _anchor="classification-review-heading"), code=303)
     return redirect(url_for("account_detail", account_id=account_id), code=303)

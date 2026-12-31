@@ -72,22 +72,26 @@ def fail_run(store: WorkerRepository, run, message, *, observed, retryable, aler
                                   kind="failed", message=message, occurred_at=observed.isoformat())
 
 
-def _claim(store: WorkerRepository, readers, observed):
-    slugs = tuple(readers)
+def _claim(store: WorkerRepository, readers, observed, *, collectors=None):
+    collector_map = collectors or {}
+    slugs = tuple(dict.fromkeys((*readers, *collector_map)))
     with store.transaction():
         for run in store.expired_runs(slugs, observed):
             fail_run(store, run, "Worker stopped before finishing. Retry this run.", observed=observed, retryable=True)
         for source in store.due_sources(observed):
             slug = source["slug"]
             reader = readers.get(slug)
-            if reader is None:
+            collector = collector_map.get(slug)
+            if reader is None and collector is None:
                 continue
             active = store.active_run(slug)
             if active:
                 store.health_event(slug, active["id"], "skipped",
                                    "Scheduled run skipped because another run is still active.", observed)
             else:
-                store.queue_saved(slug, reader.input_name, store.saved_policy(slug, reader.default_policy))
+                input_name = reader.input_name if reader is not None else f"{slug}-collector"
+                default_policy = reader.default_policy if reader is not None else {}
+                store.queue_saved(slug, input_name, store.saved_policy(slug, default_policy))
             next_at = (next_calendar_run(source, observed) if source["cadence"]
                        else observed + timedelta(days=source["schedule_days"]))
             store.schedule_at(slug, next_at)
@@ -349,16 +353,33 @@ def _process_file_upload(store: WorkerRepository, run, config, clock, batch_size
 
 
 def process_next(store: WorkerRepository, readers, clock, *, saved_evaluator=evaluate_saved,
-                 batch_size=SAVED_EXPORT_BATCH_SIZE, storage_errors=(), timezone_name="Asia/Kolkata"):
-    run = _claim(store, readers, clock())
+                 batch_size=SAVED_EXPORT_BATCH_SIZE, storage_errors=(), timezone_name="Asia/Kolkata",
+                 collectors=None, collector_store=None, alert_port=None):
+    collector_map = collectors or {}
+    run = _claim(store, readers, clock(), collectors=collector_map)
     if run is None:
         return None
     retryable = (OSError, RuntimeError, *storage_errors)
     try:
         reader = readers.get(run["source_slug"])
+        collector = collector_map.get(run["source_slug"])
         upload_config = getattr(store, "file_upload_config", lambda _run_id: None)(run["id"])
         if upload_config is not None:
             _process_file_upload(store, run, upload_config, clock, batch_size)
+        elif (collector is not None and collector_store is not None
+              and collector_store.collector_state(run["source_slug"])["enabled"]):
+            from crm_core.collector_runner import run_collector_cycle
+
+            observed = clock()
+            with store.transaction():
+                if store.owns(run):
+                    run_collector_cycle(
+                        collector_store, collector,
+                        source_slug=run["source_slug"], run_id=run["id"],
+                        source_config={"timezone": timezone_name},
+                        observed_at=observed, today=business_day(observed, timezone_name),
+                        mode="incremental", alert_port=alert_port,
+                    )
         elif reader is None:
             _process_intake(store, run, clock)
         else:
@@ -370,5 +391,6 @@ def process_next(store: WorkerRepository, readers, clock, *, saved_evaluator=eva
         message = str(error) if isinstance(error, ValueError) else f"{type(error).__name__} while reading source data."
         with store.transaction():
             if store.owns(run):
-                fail_run(store, run, message[:240], observed=clock(), retryable=isinstance(error, retryable))
+                fail_run(store, run, message[:240], observed=clock(), retryable=isinstance(error, retryable),
+                         alert_port=alert_port)
     return run["id"]

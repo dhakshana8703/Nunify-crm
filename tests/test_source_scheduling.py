@@ -205,10 +205,22 @@ class ScheduledSourceTest(unittest.TestCase):
         self.assertEqual(self.work_at(next_due + timedelta(seconds=60)), second_run)
         recovered = self.row("SELECT state, attempts, retry_after FROM source_runs WHERE id = ?", second_run)
         self.assertEqual(tuple(recovered), ("ready", 2, None))
-        health = self.row("SELECT kind, run_id, message FROM source_health_events")
-        self.assertEqual((health["kind"], health["run_id"]), ("low_yield", second_run))
+        # R1-13 requires strictly 5 prior runs before firing low_yield (<30% of last 5 runs' average).
+        self.assertIsNone(self.row("SELECT kind, run_id, message FROM source_health_events WHERE kind = 'low_yield'"))
+
+        # Complete 3 more baseline runs of 5 listings so there are 5 prior completed runs (5, 1, 5, 5, 5 -> avg 4.2).
+        for offset in (2, 3, 4):
+            self.save_listings(5)
+            rid = self.work_at(due_at + timedelta(days=offset))
+            self.assertEqual(self.row("SELECT state FROM source_runs WHERE id = ?", rid)["state"], "ready")
+        # 1 listing is 23.8% of the previous 5 runs' average (4.2) -> triggers low_yield.
+        self.save_listings(1)
+        low_run = self.work_at(due_at + timedelta(days=5))
+        self.assertEqual(self.row("SELECT state FROM source_runs WHERE id = ?", low_run)["state"], "ready")
+        health = self.row("SELECT kind, run_id, message FROM source_health_events WHERE kind = 'low_yield'")
+        self.assertEqual((health["kind"], health["run_id"]), ("low_yield", low_run))
         self.assertIn("collected 1", health["message"])
-        self.assertIn(b"below 30% of its recent average", self.admin.get("/sources").data)
+        self.assertIn(b"below 30% of the previous five runs", self.admin.get("/sources").data)
 
 
 if __name__ == "__main__":
