@@ -86,9 +86,11 @@ def crawl_batch(connection, *, clock=utcnow, crawler=None, allow_private_hosts=F
 
 def crawl_context(connection, account_id):
     store = SqlGrowthStore(connection)
+    signals = store.account_signals(account_id)
     return {
         "summary": store.account_crawl_summary(account_id),
-        "signals": store.account_signals(account_id),
+        "signals": signals,
+        "role_reviews": [sig for sig in signals if sig["signal_type"] == "event_role_review"],
         "events": store.account_events(account_id),
         "queued": store.active_crawl_for_account(account_id),
     }

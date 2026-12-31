@@ -56,6 +56,7 @@ CREATE TABLE IF NOT EXISTS source_run_rows (
     result TEXT NOT NULL DEFAULT 'staged'
         CHECK (result IN ('staged', 'imported', 'unchanged', 'review', 'suppressed', 'invalid')),
     detail TEXT,
+    deleted_at TEXT,
     PRIMARY KEY (run_id, row_number)
 );
 CREATE TABLE IF NOT EXISTS imported_source_evidence (
@@ -145,6 +146,8 @@ def initialize(connection):
         row_columns = {row[1] for row in connection.execute("PRAGMA table_info(source_run_rows)")}
         if "validation_flags" not in row_columns:
             connection.execute("ALTER TABLE source_run_rows ADD COLUMN validation_flags TEXT NOT NULL DEFAULT '[]'")
+        if "deleted_at" not in row_columns:
+            connection.execute("ALTER TABLE source_run_rows ADD COLUMN deleted_at TEXT")
         evidence_columns = {row[1] for row in connection.execute("PRAGMA table_info(imported_source_evidence)")}
         if "first_seen_at" not in evidence_columns:
             connection.execute("ALTER TABLE imported_source_evidence ADD COLUMN first_seen_at TEXT")

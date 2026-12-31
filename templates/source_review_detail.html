@@ -49,6 +49,7 @@
   <header class="panel-header"><h2 id="source-decision-heading">Review decision</h2></header>
   <div class="workflow-panel-body">
     {% if row.decision %}<p><strong>{{ label(row.decision) }}</strong> · {{ row.reason }}</p>{% endif %}
+    {% if row.deleted_at %}<p><small>Soft-deleted at <time datetime="{{ row.deleted_at }}">{{ row.deleted_at[:16]|replace('T', ' ') }} UTC</time> - original evidence preserved and blocked from re-import.</small></p>{% endif %}
     {% if row.evidence_url %}<p><a class="text-link" href="{{ row.evidence_url }}" target="_blank" rel="noopener noreferrer">Open identity evidence</a></p>{% endif %}
     {% if row.decision not in ('linked', 'excluded') %}
       <form method="post" action="{{ url_for('source_review.decide', run_id=row.run_id, row_number=row.row_number) }}" class="workflow-filters">

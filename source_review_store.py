@@ -28,7 +28,7 @@ CREATE INDEX IF NOT EXISTS source_review_queue_rows ON source_run_rows(result, r
 """
 REVIEW_ROWS = """
 WITH staged AS (
-    SELECT sr.run_id, sr.row_number, sr.payload_json, sr.result, sr.detail, sr.validation_flags, run.source_slug,
+    SELECT sr.run_id, sr.row_number, sr.payload_json, sr.result, sr.detail, sr.validation_flags, sr.deleted_at, run.source_slug,
            COALESCE(json_extract(sr.payload_json, '$.source_id'), '') AS source_id,
            COALESCE(json_extract(sr.payload_json, '$.details.event_name'),
                     json_extract(sr.payload_json, '$.details.name'), '') AS title,
@@ -142,6 +142,10 @@ class ReviewStore:
                 revision = source_review_decisions.revision + 1
         """, (row["decision_key"], row["run_id"], row["row_number"], state, reason, evidence_url, account_id, actor_id,
               timestamp(observed)))
+        self.connection.execute(
+            "UPDATE source_run_rows SET deleted_at = ? WHERE run_id = ? AND row_number = ?",
+            (timestamp(observed) if state == "excluded" else None, row["run_id"], row["row_number"]),
+        )
         audit(self.connection, actor_id, account_id, "source_review_decision", {
             "source": row["source_slug"], "source_id": row["source_id"], "run_id": row["run_id"],
             "row_number": row["row_number"], "action": audit_action or state, "reason": reason,

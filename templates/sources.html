@@ -17,7 +17,8 @@
           <strong>{{ source.name }}</strong>
           {% if saved_source %}
             {% if source.slug in saved_exports %}
-              <p>Saved source - {% if source.next_run_at %}Next run {{ source.next_run_at[:16]|replace('T', ' ') }} UTC{% else %}Schedule paused{% endif %}</p>
+              {% set cstate = collector_states.get(source.slug) if collector_states is defined else none %}
+              <p>Saved source - {% if source.next_run_at %}Next run {{ source.next_run_at[:16]|replace('T', ' ') }} UTC{% else %}Schedule paused{% endif %} · {{ 'Live collector enabled' if (cstate and cstate.enabled) else 'Live collector disabled' }}{% if source.slug == 'cvent' and not source.cadence %} · Built-in weekly preset available under Schedule{% endif %}</p>
             {% else %}
               <p>Connector disconnected. Saved records remain available.</p>
             {% endif %}

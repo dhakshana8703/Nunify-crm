@@ -30,7 +30,7 @@ from crm_core.campaign import (
 )
 from crm_core.sequencer import SequencerError
 from sequencer_provider import ApolloSequencerAdapter
-from sequencer_store import SqlSequencerStore
+from sequencer_store import SqlSequencerStore, SqlStopIntentStore
 from workflow_store import transaction
 from workflow_web import (
     account_required,
@@ -308,6 +308,7 @@ def detail(campaign_id):
         steps=store.steps_for_campaign(campaign_id),
         manual_step_types=MANUAL_STEP_TYPES,
         step_type_labels=STEP_TYPE_LABELS,
+        unresolved_stops=SqlStopIntentStore(db()).campaign_stop_intents(campaign_id),
         **context,
     )
 

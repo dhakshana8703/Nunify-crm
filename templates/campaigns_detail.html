@@ -29,6 +29,34 @@
     </div>
   </section>
 
+  {% if unresolved_stops %}
+    <section class="source-panel workflow-section" aria-labelledby="unresolved-stops-heading">
+      <header class="panel-header"><h2 id="unresolved-stops-heading">Unresolved external sequence stops ({{ unresolved_stops|length }})</h2></header>
+      <div class="workflow-panel-body">
+        <p class="workflow-notice is-error">Local campaign membership is paused, but these external sequencer stops are not confirmed as completed.</p>
+        <ul class="workflow-list">
+          {% for stop in unresolved_stops %}
+            <li class="workflow-row">
+              <div>
+                <strong>{{ stop.person_name }}</strong> - <a class="text-link" href="{{ url_for('account_detail', account_id=stop.account_id) }}">{{ stop.account_name }}</a>
+                <p>
+                  {% if stop.state == 'skipped_no_external_id' %}
+                    Unresolved external stop - missing external contact ID
+                  {% elif stop.state == 'failed' %}
+                    Failed external stop{% if stop.last_error %} - {{ stop.last_error }}{% endif %}
+                  {% else %}
+                    Pending external stop{% if not stop.external_contact_id %} - missing external contact ID{% endif %}
+                  {% endif %}
+                </p>
+              </div>
+              <span class="workflow-badge is-overdue">{{ label(stop.state) }}</span>
+            </li>
+          {% endfor %}
+        </ul>
+      </div>
+    </section>
+  {% endif %}
+
   {% if current_user.role in ('admin', 'manager') %}
     <section class="source-panel workflow-section" aria-labelledby="campaign-settings-heading">
       <header class="panel-header"><h2 id="campaign-settings-heading">Campaign settings</h2></header>

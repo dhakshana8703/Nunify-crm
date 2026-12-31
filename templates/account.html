@@ -156,6 +156,23 @@
             {% endfor %}
           </div>
         {% endif %}
+        {% if crawl is defined and crawl.role_reviews %}
+          <div class="crawled-events" id="event-role-review">
+            <h3 id="event-role-review-heading">Event roles needing review</h3>
+            <ul class="workflow-list">
+              {% for rev in crawl.role_reviews %}
+                <li class="workflow-row">
+                  <div>
+                    <strong>{{ rev.signal_value }}</strong>
+                    <span class="stage-pill role-pill is-role-review">Needs review</span>
+                    {% if rev.detail and rev.detail.detail %}<p>{{ rev.detail.detail }}</p>{% endif %}
+                    <small>Detected from event evidence ({{ rev.confidence }} confidence){% if rev.evidence_url and rev.evidence_url.startswith(('https://', 'http://')) %} · <a class="text-link" href="{{ rev.evidence_url }}" target="_blank" rel="noopener noreferrer">Source page</a>{% endif %}</small>
+                  </div>
+                </li>
+              {% endfor %}
+            </ul>
+          </div>
+        {% endif %}
         {% if event_pages > 1 %}
           <nav class="pagination" aria-label="Events pagination">
             {% if event_page > 1 %}

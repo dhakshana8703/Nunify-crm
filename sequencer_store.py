@@ -98,6 +98,25 @@ class SqlStopIntentStore:
             ("failed" if failed else "pending", attempts, error, timestamp(observed_at), intent_id),
         )
 
+    def campaign_stop_intents(self, campaign_id):
+        if not _has_table(self.connection, "sequencer_stop_intents"):
+            return []
+        return [
+            dict(row)
+            for row in self.connection.execute("""
+                SELECT i.id, i.member_id, i.person_id, i.external_contact_id, i.external_sequence_id,
+                       i.reason, i.state, i.attempts, i.last_error, i.created_at, i.updated_at,
+                       p.name AS person_name, a.id AS account_id, a.name AS account_name
+                FROM sequencer_stop_intents i
+                JOIN campaign_members m ON m.id = i.member_id
+                JOIN people p ON p.id = i.person_id
+                JOIN accounts a ON a.id = p.account_id
+                WHERE m.campaign_id = ?
+                  AND i.state IN ('pending', 'skipped_no_external_id', 'failed')
+                ORDER BY i.id DESC
+            """, (campaign_id,)).fetchall()
+        ]
+
 
 class SqlSequencerStore:
     def __init__(self, connection, encryption_key=None):

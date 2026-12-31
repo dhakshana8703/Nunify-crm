@@ -214,6 +214,11 @@ class SourceWorkerStore:
 
         return SqlSourceRuns(self.connection).save_raw_page(run_id, url, content, fetched_at)
 
+    def raw_pages_count(self, run_id):
+        return self.connection.execute(
+            "SELECT COUNT(*) FROM raw_pages WHERE run_id = ?", (run_id,),
+        ).fetchone()[0]
+
     def record_run_metrics(self, run_id, *, pages_fetched=None, accounts_new=None, accounts_merged=None, errors=None):
         from source_run_store import SqlSourceRuns
 

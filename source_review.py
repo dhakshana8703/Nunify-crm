@@ -39,9 +39,18 @@ def index():
     size = size if size in {25, 50, 100} else 25
     items, pagination = store.page(source, scope, result, search, run_id, sort, size,
                                    request.args.get("page", 1, type=int))
+    from account_classification_store import SqlAccountClassificationStore, has_classification_columns
+
+    connection = db()
+    classification_review_count = (
+        len(SqlAccountClassificationStore(connection).pending_review())
+        if has_classification_columns(connection)
+        else 0
+    )
     return render_template("source_review.html", items=items, sources=SOURCES, selected=source, scope=scope,
                            result=result, search=search, sort=sort, run_id=run_id, pagination=pagination,
-                           recovery_labels=RECOVERY_CLASS_LABELS)
+                           recovery_labels=RECOVERY_CLASS_LABELS,
+                           classification_review_count=classification_review_count)
 
 
 @bp.get("/source-review/<int:run_id>/<int:row_number>")

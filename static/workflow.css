@@ -182,6 +182,7 @@ a.credit-badge:hover { text-decoration: underline; }
 .role-pill.is-role-client { border-color: #c9d8ec; background: #eef4fc; color: #244875; }
 .role-pill.is-role-sponsor { border-color: #ecdcc2; background: #fdf6e9; color: #6e4e18; }
 .role-pill.is-role-venue { border-color: #dcdedf; background: #f2f3f4; color: #545b61; }
+.role-pill.is-role-review { border-color: #e4b5a9; background: #fff3f0; color: #8c2d19; }
 .assignment-result .assign-form { flex-shrink: 0; justify-self: end; }
 .assignment-result .assign-form select { min-width: 8.75rem; }
 .assignment-result .assign-form button { min-width: 5.75rem; text-align: center; }

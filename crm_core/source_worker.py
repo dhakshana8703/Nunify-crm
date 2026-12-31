@@ -259,12 +259,19 @@ def _process_file_upload(store: WorkerRepository, run, config, clock, batch_size
         else (read_policy("directory", DEFAULT_DIRECTORY_POLICY) if callable(read_policy) else DEFAULT_DIRECTORY_POLICY)
     ) if run["source_slug"] == "directory" else None
     terminal = {"imported", "unchanged"}
+    observed_day = business_day(clock(), "UTC")
     while True:
         with store.transaction():
             if not store.owns(run):
                 return
             rows = store.file_upload_rows(run_id, after=cursor, limit=batch_size)
             if not rows:
+                if callable(getattr(store, "record_run_metrics", None)):
+                    save_pages = callable(getattr(store, "raw_pages_count", None))
+                    store.record_run_metrics(
+                        run_id,
+                        pages_fetched=store.raw_pages_count(run_id) if save_pages else None,
+                    )
                 state = "partial" if store.file_upload_has_review_results(run_id) else "complete"
                 store.finish(run_id, state, clock())
                 return
@@ -283,6 +290,9 @@ def _process_file_upload(store: WorkerRepository, run, config, clock, batch_size
                 payload = map_row(raw, config["mapping"], config["defaults"], config["keep_columns"],
                                   run_id=run_id, row_number=row_number, source_slug=run["source_slug"],
                                   content_sha256=config["content_sha256"], sheet_name=config["sheet_name"])
+                raw_url = _text(payload.get("source_url") or payload.get("url") or raw.get("source_url") or raw.get("url"))
+                if raw_url and callable(getattr(store, "save_raw_page", None)):
+                    store.save_raw_page(run_id, raw_url, raw.get("_raw_html") or row["payload_json"], clock())
                 invalid = validation_reason(payload)
                 if invalid:
                     changes.append((run_id, row_number, "invalid", invalid, "invalid", "invalid"))
@@ -292,6 +302,31 @@ def _process_file_upload(store: WorkerRepository, run, config, clock, batch_size
                                     existing_detail or "Duplicate organization row in this file.",
                                     "duplicate", "duplicate"))
                     continue
+                event_keys = ("start_date", "start_date_iso", "end_date", "organizer_company")
+                if any(k in payload or k in raw for k in event_keys):
+                    details = {
+                        "start_date": _text(payload.get("start_date") or raw.get("start_date")),
+                        "start_date_iso": _text(payload.get("start_date_iso") or raw.get("start_date_iso")),
+                        "end_date": _text(payload.get("end_date") or raw.get("end_date")),
+                        "organizer_company": _text(
+                            payload.get("organizer_company") or raw.get("organizer_company") or payload.get("name")
+                        ),
+                        "organizer_email": _text(
+                            payload.get("organizer_email") or raw.get("organizer_email")
+                            or payload.get("contact_email") or raw.get("contact_email")
+                        ),
+                    }
+                    flags = event_extraction_flags(
+                        details, payload.get("domain") or payload.get("website") or raw.get("domain", ""), observed_day,
+                    )
+                    if flags:
+                        summary = ", ".join(flag["rule"] for flag in flags)
+                        changes.append((
+                            run_id, row_number, "review",
+                            f"Correct or verify flagged extraction fields before promotion: {summary}.",
+                            "review", "review",
+                        ))
+                        continue
                 if directory_policy is not None:
                     domain = organization_host(_text(payload.get("domain") or payload.get("website")))
                     if domain and store.intake.organization_blocked(domain):

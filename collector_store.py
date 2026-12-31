@@ -23,7 +23,7 @@ class SqlCollectorStore:
             (source_slug,),
         ).fetchone()
         if row is None:
-            return {"enabled": True, "delay_min_seconds": 2.0, "delay_max_seconds": 5.0, "cursor": {}}
+            return {"enabled": False, "delay_min_seconds": 2.0, "delay_max_seconds": 5.0, "cursor": {}}
         return {
             "enabled": bool(row["enabled"]),
             "delay_min_seconds": float(row["delay_min_seconds"]),
@@ -44,7 +44,7 @@ class SqlCollectorStore:
         at = timestamp(observed_at)
         self.connection.execute(
             """INSERT INTO source_collector_state(source_slug, enabled, cursor_json, updated_at)
-               VALUES (?, 1, ?, ?)
+               VALUES (?, 0, ?, ?)
                ON CONFLICT(source_slug) DO UPDATE SET cursor_json = excluded.cursor_json, updated_at = excluded.updated_at""",
             (source_slug, json.dumps(cursor, sort_keys=True), at),
         )
