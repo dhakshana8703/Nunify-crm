@@ -433,45 +433,79 @@ def people():
 @bp.get("/assignment")
 def assignment():
     staff_required()
+    import json as _json
+    from campaign_store import CampaignStore
     from growth_store import SqlGrowthStore
+    campaign_store = CampaignStore(db())
+    saved_views = campaign_store.views()
+    active_view = None
+    view_params = {}
+    requested_view = request.args.get("view", type=int)
+    if requested_view:
+        row = campaign_store.view(requested_view)
+        if row is not None:
+            active_view = row
+            try:
+                view_params = _json.loads(row["filters_json"] or "{}") if "filters_json" in row.keys() else {}
+            except (TypeError, ValueError):
+                view_params = {}
+            if not view_params:
+                if row["organization_type"]:
+                    view_params["org_type"] = row["organization_type"]
+                if row["platform"]:
+                    view_params["platform"] = row["platform"]
+                if row["event_window"]:
+                    view_params["event_window"] = row["event_window"]
+
+    def param(key, default=""):
+        return request.args[key] if key in request.args else view_params.get(key, default)
+
     growth_rules = SqlGrowthStore(db()).rules()
     platform_domains = growth_rules.get("platform_domains")
     scoring_enabled = bool(growth_rules.get("scoring_enabled", False))
     default_filter = "qualified_unassigned" if scoring_enabled else "unassigned"
-    selected = request.args.get("filter", default_filter).casefold()
+    selected = str(param("filter", default_filter)).casefold()
     if selected not in {"all", "unassigned", "qualified_unassigned", "assigned"}:
         selected = default_filter
-    include_suppressed = show_suppressed()
+    include_suppressed = show_suppressed() or str(param("show_suppressed", "")) == "1"
     rows = readable_accounts(include_suppressed=include_suppressed)
     reps = SqlAssignmentStore(db()).rep_workloads(now())
     owners = {str(rep["id"]): rep["name"] for rep in reps}
     owners.update({str(row["owner_id"]): row["owner_name"] for row in rows if row["owner_id"] and row["owner_name"]})
     owner_options = [("", "Any owner"), ("unassigned", "Unassigned"),
                      *sorted(owners.items(), key=lambda option: option[1].casefold())]
-    owner = request.args.get("owner", "")
+    owner = str(param("owner", ""))
     if owner not in dict(owner_options):
         owner = ""
     stage_options = sorted({row["stage"] for row in rows})
-    stage = request.args.get("stage", "")
+    stage = str(param("stage", ""))
     if stage not in stage_options:
         stage = ""
     organization_types = sorted({row["organization_type"] for row in rows if row["organization_type"]},
                                 key=str.casefold)
-    organization_type = request.args.get("org_type", "")
+    organization_type = str(param("org_type", ""))
     if organization_type not in organization_types:
         organization_type = ""
-    source = request.args.get("source", "all")
+    source = str(param("source", "all"))
     if source not in dict(ASSIGNMENT_SOURCES):
         source = "all"
     sources_by_account = account_sources(db(), (row["id"] for row in rows))
     filtered_rows = assignment_rows(rows, sources_by_account, SqlWorkStore(db()).qualification_scores(),
                                     selected, source, owner, stage, organization_type)
     regions = sorted({row["region"] for row in rows if row["region"]}, key=str.casefold)
-    facts = {key: request.args.get(key, "") for key in ("region", "platform", "event_window", "scoring_filter")}
+    facts = {key: str(param(key, "")) for key in ("region", "platform", "event_window", "scoring_filter")}
     for key in ("score_min", "score_max"):
-        facts[key] = request.args.get(key, type=int)
-        if request.args.get(key) and (facts[key] is None or facts[key] < 0):
-            abort(400, "Enter a nonnegative fit score.")
+        raw_score = param(key, "")
+        if raw_score not in ("", None):
+            try:
+                parsed_score = int(raw_score)
+            except (TypeError, ValueError):
+                abort(400, "Enter a nonnegative fit score.")
+            if parsed_score < 0:
+                abort(400, "Enter a nonnegative fit score.")
+            facts[key] = parsed_score
+        else:
+            facts[key] = None
     if all(facts[key] is not None for key in ("score_min", "score_max")) and facts["score_min"] > facts["score_max"]:
         abort(400, "The minimum fit score must be less than or equal to the maximum.")
     filtered_rows = list(assignment_fact_matches(
@@ -489,7 +523,8 @@ def assignment():
         filters.pop("search", None)
     else:
         filters.pop("company", None)
-    results = account_list([company] if company else filtered_rows, include_fit_score=True, default_sort="fit_score",
+    results = account_list([company] if company else filtered_rows, include_fit_score=True,
+                           default_sort=str(param("sort", "fit_score")),
                            search="" if company else None)
     page_accounts = {account["id"]: account for account in results["items"]}
     work_store = SqlWorkStore(db())
@@ -509,7 +544,7 @@ def assignment():
         stage_options=stage_options, stage=stage, show_suppressed=include_suppressed,
         account_request_count=SqlAccountRequestStore(db()).count(),
         regions=regions, platform_options=ASSIGNMENT_PLATFORMS, scoring_enabled=scoring_enabled,
-        disqualification_reasons=DISQUALIFICATION_REASONS, **facts,
+        disqualification_reasons=DISQUALIFICATION_REASONS, saved_views=saved_views, active_view=active_view, **facts,
     )
 
 

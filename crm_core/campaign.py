@@ -166,7 +166,8 @@ def _clean_text(value, max_length):
 
 
 def save_view(store: CampaignRepository, name, account_type, platform, actor_id, occurred_at,
-              *, is_play=False, description="", message_angle="", min_members=None, event_window=""):
+              *, is_play=False, description="", message_angle="", min_members=None, event_window="",
+              filters=None):
     if platform not in PLATFORMS:
         raise CampaignError(400, "Choose an available platform filter.")
     if event_window not in EVENT_WINDOWS:
@@ -175,11 +176,30 @@ def save_view(store: CampaignRepository, name, account_type, platform, actor_id,
         raise CampaignError(400, "Minimum members must be a non-negative whole number.")
     desc = _clean_text(description, 500)
     angle = _clean_text(message_angle, 300)
-    view_id = store.create_view(
-        name, account_type, platform, actor_id, occurred_at,
-        is_play=bool(is_play), description=desc, message_angle=angle,
-        min_members=min_members, event_window=event_window,
+    import json
+    allowed_keys = (
+        "filter", "source", "owner", "stage", "org_type", "region", "platform",
+        "event_window", "scoring_filter", "score_min", "score_max", "show_suppressed", "sort",
     )
+    cleaned_filters = {}
+    if isinstance(filters, dict):
+        for key in allowed_keys:
+            val = filters.get(key)
+            if val not in (None, ""):
+                cleaned_filters[key] = str(val).strip()[:120]
+    try:
+        view_id = store.create_view(
+            name, account_type, platform, actor_id, occurred_at,
+            is_play=bool(is_play), description=desc, message_angle=angle,
+            min_members=min_members, event_window=event_window,
+            filters_json=json.dumps(cleaned_filters, sort_keys=True),
+        )
+    except TypeError:
+        view_id = store.create_view(
+            name, account_type, platform, actor_id, occurred_at,
+            is_play=bool(is_play), description=desc, message_angle=angle,
+            min_members=min_members, event_window=event_window,
+        )
     if view_id is None:
         raise CampaignError(409, "A saved view with this name already exists.")
     store.audit(actor_id, None, "sales_view_created", {

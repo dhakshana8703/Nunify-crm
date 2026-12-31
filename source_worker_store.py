@@ -209,6 +209,35 @@ class SourceWorkerStore:
             UPDATE source_run_rows SET validation_flags = ? WHERE run_id = ? AND row_number = ?
         """, (flags_json, run_id, row_number))
 
+    def save_raw_page(self, run_id, url, content, fetched_at):
+        from source_run_store import SqlSourceRuns
+
+        return SqlSourceRuns(self.connection).save_raw_page(run_id, url, content, fetched_at)
+
+    def record_run_metrics(self, run_id, *, pages_fetched=None, accounts_new=None, accounts_merged=None, errors=None):
+        from source_run_store import SqlSourceRuns
+
+        SqlSourceRuns(self.connection).record_run_metrics(
+            run_id, pages_fetched=pages_fetched, accounts_new=accounts_new,
+            accounts_merged=accounts_merged, errors=errors,
+        )
+
+    def run_yield_metrics(self, run_id):
+        row = self.connection.execute("""
+            SELECT
+                (SELECT COUNT(*) FROM raw_pages WHERE run_id = ?) AS pages_fetched,
+                SUM(CASE WHEN result = 'imported' AND SUBSTR(COALESCE(detail, ''), 1, 7) = 'Created' THEN 1 ELSE 0 END) AS accounts_new,
+                SUM(CASE WHEN result = 'imported' AND SUBSTR(COALESCE(detail, ''), 1, 7) <> 'Created' THEN 1 ELSE 0 END) AS accounts_merged,
+                SUM(CASE WHEN result IN ('invalid', 'review') THEN 1 ELSE 0 END) AS errors
+            FROM source_run_rows WHERE run_id = ?
+        """, (run_id, run_id)).fetchone()
+        return {
+            "pages_fetched": int(row["pages_fetched"] or 0),
+            "accounts_new": int(row["accounts_new"] or 0),
+            "accounts_merged": int(row["accounts_merged"] or 0),
+            "errors": int(row["errors"] or 0),
+        }
+
     def has_review_results(self, run_id):
         return self.connection.execute("""
             SELECT 1 FROM source_run_rows WHERE run_id = ? AND result IN ('invalid', 'review', 'suppressed') LIMIT 1

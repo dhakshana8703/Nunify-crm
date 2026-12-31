@@ -204,14 +204,20 @@ class SourceStore:
             type_changed = False
 
         sheet_name = payload.get("_upload_sheet_name") or ""
+        source_record_url = str(payload.get("source_url") or payload.get("url") or "").strip()[:500]
         observed = timestamp()
         self.connection.execute("""
-            INSERT INTO account_sources(account_id, source_slug, source_id, run_id, row_number, sheet_name, observed_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO account_sources(
+                account_id, source_slug, source_id, run_id, row_number, sheet_name, observed_at,
+                source_record_url, last_seen
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(source_slug, run_id, row_number) DO UPDATE SET
                 account_id = excluded.account_id, source_id = excluded.source_id,
-                sheet_name = excluded.sheet_name
-        """, (account_id, source_slug, source_id, run_id, row_number, sheet_name, observed))
+                sheet_name = excluded.sheet_name,
+                source_record_url = COALESCE(NULLIF(excluded.source_record_url, ''), account_sources.source_record_url),
+                last_seen = excluded.last_seen
+        """, (account_id, source_slug, source_id, run_id, row_number, sheet_name, observed, source_record_url, observed))
 
         mapping = payload.get("_upload_mapping", {})
         attributes = dict(payload.get("_upload_attributes") or {})

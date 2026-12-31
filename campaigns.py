@@ -195,13 +195,23 @@ def create_view():
     message_angle = request.form.get("message_angle", "")
     min_members = _parse_min_members(request.form.get("min_members"))
     event_window = request.form.get("event_window", "")
+    saved_filters = {
+        key: request.form.get(f"view_{key}", "")
+        for key in (
+            "filter", "source", "owner", "stage", "org_type", "region", "platform",
+            "event_window", "scoring_filter", "score_min", "score_max", "show_suppressed", "sort",
+        )
+        if request.form.get(f"view_{key}", "")
+    }
     with _campaign_write() as store:
         user = staff_required(connection=store.connection)
         view_id = save_view(
             store, name, account_type, platform, user["id"], now(),
             is_play=is_play, description=description, message_angle=message_angle,
-            min_members=min_members, event_window=event_window,
+            min_members=min_members, event_window=event_window, filters=saved_filters or None,
         )
+    if request.form.get("return_to") == "assignment":
+        return redirect(url_for("workflow.assignment", view=view_id), code=303)
     return redirect(url_for("campaigns.view_detail", view_id=view_id), code=303)
 
 

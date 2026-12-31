@@ -135,11 +135,18 @@ def _process_saved(store: WorkerRepository, run, config, reader, clock, evaluato
                 else:
                     state = "ready"
                     _observe_yield(store, run, clock)
+                if callable(getattr(store, "run_yield_metrics", None)) and callable(getattr(store, "record_run_metrics", None)):
+                    metrics = store.run_yield_metrics(run_id)
+                    store.record_run_metrics(run_id, **metrics)
                 store.finish(run_id, state, clock())
                 return
             changes = []
             for row in rows:
                 payload = json.loads(row["payload_json"])
+                raw_url = _text(payload.get("source_url") or payload.get("url") or (payload.get("raw") or {}).get("url"))
+                if raw_url and callable(getattr(store, "save_raw_page", None)):
+                    raw_content = payload.get("_raw_html") or row["payload_json"]
+                    store.save_raw_page(run_id, raw_url, raw_content, clock())
                 decision = store.replay(run["adapter"], payload)
                 if (run["adapter"] == "cvent" and "details" in payload
                         and not payload.get("error") and not payload.get("duplicate")):
@@ -183,8 +190,12 @@ def _process_intake(store: WorkerRepository, run, clock):
         read_policy = getattr(store, "optional_policy", None)
         policy = read_policy(run["source_slug"]) if callable(read_policy) else None
         changes = []
+        observed_day = business_day(clock(), "UTC")
         for row in rows:
             payload = _apply_source_defaults(json.loads(row["payload_json"]), defaults)
+            raw_url = _text(payload.get("source_url") or payload.get("url"))
+            if raw_url and callable(getattr(store, "save_raw_page", None)):
+                store.save_raw_page(run["id"], raw_url, payload.get("_raw_html") or row["payload_json"], clock())
             if policy is not None:
                 domain = organization_host(_text(payload.get("domain") or payload.get("website")))
                 if domain and store.intake.organization_blocked(domain):
@@ -194,9 +205,24 @@ def _process_intake(store: WorkerRepository, run, clock):
                 if policy_detail:
                     changes.append(("staged", policy_detail, run["id"], row["row_number"]))
                     continue
+            if any(k in payload for k in ("start_date", "start_date_iso", "end_date", "organizer_company")):
+                details = {
+                    "start_date": payload.get("start_date", ""),
+                    "start_date_iso": payload.get("start_date_iso", ""),
+                    "end_date": payload.get("end_date", ""),
+                    "organizer_company": payload.get("organizer_company") or payload.get("name", ""),
+                    "organizer_email": payload.get("organizer_email") or payload.get("contact_email", ""),
+                }
+                flags = event_extraction_flags(details, payload.get("domain") or payload.get("website", ""), observed_day)
+                if flags and callable(getattr(store, "save_validation_flags", None)):
+                    store.save_validation_flags(run["id"], row["row_number"], json.dumps(flags, ensure_ascii=False))
+                    changes.append(("review", "Correct or verify the flagged extraction fields before promotion.", run["id"], row["row_number"]))
+                    continue
             result, detail = evaluate_intake(store.intake, run["source_slug"], payload)
             changes.append((result, detail, run["id"], row["row_number"]))
         store.save_results(changes)
+        if callable(getattr(store, "run_yield_metrics", None)) and callable(getattr(store, "record_run_metrics", None)):
+            store.record_run_metrics(run["id"], **store.run_yield_metrics(run["id"]))
         state = "partial" if any(result in REVIEW_RESULTS for result, *_ in changes) else "complete"
         store.finish(run["id"], state, clock())
 

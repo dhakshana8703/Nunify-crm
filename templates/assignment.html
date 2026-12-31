@@ -148,15 +148,37 @@
         </div>
       </details>
     </form>
+    {% if saved_views is defined and saved_views %}
+      <div class="workflow-panel-body" aria-label="Saved views">
+        <strong>Saved views:</strong>
+        {% for sv in saved_views %}
+          <a class="assignment-source-pill" href="{{ url_for('workflow.assignment', view=sv.id) }}">{{ sv.name }}</a>
+        {% endfor %}
+      </div>
+    {% endif %}
     {% if 'campaigns.create_view' in view_endpoints|default([]) %}
       <details class="workflow-panel-body">
         <summary>Save current view</summary>
         <form class="workflow-filters" action="{{ url_for('campaigns.create_view') }}" method="post">
           {{ csrf() }}
+          <input type="hidden" name="return_to" value="assignment">
           <label>View name <input name="name" maxlength="120" required placeholder="e.g. Cvent associations 4-9m"></label>
           <input type="hidden" name="organization_type" value="{{ organization_type }}">
           <input type="hidden" name="platform" value="{{ platform if platform in ('', 'cvent', 'unknown', 'none', 'unknown_or_none') else '' }}">
           <input type="hidden" name="event_window" value="{{ event_window }}">
+          <input type="hidden" name="view_filter" value="{{ selected }}">
+          <input type="hidden" name="view_source" value="{{ source }}">
+          <input type="hidden" name="view_owner" value="{{ owner }}">
+          <input type="hidden" name="view_stage" value="{{ stage }}">
+          <input type="hidden" name="view_org_type" value="{{ organization_type }}">
+          <input type="hidden" name="view_region" value="{{ region }}">
+          <input type="hidden" name="view_platform" value="{{ platform }}">
+          <input type="hidden" name="view_event_window" value="{{ event_window }}">
+          <input type="hidden" name="view_scoring_filter" value="{{ scoring_filter }}">
+          <input type="hidden" name="view_score_min" value="{{ score_min if score_min is not none else '' }}">
+          <input type="hidden" name="view_score_max" value="{{ score_max if score_max is not none else '' }}">
+          <input type="hidden" name="view_show_suppressed" value="{{ '1' if show_suppressed else '' }}">
+          <input type="hidden" name="view_sort" value="{{ sort }}">
           <label class="assignment-check-label"><input type="checkbox" name="is_play" value="1"> Save as play</label>
           <button type="submit" class="button button-small">Save view</button>
         </form>

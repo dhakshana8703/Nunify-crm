@@ -131,8 +131,12 @@ class SqlAccountMergeStore:
             return
         if table_exists(self.connection, "account_sources"):
             self.connection.execute("""
-                INSERT INTO account_sources(account_id, source_slug, source_id, run_id, row_number, sheet_name, observed_at)
-                SELECT ?, source_slug, source_id, run_id, row_number, sheet_name, observed_at
+                INSERT INTO account_sources(
+                    account_id, source_slug, source_id, run_id, row_number, sheet_name, observed_at,
+                    source_record_url, last_seen
+                )
+                SELECT ?, source_slug, source_id, run_id, row_number, sheet_name, observed_at,
+                       source_record_url, last_seen
                 FROM account_sources WHERE account_id IN (SELECT value FROM json_each(?))
                 ON CONFLICT DO NOTHING
             """, (winner, ids))

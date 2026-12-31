@@ -36,7 +36,8 @@ CREATE TABLE IF NOT EXISTS sales_views (
     message_angle TEXT NOT NULL DEFAULT '',
     min_members BIGINT CHECK (min_members IS NULL OR min_members >= 0),
     event_window TEXT NOT NULL DEFAULT '' {EVENT_WINDOW_CHECK},
-    seed_key TEXT UNIQUE
+    seed_key TEXT UNIQUE,
+    filters_json TEXT NOT NULL DEFAULT '{{}}'
 );
 """
 CAMPAIGNS_DDL = f"""
@@ -132,9 +133,13 @@ def _migrate_sales_views(connection):
             connection.execute("ALTER TABLE sales_views ALTER COLUMN created_by DROP NOT NULL")
             _pg_drop_check_constraints(connection, "sales_views", "platform")
             connection.execute(f"ALTER TABLE sales_views ADD CONSTRAINT sales_views_platform_check {PLATFORM_CHECK}")
+        if "filters_json" not in cols:
+            connection.execute("ALTER TABLE sales_views ADD COLUMN filters_json TEXT NOT NULL DEFAULT '{}'")
         return
 
     if not needs_upgrade:
+        if "filters_json" not in cols:
+            connection.execute("ALTER TABLE sales_views ADD COLUMN filters_json TEXT NOT NULL DEFAULT '{}'")
         return
     rows = connection.execute("SELECT * FROM sales_views").fetchall()
     old_cols = set(rows[0].keys()) if rows else cols
@@ -340,15 +345,16 @@ class CampaignStore:
         return self.connection.execute("SELECT * FROM people WHERE id = ? AND deleted_at IS NULL", (person_id,)).fetchone()
 
     def create_view(self, name, account_type, platform, actor_id, occurred_at,
-                    *, is_play=False, description="", message_angle="", min_members=None, event_window=""):
+                    *, is_play=False, description="", message_angle="", min_members=None, event_window="",
+                    filters_json="{}"):
         cursor = self.connection.execute("""
             INSERT INTO sales_views(
                 name, organization_type, platform, created_by, created_at,
-                is_play, description, message_angle, min_members, event_window
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (name) DO NOTHING
+                is_play, description, message_angle, min_members, event_window, filters_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (name) DO NOTHING
         """, (
             name, account_type, platform, actor_id, timestamp(occurred_at),
-            int(bool(is_play)), description, message_angle, min_members, event_window,
+            int(bool(is_play)), description, message_angle, min_members, event_window, filters_json or "{}",
         ))
         return cursor.lastrowid if cursor.rowcount == 1 else None
 

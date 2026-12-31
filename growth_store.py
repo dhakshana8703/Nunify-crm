@@ -324,6 +324,11 @@ class SqlGrowthStore:
         row = self.connection.execute("SELECT value FROM workflow_settings WHERE key = 'qualification'").fetchone()
         return merged_qualification_rules(json.loads(row["value"]) if row else None)
 
+    def active_personas(self):
+        from persona_store import SqlPersonaStore
+
+        return SqlPersonaStore(self.connection).list_personas(active_only=True)
+
     def save_rules(self, config):
         self.connection.execute("""
             INSERT INTO workflow_settings(key, value) VALUES ('qualification', ?)
@@ -841,10 +846,79 @@ class SqlGrowthStore:
         event_id = self.connection.execute(
             "SELECT id FROM events WHERE identity_key = ?", (identity_key,),
         ).fetchone()["id"]
-        self.connection.execute("""
-            INSERT OR IGNORE INTO event_orgs(event_id, account_id, role) VALUES (?, ?, 'host')
-        """, (event_id, account_id))
+        self._link_detected_event_roles(event_id, account_id, event_data, observed_iso)
         return event_id
+
+    def _link_detected_event_roles(self, event_id, account_id, event_data, observed_iso):
+        """Link corroborated R1-10 event roles without auto-creating speculative accounts."""
+        from crm_core.event_roles import detect_event_roles
+        from organization_identity import root_domain
+
+        owner_row = self.connection.execute(
+            "SELECT name, domain, root_domain FROM accounts WHERE id = ?", (account_id,),
+        ).fetchone()
+        agency_domains = SqlAccountClassificationStore(self.connection).config().get("agency_domains", ())
+        roles = detect_event_roles(
+            organizer_name=event_data.get("organizer_name") or (owner_row["name"] if owner_row else ""),
+            organizer_email=event_data.get("organizer_email") or "",
+            brand_domain=event_data.get("brand_domain") or (
+                (owner_row["root_domain"] or owner_row["domain"]) if owner_row else ""
+            ),
+            page_text=event_data.get("page_text") or event_data.get("description") or "",
+            venue_name=event_data.get("venue_name") or "",
+            agency_domains=agency_domains,
+        )
+        linked_any = False
+        ambiguous = []
+        for entry in roles:
+            if not entry["create_account"]:
+                continue
+            target_id = None
+            if entry["domain"]:
+                match = self.connection.execute(
+                    "SELECT id FROM accounts WHERE root_domain = ? AND deleted_at IS NULL "
+                    "AND NOT EXISTS (SELECT 1 FROM account_merges WHERE from_id = accounts.id)",
+                    (root_domain(entry["domain"]),),
+                ).fetchone()
+                if match:
+                    target_id = match["id"]
+            if target_id is None and entry["name"]:
+                matches = self.connection.execute(
+                    "SELECT id FROM accounts WHERE LOWER(name) = LOWER(?) AND deleted_at IS NULL "
+                    "AND NOT EXISTS (SELECT 1 FROM account_merges WHERE from_id = accounts.id)",
+                    (entry["name"],),
+                ).fetchall()
+                if len(matches) == 1:
+                    target_id = matches[0]["id"]
+            if target_id is not None:
+                self.connection.execute(
+                    "INSERT OR IGNORE INTO event_orgs(event_id, account_id, role) VALUES (?, ?, ?)",
+                    (event_id, target_id, entry["role"]),
+                )
+                linked_any = True
+            else:
+                ambiguous.append({"role": entry["role"], "name": entry["name"], "domain": entry["domain"], "reason": entry["reason"]})
+        if not linked_any:
+            self.connection.execute(
+                "INSERT OR IGNORE INTO event_orgs(event_id, account_id, role) VALUES (?, ?, 'host')",
+                (event_id, account_id),
+            )
+        if ambiguous:
+            self.connection.execute("""
+                INSERT INTO account_signals(
+                    account_id, signal_type, signal_value, detail_json, evidence_url, observed_at, confidence, source
+                ) VALUES (?, 'event_role_review', ?, ?, ?, ?, 'low', 'website_crawl')
+                ON CONFLICT (account_id, source, signal_type) DO UPDATE SET
+                    signal_value = excluded.signal_value,
+                    detail_json = excluded.detail_json,
+                    observed_at = excluded.observed_at
+            """, (
+                account_id,
+                str(len(ambiguous)),
+                json.dumps({"event_id": event_id, "candidates": ambiguous}, sort_keys=True),
+                event_data.get("url") or "",
+                observed_iso[:10],
+            ))
 
     def save_account_crawl_outcome(self, account_id, outcome, observed_at):
         """Persist signals, discovered events, crawl timestamps, and refreshed canonical facts for one account."""

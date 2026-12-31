@@ -68,12 +68,18 @@ class ApolloProvider:
         if not domain or is_platform_domain(host):
             raise ValueError("A verified company domain is required for Apollo.")
         if job["action"] == "people_search":
-            return self._search(domain, job.get("titles", (job.get("title"),)), include_similar="titles" in job)
+            return self._search(
+                domain,
+                job.get("titles", (job.get("title"),)),
+                include_similar="titles" in job,
+                seniorities=job.get("seniorities", ()),
+                departments=job.get("departments", ()),
+            )
         if job["action"] == "email_unlock":
             return self._unlock(domain, text_value(job.get("apollo_person_id")))
         raise ValueError("This Apollo action is unavailable.")
 
-    def _search(self, domain, titles, *, include_similar):
+    def _search(self, domain, titles, *, include_similar, seniorities=(), departments=()):
         if not isinstance(titles, (tuple, list)):
             raise ValueError("Provide job titles as a list for Apollo people search.")
         titles = tuple(dict.fromkeys(text_value(title) for title in titles))
@@ -82,6 +88,12 @@ class ApolloProvider:
         params = {"q_organization_domains_list[]": domain, "person_titles[]": titles, "per_page": 10}
         if include_similar:
             params["include_similar_titles"] = "true"
+        clean_seniorities = tuple(dict.fromkeys(text_value(s) for s in (seniorities or ()) if text_value(s)))
+        clean_departments = tuple(dict.fromkeys(text_value(d) for d in (departments or ()) if text_value(d)))
+        if clean_seniorities:
+            params["person_seniorities[]"] = clean_seniorities
+        if clean_departments:
+            params["person_departments[]"] = clean_departments
         result = self._post("mixed_people/api_search", params=params)
         people = result.get("people")
         if not isinstance(people, list):

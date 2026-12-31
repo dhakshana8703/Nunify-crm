@@ -1079,11 +1079,26 @@ def enrich_next(store: GrowthStore, provider: EnrichmentProvider, *, clock, job_
         persona = organization_type if organization_type in titles else "other"
         job["title"] = titles[persona]
         if live and not person_id:
-            combined_titles, _p1_titles, _p2_titles = ordered_persona_titles(config, persona)
-            if combined_titles:
-                job["titles"] = combined_titles
-            elif persona in APOLLO_PERSONA_TITLES and job["title"] == DEFAULT_RULES["persona_titles"][persona]:
-                job["titles"] = APOLLO_PERSONA_TITLES[persona]
+            read_personas = getattr(store, "active_personas", None)
+            personas = read_personas() if callable(read_personas) else ()
+            if personas:
+                from crm_core.personas import persona_search_filters
+
+                payload = persona_search_filters(personas, job["organization_type"])
+                if payload["person_titles"]:
+                    job["titles"] = tuple(payload["person_titles"])
+                if payload["person_seniorities"]:
+                    job["seniorities"] = tuple(payload["person_seniorities"])
+                if payload["person_departments"]:
+                    job["departments"] = tuple(payload["person_departments"])
+                if payload["persona_ids"]:
+                    job["persona_ids"] = list(payload["persona_ids"])
+            else:
+                combined_titles, _p1_titles, _p2_titles = ordered_persona_titles(config, persona)
+                if combined_titles:
+                    job["titles"] = combined_titles
+                elif persona in APOLLO_PERSONA_TITLES and job["title"] == DEFAULT_RULES["persona_titles"][persona]:
+                    job["titles"] = APOLLO_PERSONA_TITLES[persona]
         job["domain"] = account["root_domain"] or account["domain"]
         if live and (not root_domain(job["domain"]) or is_platform_domain(job["domain"])):
             store.hold_credit_job(job_id, "Apollo requires a verified organization domain.")
