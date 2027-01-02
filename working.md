@@ -138,3 +138,31 @@
 - **R5-06:** Confirm the 7 open decisions recorded in `docs/R5-06-timing-triggers.md` §5 (window membership vs. day-over-day crossing, 30-day inactivity definition, cap `0-36`, upper-bound inclusivity, task audit rows, Admin-only role, unified window setting for fit scoring).
 - **Live integration verification pending authorization:** Live Apollo sequence connection/enrollment/pause + webhook forwarding (Apollo lacks native all-6-event webhooks), live HubSpot deal outcome sync, disposable PostgreSQL / Neon branch verification across all R1–R5 PG tests, and R4-08 `D1`/`D2`/`D6`/`D7`.
 - **Readiness:** Ready for combined R4 + R5 offline human UAT once the user chooses to launch a unified R4/R5 demo environment. No push, merge, deploy, or R6 work performed.
+
+---
+
+## R1/R2 Targeted Audit Corrections (`r1-r2-audit-fixes`)
+
+- **Date:** 2027-01-02 (IST)
+- **Docs checkpoint on `r5-completion-demo`:** `5471c4b` (`5471c4b5600bdb30e5bb24f709b7823aa3fb7297`) — six R5 specification files only (`docs/R5-01..R5-06*.md`).
+- **Correction worktree / branch:** `instance/r1-r2-audit-fixes` (`r1-r2-audit-fixes`), branched from `5471c4b`.
+- **Commit chain:**
+  - `a3b322a` — Batch 1 (`A-1`, `A-2`, `A-3`, `A-10`): boolean-safe `NOT COALESCE(a.suppressed, FALSE)` in `account_classification_store.py`, exact relation scoping `c.conrelid = to_regclass('source_health_events')` in `source_run_store.py`, legacy `people.outreach_status` guard in `workflow_store.py` (`pause_restricted_campaign_members` + `suppression_reason`), and `failing_db.dialect` forwarding in `tests/test_r203_migration.py`.
+  - `8c80ff2` — Batch 2 (`A-4`, `A-5`, `A-7`): missing-`points` guard in `templates/growth_account.html`, locked `scoring_enabled` revalidation + signed preview token check in `workflow_web.py` (`BEGIN IMMEDIATE` / `pg_advisory_xact_lock(721814336793914)`), and accurate bulk enrichment return-value counting in `workflow_web.py`.
+  - `86b243b` — Batch 3 (`A-1` collector, `A-8`, `B-1`, `B-2`, `B-4`, `B-5`): `COALESCE(a.suppressed, FALSE)` + `event_extraction_flags()` validation before promotion in `collector_store.py`, `raw_pages.content_kind` (`html` vs `payload_json`) in `source_run_store.py` / `source_worker_store.py` / `collector_store.py` / `crm_core/source_worker.py` / `crm_core/collector_runner.py`, opt-in network-safe `configured_collectors()` / `configured_alert_port()` in `worker.py`, disconnected collector-control visibility in `templates/sources.html`, and D5 preview-first test alignment (`tests/test_r1_batch2_batch3.py`, `tests/test_r1_review_and_scheduler_fixes.py`).
+  - `a103bf4` — Batch 4 (`A-6`, `B-3`): case-insensitive phrase prefix with case-sensitive org capture in `crm_core/event_roles.py`, bounded `page_text`/`organizer_email`/`brand_domain` output in `crm_core/website_crawl.py`, `"Exhibitor Sales Manager"` added to Organizer P2 seed in `crm_core/personas.py`, and exact-old-seed update + unambiguous-only `persona_id` backfill in `persona_store.py`.
+- **Verified offline test suites (SQLite only; `CRM_TEST_POSTGRES_URL` unset):**
+  - Batch 1: `test_audit_batch1_db_compat` (`4/4` OK); `task-4550` adjacent tests: `test_r203_migration` (`5/5`, `5` PG skipped), `test_r107_classification_store` (`2/2`, `2` PG skipped), `test_r101_projection` (`3/3`), `test_suppression_foundation` (`8/8`).
+  - Batch 2: `test_audit_batch2_safety` (`4/4` OK, including real 2-thread SQLite lock serialization), `test_global_scoring_policy` (`7/7`), `test_r201_route_permissions` (`8/8`).
+  - Batch 3: `test_audit_batch3_collector` (`5/5`), `test_r1_batch2_batch3` (`5/5`), `test_r1_review_and_scheduler_fixes` (`3/3`), `test_r408_collector_integration` (`6/6`), `test_r408_directory_collector_batch1` (`5/5`), `test_core_boundary` (`3/3`).
+  - Batch 4: `test_audit_batch4_intel_personas` (`4/4`), `test_r1_batch1_integrations` (`5/5`), `test_core_boundary` (`3/3`); `test_r403_crawl_workflow_integration` (`7/8`, `1` pre-existing R1-10 assertion drift `b"Role: Host"` vs `.role-pill`, `6` PG skipped) and `test_r403_persistence_and_facts` (`6/7`, `1` pre-existing R1-10 assertion drift expecting no `'event_role_review'` signal, `6` PG skipped).
+  - Cross-release smoke (`task-4718`): `test_r503_webhook_activity` (`5/5`, `1` PG skipped), `test_r505_reporting` (`9/9`), `test_r506_timing_triggers` (`10/10`), `test_r102_merge` (`8/8`), `test_r102_normalization` (`4/4`), `test_source_scheduling` (`6/6`).
+- **Held / deferred / pending:**
+  - **HOLD `A-9` (`DEF-R405-01`):** `growth_store.py:1438-1459` `auto_enrichment_candidates` left unchanged pending stakeholder confirmation of exact stage exclusions (`won`, `lost`, `customer`, `handed_off`, `disqualified`). Proposed options: (1) exclude `won`, `lost`, `customer`, `disqualified` (and optionally `handed_off`), (2) allow-list only `qualified` (+ `assigned`/`working`), or (3) make excluded stages Admin-configurable.
+  - **Deferred `B-6`:** Single-URL Cvent extractor and live console deferred until live collection preparation phase.
+  - **Already resolved prior to this branch:** `R1-13.6` full-refresh mode (`bcab0ae`).
+  - **Pending PostgreSQL / Neon verification (not executed):** `A-1` (`account_classification_store.py`, `collector_store.py`), `A-2` (`source_run_store.py` `to_regclass`), `A-5` (`pg_advisory_xact_lock`), `A-10` (`test_r203_migration.py`), plus all skipped PG test classes (`20` skipped across the targeted runs above, plus `38` in `test_sources`/`test_r4_02_directory`).
+  - **Historical `BLOCKED` criteria preserved (7):** `R1-03.3`, `R1-04.6`, `R1-06.3`, `R1-07.6`, `R1-08.4`, `R1-09.3`, `R1-10.2`.
+  - **Minor Section C findings (no code change):** R1-05.1 surviving visible `"company"` copy in `account.html`, `assignment.html`, `operations.html` (plus intentional HubSpot terms in `hubspot_settings.html`, `suppression.html`); 2 pre-existing R1-10 assertion mismatches in `test_r403_crawl_workflow_integration.py:228` and `test_r403_persistence_and_facts.py:313`.
+  - **Live integrations / deployment deferred:** live cron scheduling, live Apollo/unlocks/sequencing, live HubSpot sync, live Cvent/Directory scraping, SMTP delivery.
+
