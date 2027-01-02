@@ -704,8 +704,10 @@ def assign_bulk_action():
                     continue
                 if bulk_action == "enrich":
                     try:
-                        request_enrichment(growth_store, account, None, user, observed=observed)
-                        updated += 1
+                        if request_enrichment(growth_store, account, None, user, observed=observed):
+                            updated += 1
+                        else:
+                            skipped += 1
                     except (GrowthConflict, GrowthInvalid, GrowthMissing, GrowthRestricted, PermissionError, ValueError):
                         skipped += 1
                 else:
@@ -763,9 +765,13 @@ def assign_round_robin():
         store = SqlAssignmentStore(connection)
         from crm_core.growth import scoring_is_enabled
         from growth_store import SqlGrowthStore
-        allow_discovered = not scoring_is_enabled(SqlGrowthStore(connection).rules())
         with transaction(connection):
             user = staff_required(connection=connection)
+            # Serialized under BEGIN IMMEDIATE (SQLite) / pg_advisory_xact_lock (PG) with toggle_scoring().
+            scoring_enabled = scoring_is_enabled(SqlGrowthStore(connection).rules())
+            if confirmation and "scoring_enabled" in previous and previous["scoring_enabled"] != scoring_enabled:
+                raise StaleAssignment("Scoring policy changed. Preview the round-robin allocation again.")
+            allow_discovered = not scoring_enabled
             accounts = ((account_required(account_id), rev) for account_id, rev in selection)
             groups, unallocated, snapshot = round_robin_plan(store.rep_workloads(now()), accounts, rep_ids, cap,
                                                              store.restriction_for, allow_discovered=allow_discovered,
@@ -780,7 +786,7 @@ def assign_round_robin():
 
     allocation = signer.dumps({
         "actor_id": user["id"], "selection": selection, "rep_ids": rep_ids, "cap": cap, "rules": rules,
-        "snapshot": snapshot,
+        "snapshot": snapshot, "scoring_enabled": scoring_enabled,
     })
     return render_template(
         "assignment.html", allocation=allocation, allocation_groups=groups, allocation_count=count,

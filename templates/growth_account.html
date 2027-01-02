@@ -39,7 +39,7 @@
               {% else %}
                 {{ item.label }}
               {% endif %}
-              ({{ '+' if item.points > 0 else '' }}{{ item.points }})
+              {% if item.points is defined and item.points is not none %}({{ '+' if item.points > 0 else '' }}{{ item.points }}){% endif %}
               {% if item.input_value is defined %} - Input: {{ item.input_value }}{% endif %}
               {% if item.reason %} <small>- {{ item.reason }}</small>{% endif %}
             </li>
