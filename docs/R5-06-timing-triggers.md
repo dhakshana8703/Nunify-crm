@@ -4,8 +4,8 @@
 **Story:** R5-06 — Timing triggers  
 **Authoritative product source:** `Outbound_CRM_Dev_Stories_1.pdf`, page 30, R5-06 (`docs/stories/07_R5_campaigns_reporting.md`)  
 **Depends on:** R2-04  
-**Branch:** `r5-06-timing-triggers` (base `16427eb` / `r5-04-campaign-steps`, uncommitted)  
-**Status:** Implemented, awaiting final verification (PostgreSQL/Neon + browser pass) and product-rule sign-off. Not committed, pushed, merged, or deployed.
+**Branch:** `r5-completion-demo` (ported cleanly from `r5-06-timing-triggers` `114bee1` as `e4a683d`; final R5 code `4bd4836`)  
+**Status:** Complete offline on `r5-completion-demo`, awaiting combined R4/R5 human UAT, Neon branch rehearsal, and product-rule sign-off. Not pushed, merged, or deployed.
 
 > Note: The root workspace holds the pre-implementation read-only audit guardrail at `docs/R5-06-timing-triggers.md`. This file records the exact branch state, verified behavior, and remaining open decisions without overriding Goutham's source requirement.
 
@@ -69,3 +69,14 @@
 5. **Automated task audit entries:** `create_timing_task()` omits `task_created` audit rows (matching `campaign_store.py::create_step_task()`).
 6. **Configuration role:** Restricted to Admin (matching `docs/architecture.md` §5.2 and `POST /operations/qualification-settings`).
 7. **Unified window setting across fit scoring:** `growth_ops.py` qualification calls and `worker.py::run_nightly_fit_recalculation()` remain on env defaults / `(4, 9)` outside R5-06's listed Touches.
+
+---
+
+## 6. Manual UAT Scenarios (Not Yet Executed by Human)
+
+| ID | AC | Persona | Steps | Expected Result |
+| --- | --- | --- | --- | --- |
+| UAT-R506-1 | AC3 | Admin, Manager, SDR | Sign in as Admin on `/operations`, view **Planning window bounds** (`4` to `9`). Verify invalid (`10` to `4`) fails `400` and Manager/SDR receive `403`. Update to `3` to `10` and save, then restore `4` to `9`. | Bounds persist and audit (`planning_window_updated`); non-admin denied. |
+| UAT-R506-2 | AC2 | Manager / Admin | Open `/assignment`, filter Owner status to **In window - unassigned**. | Only non-suppressed unassigned accounts whose next event lies within configured months show `In window - unassigned` badge; out-of-window and assigned accounts are excluded. |
+| UAT-R506-3 | AC1 | Admin / SDR | Run offline timing-trigger harness once, then run a second time on the same day; open `/today` as assigned SDR. | Creates **one** task titled `Event in planning window: {event} on {date}` for inactive assigned in-window account; skips recently contacted (`<30d`) and out-of-window accounts; second run creates `0` duplicates. |
+| UAT-R506-4 | AC1, AC3 | SDR | Change planning window bounds to exclude the test account's event date and check `/today` planning cue. | `/today` reflects the DB-configured window bounds immediately. |
