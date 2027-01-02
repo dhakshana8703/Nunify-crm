@@ -18,7 +18,14 @@
           {% if saved_source %}
             {% if source.slug in saved_exports %}
               {% set cstate = collector_states.get(source.slug) if collector_states is defined else none %}
-              <p>Saved source - {% if source.next_run_at %}Next run {{ source.next_run_at[:16]|replace('T', ' ') }} UTC{% else %}Schedule paused{% endif %} · {{ 'Live collector enabled' if (cstate and cstate.enabled) else 'Live collector disabled' }}{% if source.slug == 'cvent' and not source.cadence %} · Built-in weekly preset available under Schedule{% endif %}</p>
+              {% set lsum = listing_summaries.get(source.slug) if listing_summaries is defined else none %}
+              <p>Saved source - {% if source.next_run_at %}Next run {{ source.next_run_at[:16]|replace('T', ' ') }} UTC{% else %}Schedule paused{% endif %} · {{ 'Live collector enabled' if (cstate and cstate.enabled) else 'Live collector disabled' }}{% if cstate %} · Delay {{ '%g'|format(cstate.delay_min_seconds) }}-{{ '%g'|format(cstate.delay_max_seconds) }}s{% endif %}{% if source.slug == 'cvent' and not source.cadence %} · Built-in weekly preset available under Schedule{% endif %}</p>
+              {% if cstate and cstate.cursor %}
+                <p class="collector-checkpoint">Checkpoint: mode {{ cstate.cursor.get('mode', 'incremental') }}{% if cstate.cursor.get('partition_key') %} · partition {{ cstate.cursor.get('partition_key') }}{% endif %} · last page {{ cstate.cursor.get('last_page', 0) }}{% if cstate.cursor.get('last_updated_watermark') %} · watermark {{ cstate.cursor.get('last_updated_watermark') }}{% endif %}{% if cstate.cursor.get('last_full_run_at') %} · last full run {{ cstate.cursor.get('last_full_run_at')[:16]|replace('T', ' ') }} UTC{% endif %}</p>
+              {% endif %}
+              {% if lsum and lsum.total %}
+                <p class="collector-listings">Tracked listings: {{ lsum.active }} active · {{ lsum.gone }} gone (US: {{ lsum.US }}, Canada: {{ lsum.Canada }}, International: {{ lsum.International }})</p>
+              {% endif %}
             {% else %}
               <p>Connector disconnected. Saved records remain available.</p>
             {% endif %}
@@ -63,15 +70,29 @@
                 <button class="button button-small" type="submit">Save schedule</button>
               </form>
             </details>
+            <details>
+              <summary>Collector settings</summary>
+              <form class="workflow-form" method="post" action="{{ url_for('source_ops.collector_settings', slug=source.slug) }}">
+                {{ csrf() }}
+                <label>Delay min (seconds) <input type="number" name="delay_min_seconds" min="0" max="60" step="0.5" value="{{ cstate.delay_min_seconds if cstate else 2.0 }}" required></label>
+                <label>Delay max (seconds) <input type="number" name="delay_max_seconds" min="0" max="60" step="0.5" value="{{ cstate.delay_max_seconds if cstate else 5.0 }}" required></label>
+                <button class="button button-small" type="submit">Save delay</button>
+              </form>
+            </details>
             {% if source.adapter == 'cvent' %}
               <form method="post" action="{{ url_for('source_ops.queue', slug=source.slug) }}">
                 {{ csrf() }}
                 <button class="button button-small" type="submit">Run now (stage Cvent export)</button>
               </form>
+            {% elif source.adapter == 'directory' %}
+              <form method="post" action="{{ url_for('source_ops.queue', slug=source.slug) }}">
+                {{ csrf() }}
+                <button class="button button-small" type="submit">Run incremental</button>
+              </form>
             {% endif %}
             <form method="post" action="{{ url_for('source_ops.full_refresh', slug=source.slug) }}">
               {{ csrf() }}
-              <button class="button button-small" type="submit">Full refresh</button>
+              <button class="button button-small" type="submit">Run full refresh</button>
             </form>
             {% set cstate = collector_states.get(source.slug) if collector_states is defined else none %}
             <form method="post" action="{{ url_for('source_ops.toggle_enabled', slug=source.slug) }}">

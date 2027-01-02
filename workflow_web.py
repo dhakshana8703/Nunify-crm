@@ -79,6 +79,7 @@ LABELS = {
     "apollo": "Apollo", "apollo_offline": "Offline enrichment", "cvent": "Cvent event",
     "cvent_event": "Cvent event", "directory": "Directory of Associations",
     "demo": "Demo", "manual": "Manual entry", "source": "Imported source",
+    "zero_records": "Zero records", "low_yield": "Low yield", "skipped": "Skipped", "failed": "Failed",
 }
 
 

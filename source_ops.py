@@ -394,6 +394,7 @@ def index():
     from collector_store import SqlCollectorStore
     cstore = SqlCollectorStore(connection)
     collector_states = {item["slug"]: cstore.collector_state(item["slug"]) for item in sources if item["adapter"] in ("cvent", "directory")}
+    listing_summaries = {item["slug"]: cstore.listing_summary(item["slug"]) for item in sources if item["adapter"] in ("cvent", "directory")}
     external_latest = {
         item["slug"]: store.latest_source_run_summary(item["slug"])
         for item in sources if item["adapter"] == "external"
@@ -402,7 +403,7 @@ def index():
                            state=state, order="ASC" if oldest else "DESC", directory_defaults=defaults,
                            cvent_latest=cvent_latest, directory_latest=directory_latest,
                            external_latest=external_latest, active_runs=active_runs,
-                           collector_states=collector_states,
+                           collector_states=collector_states, listing_summaries=listing_summaries,
                            saved_exports=connectors, health_events=store.health_events(), promotion_modes=promotion_modes,
                            pagination=pagination,
                            upload_sources=[item for item in sources if item["adapter"] in {"upload", "external", "directory"}],
@@ -786,6 +787,27 @@ def toggle_enabled(slug):
             "source": slug, "collector_enabled": enabled,
         })
     flash(f"Collector {'enabled' if enabled else 'disabled'} for {slug}.", "success")
+    return redirect(url_for("source_ops.index"), code=303)
+
+
+@bp.post("/sources/<slug>/collector-settings")
+def collector_settings(slug):
+    from collector_store import SqlCollectorStore
+
+    connection = _admin_db()
+    delay_min = request.form.get("delay_min_seconds", "")
+    delay_max = request.form.get("delay_max_seconds", "")
+    try:
+        with transaction(connection):
+            _admin_db(connection)
+            low, high = SqlCollectorStore(connection).save_delay_bounds(slug, delay_min, delay_max, utcnow())
+            SqlSourceRuns(connection).record(g.crm_user["id"], "source_policy_changed", {
+                "source": slug, "delay_min_seconds": low, "delay_max_seconds": high,
+            })
+    except ValueError as error:
+        flash(str(error), "error")
+        return redirect(url_for("source_ops.index"), code=303)
+    flash(f"Collection delay updated to {low:g}-{high:g} seconds for {slug}.", "success")
     return redirect(url_for("source_ops.index"), code=303)
 
 
