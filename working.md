@@ -166,3 +166,19 @@
   - **Minor Section C findings (no code change):** R1-05.1 surviving visible `"company"` copy in `account.html`, `assignment.html`, `operations.html` (plus intentional HubSpot terms in `hubspot_settings.html`, `suppression.html`); 2 pre-existing R1-10 assertion mismatches in `test_r403_crawl_workflow_integration.py:228` and `test_r403_persistence_and_facts.py:313`.
   - **Live integrations / deployment deferred:** live cron scheduling, live Apollo/unlocks/sequencing, live HubSpot sync, live Cvent/Directory scraping, SMTP delivery.
 
+---
+
+## R1-R5 Targeted Offline Closure (`r1-r2-audit-fixes`, `98d3d44`)
+
+- **Date:** 2027-01-02 (IST)
+- **Task 1 — Two R1-10 assertion mismatches resolved (`98d3d44`):**
+  - `tests/test_r403_crawl_workflow_integration.py:228`: Updated outdated `b"Role: Host"` assertion to `b'class="stage-pill role-pill is-role-host">Host</span>'` matching R1-10 role-badge requirement (`docs/stories/04_R1b_data_foundation_rest.md:128`). Sequential SQLite run: **`8/8` passed, `8` PG skipped**.
+  - `tests/test_r403_persistence_and_facts.py:313-321`: Verified `event_role_review` was legitimately recorded because the test inserted two unmerged `'Alpha Assoc'` accounts without `root_domain` (ambiguous name match). Updated assertion to require the 3 crawl signals plus `'event_role_review'` with candidate `('host', 'Alpha Assoc')` (`detail` dict). Sequential SQLite run: **`4/4` passed, `4` PG skipped**.
+- **Tasks 2 & 3 — Targeted Edge browser closure verification (disposable SQLite, `CRM_SOURCE_CONNECTORS=none`, `0` external requests, port `5109` stopped cleanly):**
+  - Report & 14 PNGs: `C:\Users\hp\Desktop\nunify-crm\UAT_Report_R1_R5_Offline_Closure\README.md` (`UAT_Report_R4_R5_Combined/` and `UAT_Report/` untouched).
+  - **Passed (automated browser):** `R4-03` (both `Metro Tech Forum` & `Midwest Medical Society` crawled via real `crawl_batch_targets` + offline fetcher; stayed `Discovered` under scoring `OFF`), `R4-08` (disconnected controls visible, `Delay 3-6s` saved, preview-first `ready`/`0` accounts vs isolated automatic `complete`/`1` account/`1` crawl queued), `R5-04` (Step 1 `linkedin_connect` + Step 2 `call` completed via real browser Log activity forms, `0` duplicates, no premature Step 3 task for `day_offset=2`), `R1-01`/`A-3` (paused + `1` stop intent + warning + hidden held task), `A-4` (`200`, no fabricated `(+0)`), `A-5` (OFF manual assign retained ON, stale round-robin preview rejected `409`, ON default excludes unscored), `A-7` (`1` queued → `0` queued / `1` skipped), `A-6` (`Client` + `Producer` `event_orgs` + `.role-pill` badge), `B-2`/`B-4` (`review` + 3 flags + `content_kind='html'` + `0` bad accounts + visible in `/source-review`).
+  - **Minor new cosmetic observation:** Flat collector records in `/source-review` display `"Untitled record"` because the review list expects nested `details.event_name` (non-blocking; validation detail and flags display cleanly).
+  - **Still held / unresolved (Task 4 Stakeholder Decision Register):** `A-9` (`DEF-R405-01` stage exclusions), R4-08 `D1`/`D2`/`D6`/`D7`, R5-04 timing anchor, R5-05 `PENDING_DECISIONS` (5), R5-06 §5 rules (7), `B-6` single-URL Cvent extractor priority, `E-3` `payload_json` sufficiency for non-HTML imports.
+  - **Deferred (not executed):** PostgreSQL/Neon branch verification, live cron, live Apollo/HubSpot/Cvent/Directory/SMTP, production deploy, and human UAT sign-off.
+
+
