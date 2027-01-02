@@ -114,6 +114,23 @@ def _observe_yield(store: WorkerRepository, run, clock, alert_port=None):
                                   kind="low_yield", message=msg, occurred_at=observed.isoformat())
 
 
+def _save_evidence_page(store, run_id, url, raw_html, fallback_payload, fetched_at):
+    save = getattr(store, "save_raw_page", None)
+    if not url or not callable(save):
+        return
+    if isinstance(raw_html, str) and raw_html:
+        content, kind = raw_html, "html"
+    else:
+        content = fallback_payload if isinstance(fallback_payload, str) else json.dumps(
+            fallback_payload, ensure_ascii=False, sort_keys=True, default=str,
+        )
+        kind = "payload_json"
+    try:
+        save(run_id, url, content, fetched_at, content_kind=kind)
+    except TypeError:
+        save(run_id, url, content, fetched_at)
+
+
 def _process_saved(store: WorkerRepository, run, config, reader, clock, evaluator, batch_size, timezone_name):
     run_id = run["id"]
     promote = config["phase"] == "promote"
@@ -156,9 +173,7 @@ def _process_saved(store: WorkerRepository, run, config, reader, clock, evaluato
             for row in rows:
                 payload = json.loads(row["payload_json"])
                 raw_url = _text(payload.get("source_url") or payload.get("url") or (payload.get("raw") or {}).get("url"))
-                if raw_url and callable(getattr(store, "save_raw_page", None)):
-                    raw_content = payload.get("_raw_html") or row["payload_json"]
-                    store.save_raw_page(run_id, raw_url, raw_content, clock())
+                _save_evidence_page(store, run_id, raw_url, payload.get("_raw_html"), row["payload_json"], clock())
                 decision = store.replay(run["adapter"], payload)
                 if (run["adapter"] == "cvent" and "details" in payload
                         and not payload.get("error") and not payload.get("duplicate")):
@@ -206,8 +221,7 @@ def _process_intake(store: WorkerRepository, run, clock):
         for row in rows:
             payload = _apply_source_defaults(json.loads(row["payload_json"]), defaults)
             raw_url = _text(payload.get("source_url") or payload.get("url"))
-            if raw_url and callable(getattr(store, "save_raw_page", None)):
-                store.save_raw_page(run["id"], raw_url, payload.get("_raw_html") or row["payload_json"], clock())
+            _save_evidence_page(store, run["id"], raw_url, payload.get("_raw_html"), row["payload_json"], clock())
             if policy is not None:
                 domain = organization_host(_text(payload.get("domain") or payload.get("website")))
                 if domain and store.intake.organization_blocked(domain):
@@ -295,8 +309,7 @@ def _process_file_upload(store: WorkerRepository, run, config, clock, batch_size
                                   run_id=run_id, row_number=row_number, source_slug=run["source_slug"],
                                   content_sha256=config["content_sha256"], sheet_name=config["sheet_name"])
                 raw_url = _text(payload.get("source_url") or payload.get("url") or raw.get("source_url") or raw.get("url"))
-                if raw_url and callable(getattr(store, "save_raw_page", None)):
-                    store.save_raw_page(run_id, raw_url, raw.get("_raw_html") or row["payload_json"], clock())
+                _save_evidence_page(store, run_id, raw_url, raw.get("_raw_html"), row["payload_json"], clock())
                 invalid = validation_reason(payload)
                 if invalid:
                     changes.append((run_id, row_number, "invalid", invalid, "invalid", "invalid"))

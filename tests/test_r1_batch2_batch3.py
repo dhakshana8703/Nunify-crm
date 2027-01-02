@@ -108,31 +108,55 @@ class R1Batch2And3IntegrationsTest(unittest.TestCase):
         rec_a = {
             "source_id": "L-1", "name": "Owned Assoc", "domain": "owned-assoc.org",
             "source_url": "https://dir.example/1", "collection_region": "US",
+            "type": "National", "category": "professional", "member_count": "5000",
             "event_name": "Owned Annual Expo", "start_date": ev_date, "last_updated": "2026-12-30",
         }
         rec_b = {
             "source_id": "L-2", "name": "Vanishing Org", "domain": "vanishing.org",
             "source_url": "https://dir.example/2", "collection_region": "US",
+            "type": "National", "category": "professional", "member_count": "5000",
         }
         with closing(connect(self.db_path)) as db:
             store = SqlCollectorStore(db)
-            # Run 1: both listings new + creates 1 event task in 4-9m window
+            # Run 1 (explicit automatic mode): both listings new + creates 1 event task in 4-9m window
             r1 = self._new_run(db)
             with db:
                 out1 = run_collector_cycle(
                     store, _FakeCollector([rec_a, rec_b]), source_slug="directory", run_id=r1,
-                    source_config={}, observed_at=self.now, today=self.today, mode="incremental", alert_port=sink,
+                    source_config={}, observed_at=self.now, today=self.today, mode="incremental",
+                    promotion_mode="automatic", alert_port=sink,
                 )
             self.assertEqual(out1["counts"]["new"], 2)
             self.assertEqual(out1["counts"]["tasks_created"], 1)
             self.assertEqual(store.collector_state("directory")["cursor"]["last_page"], 2)
+
+            # Default D5 preview-first mode stages new listings without creating accounts or event tasks
+            rp = self._new_run(db)
+            preview_rec = {
+                "source_id": "L-PREV", "name": "Preview Assoc", "domain": "preview-d5.org",
+                "source_url": "https://dir.example/preview", "collection_region": "US",
+                "type": "National", "category": "professional", "member_count": "5000",
+                "event_name": "Preview Expo", "start_date": ev_date, "last_updated": "2026-12-31",
+            }
+            with db:
+                outp = run_collector_cycle(
+                    store, _FakeCollector([preview_rec]), source_slug="directory", run_id=rp,
+                    source_config={}, observed_at=self.now, today=self.today, mode="incremental", alert_port=sink,
+                )
+            self.assertEqual(outp["state"], "ready")
+            self.assertEqual(outp["counts"]["staged"], 1)
+            self.assertEqual(outp["counts"]["tasks_created"], 0)
+            self.assertEqual(
+                db.execute("SELECT COUNT(*) FROM accounts WHERE root_domain='preview-d5.org'").fetchone()[0], 0,
+            )
 
             # Run 2: same listing unchanged -> zero duplicate task
             r2 = self._new_run(db)
             with db:
                 out2 = run_collector_cycle(
                     store, _FakeCollector([rec_a, rec_b]), source_slug="directory", run_id=r2,
-                    source_config={}, observed_at=self.now, today=self.today, mode="incremental", alert_port=sink,
+                    source_config={}, observed_at=self.now, today=self.today, mode="incremental",
+                    promotion_mode="automatic", alert_port=sink,
                 )
             self.assertEqual(out2["counts"]["unchanged"], 2)
             self.assertEqual(out2["counts"]["tasks_created"], 0)
@@ -143,7 +167,8 @@ class R1Batch2And3IntegrationsTest(unittest.TestCase):
                 with db:
                     outf = run_collector_cycle(
                         store, _FakeCollector([rec_a], all_complete=True), source_slug="directory", run_id=rf,
-                        source_config={}, observed_at=self.now, today=self.today, mode="full", alert_port=sink,
+                        source_config={}, observed_at=self.now, today=self.today, mode="full",
+                        promotion_mode="automatic", alert_port=sink,
                     )
             self.assertEqual(store.listing_states("directory")["L-2"]["status"], "gone")
             self.assertEqual(store.listing_states("directory")["L-2"]["missing_runs"], 3)

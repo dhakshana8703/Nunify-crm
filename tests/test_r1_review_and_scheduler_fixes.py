@@ -218,8 +218,12 @@ class R1ReviewAndSchedulerFixesTest(unittest.TestCase):
             self.assertEqual(enabled_fake.calls, 1)
             run = db.execute("SELECT trigger, state, pages_fetched FROM source_runs WHERE id = ?", (ran,)).fetchone()
             self.assertEqual(run["trigger"], "scheduled")
-            self.assertEqual(run["state"], "complete")
+            # Default D5 promotion_mode='preview' stages records for Admin review instead of auto-promoting.
+            self.assertEqual(run["state"], "ready")
             self.assertEqual(run["pages_fetched"], 1)
+            self.assertEqual(
+                db.execute("SELECT COUNT(*) FROM accounts WHERE root_domain='sched-collector.org'").fetchone()[0], 0,
+            )
             page = db.execute("SELECT url FROM raw_pages WHERE run_id = ?", (ran,)).fetchone()
             self.assertIsNotNone(page)
             next_due = datetime.fromisoformat(

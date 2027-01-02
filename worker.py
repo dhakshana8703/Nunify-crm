@@ -24,6 +24,7 @@ from website_crawler import crawl_batch_targets
 from crm_core.hubspot_delivery import SafeHubSpotFailure
 from crm_core.hubspot_outcomes import run_scheduled_hubspot_outcomes
 from crm_core.hubspot_sync import NIGHTLY_SCHEDULE, matches_sync_portal, run_scheduled_hubspot_sync
+from crm_core.source_alerts import RecordingAlertSink
 from crm_core.timing_triggers import DEFAULT_PLANNING_MAX_MONTHS, DEFAULT_PLANNING_MIN_MONTHS, run_timing_triggers
 from crm_store import configured_database, connect, initialize, is_postgres
 from growth_store import OfflineApollo, SqlGrowthStore, initialize as initialize_growth
@@ -39,6 +40,34 @@ from source_run_store import initialize as initialize_sources
 from source_schedule import next_calendar_run
 from source_worker_service import work_one as process_source_run
 from timing_trigger_store import SqlTimingTriggerStore, load_planning_window
+
+
+def configured_collectors():
+    """Return offline-safe collectors only when explicitly configured (never starts live scraping)."""
+    fixture_raw = os.environ.get("CRM_COLLECTOR_FIXTURE_JSON", "").strip()
+    if not fixture_raw:
+        return {}
+    import json
+    from directory_fixture_collector import FixtureDirectoryCollector
+
+    fixture_path = Path(fixture_raw)
+    if not fixture_path.is_file():
+        raise ValueError(f"Collector fixture file not found: {fixture_path}")
+    data = json.loads(fixture_path.read_text(encoding="utf-8"))
+    partitions = data.get("partitions") if isinstance(data, dict) else None
+    if not isinstance(partitions, dict):
+        raise ValueError("Collector fixture JSON must define a 'partitions' object.")
+    return {"directory": FixtureDirectoryCollector(partitions)}
+
+
+def configured_alert_port():
+    """Return an offline alert sink only when explicitly requested (SMTP remains disabled)."""
+    mode = os.environ.get("CRM_SOURCE_ALERT_MODE", "").strip().lower()
+    if mode in {"", "none", "off"}:
+        return None
+    if mode == "recording":
+        return RecordingAlertSink()
+    raise ValueError("CRM_SOURCE_ALERT_MODE supports only 'none' or 'recording' until SMTP delivery is authorized.")
 
 
 def run_pass(connection, cvent_dir, directory_dir, *, connectors=None, apollo=None,
@@ -177,6 +206,8 @@ def main():
         apollo = ApolloProvider(key)
     database = args.db or configured_database()
     connectors = configured_saved_exports(cvent_dir=args.cvent_dir, directory_dir=args.directory_dir)
+    collectors = configured_collectors()
+    alert_port = configured_alert_port()
     initialize(database)
     with closing(connect(database)) as connection:
         workflow_store.initialize(connection)
@@ -189,12 +220,17 @@ def main():
         initialize_campaigns(connection)
         initialize_account_facts(connection)
         initialize_classification(connection)
+        if collectors:
+            from collector_store import initialize_collector
+
+            initialize_collector(connection)
         next_status_update = 0
         while True:
             try:
                 handoff, credit, sources, qualification = run_pass(
                     connection, args.cvent_dir, args.directory_dir, connectors=connectors, apollo=apollo,
                     send_handoff_email=args.send_handoff_email, simulate_handoffs=args.offline,
+                    collectors=collectors or None, alert_port=alert_port,
                 )
                 observed_at = time.monotonic()
                 if observed_at >= next_status_update:

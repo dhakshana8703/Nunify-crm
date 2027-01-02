@@ -44,6 +44,7 @@ CREATE TABLE IF NOT EXISTS raw_pages (
     run_id INTEGER NOT NULL REFERENCES source_runs(id),
     url TEXT NOT NULL,
     content TEXT NOT NULL,
+    content_kind TEXT NOT NULL DEFAULT 'payload_json' CHECK (content_kind IN ('html', 'payload_json', 'text')),
     content_hash TEXT NOT NULL,
     fetched_at TEXT NOT NULL,
     UNIQUE (run_id, url)
@@ -151,6 +152,12 @@ def initialize(connection):
         evidence_columns = {row[1] for row in connection.execute("PRAGMA table_info(imported_source_evidence)")}
         if "first_seen_at" not in evidence_columns:
             connection.execute("ALTER TABLE imported_source_evidence ADD COLUMN first_seen_at TEXT")
+        raw_page_columns = {row[1] for row in connection.execute("PRAGMA table_info(raw_pages)")}
+        if "content_kind" not in raw_page_columns:
+            connection.execute(
+                "ALTER TABLE raw_pages ADD COLUMN content_kind TEXT NOT NULL DEFAULT 'payload_json' "
+                "CHECK (content_kind IN ('html', 'payload_json', 'text'))"
+            )
         _migrate_health_zero_records(connection)
     initialize_review(connection)
     initialize_file_upload(connection)
@@ -515,18 +522,21 @@ class SqlSourceRuns:
             (run_id,),
         )
 
-    def save_raw_page(self, run_id, url, content, fetched_at):
+    def save_raw_page(self, run_id, url, content, fetched_at, *, content_kind="payload_json"):
+        if content_kind not in {"html", "payload_json", "text"}:
+            raise ValueError(f"Unsupported raw page content_kind: {content_kind}")
         text = str(content or "")
         digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
         at = timestamp(fetched_at)
         self.connection.execute(
-            """INSERT INTO raw_pages(run_id, url, content, content_hash, fetched_at)
-               VALUES (?, ?, ?, ?, ?)
+            """INSERT INTO raw_pages(run_id, url, content, content_kind, content_hash, fetched_at)
+               VALUES (?, ?, ?, ?, ?, ?)
                ON CONFLICT(run_id, url) DO UPDATE SET
                    content = excluded.content,
+                   content_kind = excluded.content_kind,
                    content_hash = excluded.content_hash,
                    fetched_at = excluded.fetched_at""",
-            (run_id, str(url).strip(), text, digest, at),
+            (run_id, str(url).strip(), text, content_kind, digest, at),
         )
         return digest
 

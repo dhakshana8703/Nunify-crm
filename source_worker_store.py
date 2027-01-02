@@ -209,10 +209,12 @@ class SourceWorkerStore:
             UPDATE source_run_rows SET validation_flags = ? WHERE run_id = ? AND row_number = ?
         """, (flags_json, run_id, row_number))
 
-    def save_raw_page(self, run_id, url, content, fetched_at):
+    def save_raw_page(self, run_id, url, content, fetched_at, *, content_kind="payload_json"):
         from source_run_store import SqlSourceRuns
 
-        return SqlSourceRuns(self.connection).save_raw_page(run_id, url, content, fetched_at)
+        return SqlSourceRuns(self.connection).save_raw_page(
+            run_id, url, content, fetched_at, content_kind=content_kind,
+        )
 
     def raw_pages_count(self, run_id):
         return self.connection.execute(

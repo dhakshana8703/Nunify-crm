@@ -109,7 +109,20 @@ def run_collector_cycle(
         source_id = str(record.get("source_id") or record.get("source_url") or row_number).strip()
         seen_ids.add(source_id)
         if record.get("source_url"):
-            store.save_raw_page(run_id, str(record["source_url"]), str(record.get("_raw_html") or record), observed_at)
+            raw_html = record.get("_raw_html")
+            if isinstance(raw_html, str) and raw_html:
+                raw_content, content_kind = raw_html, "html"
+            else:
+                import json
+
+                raw_content = json.dumps(record, ensure_ascii=False, sort_keys=True, default=str)
+                content_kind = "payload_json"
+            try:
+                store.save_raw_page(
+                    run_id, str(record["source_url"]), raw_content, observed_at, content_kind=content_kind,
+                )
+            except TypeError:
+                store.save_raw_page(run_id, str(record["source_url"]), raw_content, observed_at)
             if not stats.get("pages_fetched"):
                 pages_fetched += 1
         digest = listing_content_hash(record)

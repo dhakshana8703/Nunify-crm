@@ -113,8 +113,8 @@ class SqlCollectorStore:
             (missing_runs, status, source_slug, source_id),
         )
 
-    def save_raw_page(self, run_id, url, content, fetched_at):
-        return self.runs.save_raw_page(run_id, url, content, fetched_at)
+    def save_raw_page(self, run_id, url, content, fetched_at, *, content_kind="payload_json"):
+        return self.runs.save_raw_page(run_id, url, content, fetched_at, content_kind=content_kind)
 
     def record_health_event(self, source_slug, run_id, kind, message, occurred_at):
         self.connection.execute(
@@ -146,8 +146,11 @@ class SqlCollectorStore:
 
     def promote_or_stage_record(self, source_slug, run_id, row_number, record, *,
                                 promotion_mode="preview", policy=None):
+        from crm_core.account_facts import business_day
         from crm_core.directory_fields import DEFAULT_DIRECTORY_POLICY, directory_upload_policy_reason
+        from crm_core.extraction_validation import event_extraction_flags
         from organization_identity import is_platform_domain, organization_host, root_domain
+        from workflow_store import utcnow
 
         normalized = dict(record)
         domain_text = str(normalized.get("domain") or normalized.get("website") or "").strip()
@@ -157,6 +160,7 @@ class SqlCollectorStore:
             normalized["organization_type"] = "Association"
 
         payload = json.dumps(normalized, sort_keys=True)
+        flags_json = "[]"
         host = organization_host(domain_text)
         if host and self.intake.organization_blocked(host):
             result, detail = "suppressed", "Domain is on the suppression list."
@@ -172,18 +176,35 @@ class SqlCollectorStore:
             )
             if policy_detail:
                 result, detail = "staged", policy_detail
+            elif any(k in normalized for k in ("start_date", "start_date_iso", "end_date", "organizer_company")):
+                details = {
+                    "start_date": normalized.get("start_date", ""),
+                    "start_date_iso": normalized.get("start_date_iso", ""),
+                    "end_date": normalized.get("end_date", ""),
+                    "organizer_company": normalized.get("organizer_company") or normalized.get("name", ""),
+                    "organizer_email": normalized.get("organizer_email") or normalized.get("contact_email", ""),
+                }
+                flags = event_extraction_flags(details, domain_text, business_day(utcnow(), "UTC"))
+                if flags:
+                    flags_json = json.dumps(flags, ensure_ascii=False)
+                    summary = ", ".join(flag["rule"] for flag in flags)
+                    result, detail = "review", f"Correct or verify flagged extraction fields before promotion: {summary}."
+                else:
+                    preview = (promotion_mode != "automatic")
+                    result, detail = evaluate_intake(self.intake, source_slug, normalized, preview=preview)
             else:
                 preview = (promotion_mode != "automatic")
                 result, detail = evaluate_intake(self.intake, source_slug, normalized, preview=preview)
 
         self.connection.execute(
-            """INSERT INTO source_run_rows(run_id, row_number, payload_json, result, detail)
-               VALUES (?, ?, ?, ?, ?)
+            """INSERT INTO source_run_rows(run_id, row_number, payload_json, validation_flags, result, detail)
+               VALUES (?, ?, ?, ?, ?, ?)
                ON CONFLICT(run_id, row_number) DO UPDATE SET
                    payload_json = excluded.payload_json,
+                   validation_flags = excluded.validation_flags,
                    result = excluded.result,
                    detail = excluded.detail""",
-            (run_id, row_number, payload, result, detail),
+            (run_id, row_number, payload, flags_json, result, detail),
         )
         status = "created" if (result == "imported" and str(detail or "").startswith("Created")) else (
             "merged" if result == "imported" else result
@@ -196,7 +217,7 @@ class SqlCollectorStore:
             rd = root_domain(domain_text)
             if rd:
                 acct = self.connection.execute(
-                    """SELECT a.id, COALESCE(a.suppressed, 0) AS suppressed, w.owner_id, u.timezone,
+                    """SELECT a.id, COALESCE(a.suppressed, FALSE) AS suppressed, w.owner_id, u.timezone,
                               a.website_crawled_at
                        FROM accounts a
                        LEFT JOIN account_work w ON w.account_id = a.id
