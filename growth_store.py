@@ -1296,6 +1296,22 @@ class SqlGrowthStore:
     def empty_search_job_id(self, account_id):
         return repeatable_search_id(self.latest_search(account_id))
 
+    def contact_discovery_by_account(self, account_ids):
+        wanted = {int(aid) for aid in account_ids if aid is not None}
+        if not wanted:
+            return {}
+        rows = self.connection.execute("""
+            SELECT j.account_id, j.id, j.state, j.error
+            FROM credit_jobs j
+            JOIN (
+                SELECT account_id, MAX(id) AS latest_id
+                FROM credit_jobs
+                WHERE action = 'people_search' AND person_id IS NULL
+                GROUP BY account_id
+            ) latest ON latest.latest_id = j.id
+        """).fetchall()
+        return {row["account_id"]: dict(row) for row in rows if row["account_id"] in wanted}
+
     def daily_quota(self, user_id):
         return self.connection.execute("SELECT daily_unlock_quota FROM users WHERE id = ?", (user_id,)).fetchone()[0]
 

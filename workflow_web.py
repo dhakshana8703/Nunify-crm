@@ -70,8 +70,8 @@ ASSIGNMENT_SOURCES = (
     ("both", "Both Cvent and Directory"), ("multi", "2+ sources"), ("other", "Other sources"),
 )
 ASSIGNMENT_FILTERS = ("filter", "source", "org_type", "owner", "stage", "show_suppressed",
-                      "region", "platform", "scoring_filter", "event_window", "score_min", "score_max", "company",
-                      "search", "sort", "page_size", "page")
+                      "region", "platform", "scoring_filter", "contact_discovery", "event_window",
+                      "score_min", "score_max", "company", "search", "sort", "page_size", "page")
 ASSIGNMENT_PLATFORMS = (("cvent", "Cvent"), ("other_detected", "Other detected"), ("none", "None"), ("unknown", "Unknown"))
 LABELS = {
     "call": "Call", "email": "Email", "linkedin": "LinkedIn", "note": "Note",
@@ -464,8 +464,9 @@ def assignment():
     def param(key, default=""):
         return request.args[key] if key in request.args else view_params.get(key, default)
 
-    from crm_core.growth import scoring_is_enabled
-    growth_rules = SqlGrowthStore(db()).rules()
+    from crm_core.growth import CONTACT_DISCOVERY_OPTIONS, scoring_is_enabled
+    growth_store = SqlGrowthStore(db())
+    growth_rules = growth_store.rules()
     platform_domains = growth_rules.get("platform_domains")
     scoring_enabled = scoring_is_enabled(growth_rules)
     default_filter = "qualified_unassigned" if scoring_enabled else "unassigned"
@@ -499,6 +500,10 @@ def assignment():
                                     selected, source, owner, stage, organization_type)
     regions = sorted({row["region"] for row in rows if row["region"]}, key=str.casefold)
     facts = {key: str(param(key, "")) for key in ("region", "platform", "event_window", "scoring_filter")}
+    contact_discovery = str(param("contact_discovery", ""))
+    if contact_discovery not in dict(CONTACT_DISCOVERY_OPTIONS):
+        contact_discovery = ""
+    facts["contact_discovery"] = contact_discovery
     for key in ("score_min", "score_max"):
         raw_score = param(key, "")
         if raw_score not in ("", None):
@@ -513,8 +518,10 @@ def assignment():
             facts[key] = None
     if all(facts[key] is not None for key in ("score_min", "score_max")) and facts["score_min"] > facts["score_max"]:
         abort(400, "The minimum fit score must be less than or equal to the maximum.")
+    discovery_by_account = growth_store.contact_discovery_by_account(row["id"] for row in filtered_rows)
     filtered_rows = list(assignment_fact_matches(
-        filtered_rows, user_day(), platform_domains=platform_domains, **facts,
+        filtered_rows, user_day(), platform_domains=platform_domains,
+        discovery_by_account=discovery_by_account, **facts,
     ))
 
     company_options = sorted(
@@ -549,6 +556,7 @@ def assignment():
         stage_options=stage_options, stage=stage, show_suppressed=include_suppressed,
         account_request_count=SqlAccountRequestStore(db()).count(),
         regions=regions, platform_options=ASSIGNMENT_PLATFORMS, scoring_enabled=scoring_enabled,
+        contact_discovery_options=CONTACT_DISCOVERY_OPTIONS,
         disqualification_reasons=DISQUALIFICATION_REASONS, saved_views=saved_views, active_view=active_view, **facts,
     )
 

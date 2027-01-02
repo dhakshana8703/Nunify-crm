@@ -96,6 +96,13 @@
           {% endfor %}
         </select>
       </label>
+      <label>Contact discovery
+        <select name="contact_discovery">
+          {% for value, text in contact_discovery_options %}
+            <option value="{{ value }}"{% if contact_discovery == value %} selected{% endif %}>{{ text }}</option>
+          {% endfor %}
+        </select>
+      </label>
       <label>Sort by
         <select name="sort">
           {% for value, text in (('name', 'Name'), ('fit_score', 'Fit score'), ('next_event', 'Next event'), ('stage', 'Stage')) %}
@@ -289,6 +296,7 @@
             <div><dt>Next event</dt><dd>{% if item.next_event %}<time datetime="{{ item.next_event }}">{{ item.next_event }}</time>{% else %}<span class="is-empty">-</span>{% endif %}</dd></div>
             <div><dt>Events per year</dt><dd>{{ item.events_per_year if item.events_per_year is not none else '-' }}</dd></div>
             <div><dt>Members</dt><dd>{{ item.members if item.members is not none else '-' }}</dd></div>
+            <div><dt>Contact discovery</dt><dd>{% if item.blocked %}<span class="is-empty">-</span>{% else %}<span class="stage-pill is-discovery-{{ item.discovery_status }}">{{ item.discovery_label }}</span>{% endif %}</dd></div>
             <div><dt>Leads unlocked / total</dt><dd>{% if item.blocked %}-{% else %}{{ item.lead_unlocked }} / {{ item.lead_total }}{% endif %}</dd></div>
           </dl>
         </li>

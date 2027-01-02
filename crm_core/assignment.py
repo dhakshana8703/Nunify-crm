@@ -224,16 +224,20 @@ def assignment_rows(accounts, sources_by_account, scores_by_account, selected, s
 
 
 from crm_core.fit_scoring import is_unrecognized_platform
+from crm_core.growth import contact_discovery_status
 
 
 def assignment_fact_matches(accounts, today, *, region, platform, event_window, score_min, score_max,
-                            scoring_filter="", platform_domains=None):
+                            scoring_filter="", platform_domains=None, contact_discovery="",
+                            discovery_by_account=None):
     bounds = event_window_bounds(event_window, today)
+    discovery_map = discovery_by_account or {}
     for account in accounts:
         score = account["fit_score"]
         unrecognized = is_unrecognized_platform(
             account.get("platform"), account.get("platform_detail"), platform_domains,
         )
+        discovery_code, discovery_label = contact_discovery_status(discovery_map.get(account["id"]))
         if region and account["region"] != region or platform and account["platform"] != platform:
             continue
         if scoring_filter == "scored" and score is None:
@@ -242,10 +246,17 @@ def assignment_fact_matches(accounts, today, *, region, platform, event_window, 
             continue
         if scoring_filter == "unrecognized_platform" and not unrecognized:
             continue
+        if contact_discovery and (account.get("blocked") or discovery_code != contact_discovery):
+            continue
         if not matches_event_window(upcoming_date(account["next_event"], today), event_window, bounds):
             continue
         if score_min is not None and (score is None or score < score_min):
             continue
         if score_max is not None and (score is None or score > score_max):
             continue
-        yield dict(account, unrecognized_platform=unrecognized)
+        yield dict(
+            account,
+            unrecognized_platform=unrecognized,
+            discovery_status=discovery_code,
+            discovery_label=discovery_label,
+        )

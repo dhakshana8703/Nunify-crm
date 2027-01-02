@@ -177,6 +177,11 @@ a.credit-badge:hover { text-decoration: underline; }
 .stage-pill.is-qualified, .stage-pill.is-engaged, .stage-pill.is-positive, .stage-pill.is-handed_off, .stage-pill.is-won { border-color: #b7dec8; background: #e6f5ec; color: #145434; }
 .stage-pill.is-disqualified { border-color: #dcdedf; background: #f2f3f4; color: #545b61; }
 .stage-pill.is-lost { border-color: #ebd0cc; background: #fcf1ef; color: #7e2e24; }
+.stage-pill.is-discovery-contacts_found { border-color: #b7dec8; background: #e6f5ec; color: #145434; }
+.stage-pill.is-discovery-no_contacts_found { border-color: #f0cf8c; background: #fff7e6; color: #8a4b00; }
+.stage-pill.is-discovery-pending { border-color: #c9d8ec; background: #eef4fc; color: #244875; }
+.stage-pill.is-discovery-failed { border-color: #ebd0cc; background: #fcf1ef; color: #7e2e24; }
+.stage-pill.is-discovery-not_searched { border-color: var(--border); background: #f4f7f5; color: #545b61; }
 .role-pill { margin-left: 0.4rem; vertical-align: middle; }
 .role-pill.is-role-producer { border-color: #d9c9ec; background: #f4eefb; color: #4c2d73; }
 .role-pill.is-role-client { border-color: #c9d8ec; background: #eef4fc; color: #244875; }

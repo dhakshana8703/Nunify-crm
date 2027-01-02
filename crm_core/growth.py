@@ -142,6 +142,34 @@ def merged_qualification_rules(raw=None):
     merged["scoring_enabled"] = bool(merged.get("scoring_enabled", False))
     return merged
 APOLLO_EMPTY_SEARCH = "Apollo returned no matching contacts."
+CONTACT_DISCOVERY_OPTIONS = (
+    ("", "All"),
+    ("contacts_found", "Contacts found"),
+    ("no_contacts_found", "No contacts found"),
+    ("pending", "Search pending"),
+    ("failed", "Search failed"),
+    ("not_searched", "Not searched"),
+)
+CONTACT_DISCOVERY_LABELS = dict(CONTACT_DISCOVERY_OPTIONS[1:])
+
+
+def contact_discovery_status(latest_job) -> tuple[str, str]:
+    """Classify an account's latest people_search job into one UI discovery state."""
+    if latest_job is None:
+        return "not_searched", CONTACT_DISCOVERY_LABELS["not_searched"]
+    state = latest_job["state"]
+    if state in {"queued", "processing"}:
+        return "pending", CONTACT_DISCOVERY_LABELS["pending"]
+    if state in {"failed", "blocked"}:
+        return "failed", CONTACT_DISCOVERY_LABELS["failed"]
+    if state == "done":
+        error = latest_job["error"] or ""
+        if error == APOLLO_EMPTY_SEARCH:
+            return "no_contacts_found", CONTACT_DISCOVERY_LABELS["no_contacts_found"]
+        if error:
+            return "failed", CONTACT_DISCOVERY_LABELS["failed"]
+        return "contacts_found", CONTACT_DISCOVERY_LABELS["contacts_found"]
+    return "not_searched", CONTACT_DISCOVERY_LABELS["not_searched"]
 APOLLO_PERSONA_TITLES = {
     "association": ("Executive Director", "Chief Executive Officer", "CEO", "VP of Meetings and Events",
                     "Director of Meetings and Events", "Director of Meetings", "VP of Education", "VP of Conferences"),
