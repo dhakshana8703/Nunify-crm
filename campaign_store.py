@@ -4,6 +4,7 @@ import json
 import sqlite3
 
 from crm_core.campaign import EVENT_COUNTER_FIELDS, SEEDED_PLAYS
+from crm_store import table_exists
 from workflow_store import (
     audit, is_blocked, pause_restricted_campaign_members, save_suppression_rule, timestamp, transaction, utcnow,
 )
@@ -523,8 +524,28 @@ class CampaignStore:
         """, (SYSTEM_EMAIL,))
         return self.connection.execute("SELECT id, active FROM users WHERE email = ?", (SYSTEM_EMAIL,)).fetchone()
 
+    def _enqueue_stop_intents(self, paused_members, *, event_member_id, external_contact_id, reason, observed_at):
+        if not paused_members or not table_exists(self.connection, "sequencer_stop_intents"):
+            return
+        now_ts = timestamp(observed_at)
+        seen = set()
+        for row in paused_members:
+            mid = row["id"]
+            if mid in seen:
+                continue
+            seen.add(mid)
+            ext_contact = external_contact_id if mid == event_member_id else ""
+            ext_seq = (row["sequencer_sequence_id"] or "").strip()
+            self.connection.execute("""
+                INSERT INTO sequencer_stop_intents(
+                    member_id, person_id, external_contact_id, external_sequence_id,
+                    reason, state, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)
+                ON CONFLICT (member_id, reason) DO NOTHING
+            """, (mid, row["person_id"], ext_contact, ext_seq, reason, now_ts, now_ts))
+
     def save_event(self, event_id, member_id, event_type, note, content_hash,
-                   occurred_at, received_at, member, actor_id, plan):
+                   occurred_at, received_at, member, actor_id, plan, *, external_contact_id=""):
         activity_id = None
         if plan.outcome:
             activity_id = self.connection.execute("""
@@ -533,7 +554,14 @@ class CampaignStore:
                 VALUES (?, ?, ?, 'email', ?, ?, ?, ?, 'webhook')
             """, (member["account_id"], member["id"], actor_id, plan.outcome,
                   plan.direction, note, timestamp(occurred_at))).lastrowid
+        paused_members = []
         if plan.pause:
+            paused_members.extend(self.connection.execute("""
+                SELECT m.id, m.person_id, c.sequencer_sequence_id
+                FROM campaign_members m
+                JOIN campaigns c ON c.id = m.campaign_id
+                WHERE m.person_id = ? AND m.status = 'active'
+            """, (member["id"],)).fetchall())
             self.connection.execute(
                 "UPDATE campaign_members SET status = 'paused' WHERE person_id = ? AND status = 'active'",
                 (member["id"],),
@@ -546,12 +574,25 @@ class CampaignStore:
         if plan.stage is not None:
             self.connection.execute("UPDATE account_work SET stage = ? WHERE account_id = ?", (plan.stage, member["account_id"]))
         if plan.suppression and member["email"]:
+            paused_members.extend(self.connection.execute("""
+                SELECT m.id, m.person_id, c.sequencer_sequence_id
+                FROM campaign_members m
+                JOIN campaigns c ON c.id = m.campaign_id
+                WHERE m.person_id IN (SELECT id FROM people WHERE email = ?) AND m.status = 'active'
+            """, (member["email"],)).fetchall())
             self.connection.execute("""
                 UPDATE campaign_members SET status = 'paused'
                 WHERE person_id IN (SELECT id FROM people WHERE email = ?) AND status = 'active'
             """, (member["email"],))
             save_suppression_rule(self.connection, "email", member["email"], plan.suppression, actor_id,
                                      received_at, source="sequencer")
+        self._enqueue_stop_intents(
+            paused_members,
+            event_member_id=member_id,
+            external_contact_id=external_contact_id,
+            reason=event_type,
+            observed_at=received_at,
+        )
         self.connection.execute("""
             INSERT INTO sequence_events(id, member_id, event_type, payload_hash, activity_id, occurred_at, received_at)
             VALUES (?, ?, ?, ?, ?, ?, ?)

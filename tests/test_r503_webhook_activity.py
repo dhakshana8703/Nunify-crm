@@ -190,6 +190,104 @@ class R503WebhookActivityTest(unittest.TestCase):
             unsub_rule = connection.execute("SELECT reason, source FROM suppression WHERE kind = 'email' AND value = 'unsub@assocone.org'").fetchall()
             self.assertEqual([tuple(r) for r in unsub_rule], [("opt_out", "sequencer")])
 
+    def test_reply_bounce_unsub_enqueue_durable_stop_intents_and_retry(self):
+        from crm_core.sequencer import SequencerCredential, StopResult
+        from crm_core.sequencer_stops import MAX_STOP_ATTEMPTS, process_stop_intents
+        from sequencer_store import SqlStopIntentStore
+
+        with closing(connect(self.database)) as connection, connection:
+            c1 = connection.execute("SELECT campaign_id FROM campaign_members WHERE id = ?", (self.member_id,)).fetchone()[0]
+            connection.execute("UPDATE campaigns SET sequencer_sequence_id = 'seq-apollo-1' WHERE id = ?", (c1,))
+
+        # Invalid external_contact_id type rejected cleanly.
+        self.assertEqual(
+            self.post_signed({"event_id": "ev-bad-ext", "member_id": self.member_id, "type": "replied", "external_contact_id": 123}).status_code,
+            400,
+        )
+
+        # Reply WITHOUT external_contact_id enqueues pending intent -> skipped_no_external_id visibly on campaign page.
+        self.assertEqual(
+            self.post_signed({"event_id": "ev-reply-noext", "member_id": self.member_id, "type": "replied", "note": "Ping"}).status_code,
+            201,
+        )
+        # Duplicate delivery does NOT duplicate stop intent.
+        self.assertEqual(
+            self.post_signed({"event_id": "ev-reply-noext", "member_id": self.member_id, "type": "replied", "note": "Ping"}).get_json(),
+            {"status": "already_recorded"},
+        )
+        # Bounce WITH external_contact_id pauses via SequencerAdapter.remove_or_pause_contact.
+        self.assertEqual(
+            self.post_signed({
+                "event_id": "ev-bounce-ext",
+                "member_id": self.bounce_member_id,
+                "type": "bounced",
+                "external_contact_id": "apollo-cnt-2",
+            }).status_code,
+            201,
+        )
+        # Unsubscribe WITH external_contact_id exercises retry -> permanent failure after MAX_STOP_ATTEMPTS.
+        self.assertEqual(
+            self.post_signed({
+                "event_id": "ev-unsub-ext",
+                "member_id": self.unsub_member_id,
+                "type": "unsubscribed",
+                "external_contact_id": "apollo-cnt-3",
+            }).status_code,
+            201,
+        )
+
+        class OfflinePauseAdapter:
+            def __init__(self):
+                self.calls = []
+
+            def remove_or_pause_contact(self, credential, sequence_id, contact_id, *, action="pause"):
+                self.calls.append((sequence_id, contact_id, action))
+                if contact_id == "apollo-cnt-3":
+                    raise RuntimeError("Apollo 503 temporary outage")
+                return StopResult(sequence_id=sequence_id, contact_ids=(contact_id,), action=action, provider_mode="mark_as_finished")
+
+        adapter = OfflinePauseAdapter()
+        cred = SequencerCredential(api_key="offline-double-key")
+        with closing(connect(self.database)) as connection, connection:
+            stop_store = SqlStopIntentStore(connection)
+            # Only active rows paused by webhook should enqueue (never finished/removed historical rows).
+            reasons = {
+                row["member_id"]: (row["reason"], row["external_contact_id"], row["external_sequence_id"], row["state"])
+                for row in connection.execute("SELECT member_id, reason, external_contact_id, external_sequence_id, state FROM sequencer_stop_intents")
+            }
+            self.assertEqual(reasons, {
+                self.member_id: ("replied", "", "seq-apollo-1", "pending"),
+                self.bounce_member_id: ("bounced", "apollo-cnt-2", "seq-apollo-1", "pending"),
+                self.unsub_member_id: ("unsubscribed", "apollo-cnt-3", "seq-apollo-1", "pending"),
+            })
+            first = process_stop_intents(stop_store, adapter, clock=lambda: self.now, credential=cred)
+            self.assertEqual(first, {"sent": 1, "skipped": 1, "retried": 1, "failed": 0})
+            self.assertEqual(adapter.calls[:2], [
+                ("seq-apollo-1", "apollo-cnt-2", "pause"),
+                ("seq-apollo-1", "apollo-cnt-3", "pause"),
+            ])
+            # Exhaust remaining retries for apollo-cnt-3.
+            for _ in range(MAX_STOP_ATTEMPTS - 1):
+                res = process_stop_intents(stop_store, adapter, clock=lambda: self.now, credential=cred)
+            self.assertEqual(res, {"sent": 0, "skipped": 0, "retried": 0, "failed": 1})
+            states = {
+                row["member_id"]: row["state"]
+                for row in connection.execute("SELECT member_id, state FROM sequencer_stop_intents")
+            }
+            self.assertEqual(states, {
+                self.member_id: "skipped_no_external_id",
+                self.bounce_member_id: "sent",
+                self.unsub_member_id: "failed",
+            })
+
+        # Both skipped_no_external_id and failed remain visible on /campaigns/<id>.
+        admin = self.login("admin@example.test")
+        html = admin.get(f"/campaigns/{c1}").data.decode("utf-8")
+        self.assertIn("Unresolved external sequence stops", html)
+        self.assertIn("Taylor Lead", html)
+        self.assertIn("Unsub Lead", html)
+        self.assertNotIn("Bounce Lead</td>", html)
+
     def test_rollback_leaves_counters_and_sequence_events_unchanged(self):
         with closing(connect(self.database)) as connection:
             class FailingCounterStore(CampaignStore):

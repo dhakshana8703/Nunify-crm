@@ -15,10 +15,10 @@ class StopIntentStore(Protocol):
     def mark_stop_retry_or_failed(self, intent_id: int, attempts: int, error: str, *, failed: bool, observed_at) -> None: ...
 
 
-def process_stop_intents(store: StopIntentStore, adapter, *, clock, limit: int = 50) -> dict:
+def process_stop_intents(store: StopIntentStore, adapter, *, clock, limit: int = 50, credential=None) -> dict:
     """Drain durable stop intents using an explicit adapter (offline double in tests).
 
-    External sending remains disabled; this processor performs only contact-stop calls
+    External sending remains disabled; this processor performs only contact-stop/pause calls
     when explicitly invoked with a configured adapter.
     """
     summary = {"sent": 0, "skipped": 0, "retried": 0, "failed": 0}
@@ -32,11 +32,21 @@ def process_stop_intents(store: StopIntentStore, adapter, *, clock, limit: int =
             continue
         attempts = int(intent.get("attempts") or 0) + 1
         try:
-            adapter.stop_contact(
-                external_contact_id=ext_contact,
-                external_sequence_id=ext_seq,
-                reason=intent.get("reason") or "suppressed",
-            )
+            if hasattr(adapter, "stop_contact"):
+                adapter.stop_contact(
+                    external_contact_id=ext_contact,
+                    external_sequence_id=ext_seq,
+                    reason=intent.get("reason") or "suppressed",
+                )
+            elif hasattr(adapter, "remove_or_pause_contact") and credential is not None:
+                adapter.remove_or_pause_contact(
+                    credential,
+                    ext_seq,
+                    ext_contact,
+                    action="pause",
+                )
+            else:
+                raise RuntimeError("Sequencer stop adapter is not configured with credentials.")
         except Exception as error:
             failed = attempts >= MAX_STOP_ATTEMPTS
             store.mark_stop_retry_or_failed(

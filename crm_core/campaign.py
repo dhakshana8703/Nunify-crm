@@ -522,11 +522,15 @@ def plan_sequence_event(event_type, person_status, account_stage, do_not_contact
 def record_sequence_event(store: CampaignRepository, event, received_at):
     event_id, member_id, event_type = (event.get(key) for key in ("event_id", "member_id", "type"))
     note = event.get("note", "")
+    raw_ext_contact = event.get("external_contact_id", "")
     if (not isinstance(event_id, str) or not event_id.strip() or len(event_id) > 180
             or type(member_id) is not int or not 0 < member_id < 2**63
             or not isinstance(event_type, str) or event_type not in EVENT_TYPES
-            or not isinstance(note, str) or len(note) > 4000):
+            or not isinstance(note, str) or len(note) > 4000
+            or not isinstance(raw_ext_contact, str) or len(raw_ext_contact.strip()) > 180
+            or any(ord(ch) < 32 for ch in raw_ext_contact)):
         raise CampaignError(400, "Event ID, member ID, or event type is invalid.")
+    external_contact_id = raw_ext_contact.strip()
     occurred_at = received_at
     if "occurred_at" in event:
         try:
@@ -554,5 +558,6 @@ def record_sequence_event(store: CampaignRepository, event, received_at):
             raise CampaignError(409, "The reserved integration user is active. An admin must resolve the account conflict.")
         actor_id = actor["id"]
     store.save_event(event_id, member_id, event_type, note, content_hash,
-                     occurred_at, received_at, member, actor_id, plan)
+                     occurred_at, received_at, member, actor_id, plan,
+                     external_contact_id=external_contact_id)
     return True
