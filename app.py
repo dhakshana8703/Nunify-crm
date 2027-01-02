@@ -25,6 +25,7 @@ import hubspot_store
 import hubspot_sync_store
 import hubspot_web
 import record_deletion_web
+import reporting_web
 import sales_extensions
 import scraper_ingest
 import sequencer_store
@@ -99,6 +100,7 @@ def create_app(database_path=None, *, demo=False):
     app.register_blueprint(scraper_ingest.bp)
     app.register_blueprint(source_review.bp)
     app.register_blueprint(growth_ops.bp)
+    app.register_blueprint(reporting_web.bp)
     app.register_blueprint(credit_reporting_web.bp)
     app.register_blueprint(campaigns.bp)
     app.register_blueprint(sequencer_web.bp)

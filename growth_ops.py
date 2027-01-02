@@ -7,6 +7,7 @@ from contextlib import contextmanager
 
 from flask import Blueprint, Response, abort, current_app, flash, redirect, render_template, request, url_for
 
+from account_export_ops import _csv_cell
 from crm_core.growth import (
     CRAWL_BATCH_SIZE, DEFAULT_RULES, QUALIFICATION_BATCH_SIZE, QUALIFICATION_SCOPES, WEBSITE_CRAWL_KIND,
     WEIGHT_LABELS, GrowthConflict, GrowthInvalid, GrowthMissing, GrowthRestricted, account_credit_access,
@@ -345,9 +346,10 @@ def export_source_funnel():
         writer = csv.writer(body)
         writer.writerow(("Source", "Discovered", "Scored", "Assigned", "Worked", "Positive", "Delivered", "Credits"))
         for row in rows:
-            writer.writerow(row.values())
+            writer.writerow([_csv_cell(value) for value in row.values()])
         return Response(body.getvalue(), mimetype="text/csv", headers={
             "Content-Disposition": "attachment; filename=nunify-source-funnel.csv",
+            "Cache-Control": "no-store",
         })
 
 

@@ -1,0 +1,287 @@
+{% extends 'base.html' %}
+{% block title %}Overview | Nunify Outbound{% endblock %}
+{% block content %}
+  <header class="page-header">
+    <h1>Overview</h1>
+    <p>Admin funnel and reporting for R5-05. Rolling business-date windows ending {{ business_today.isoformat() }}: last 7 days ({{ windows.last_7_days[0].isoformat() }} to {{ windows.last_7_days[1].isoformat() }}) and last 30 days ({{ windows.last_30_days[0].isoformat() }} to {{ windows.last_30_days[1].isoformat() }}).</p>
+  </header>
+
+  <section class="source-panel workflow-panel" aria-labelledby="overview-filters-heading">
+    <header class="panel-header"><h2 id="overview-filters-heading">Breakdown &amp; date range</h2></header>
+    <form class="workflow-filters workflow-panel-body" method="get" action="{{ url_for('reporting.overview') }}">
+      <label>Breakdown
+        <select name="breakdown">
+          {% for key in breakdown_keys %}
+            <option value="{{ key }}"{% if breakdown == key %} selected{% endif %}>{{ breakdown_labels[key] }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>Start date <input type="date" name="start_date" value="{{ start_date }}"></label>
+      <label>End date <input type="date" name="end_date" value="{{ end_date }}"></label>
+      <button type="submit" class="button button-primary">Apply filters</button>
+      {% if start_date or end_date or breakdown != 'source' %}
+        <a class="button" href="{{ url_for('reporting.overview') }}">Reset</a>
+      {% endif %}
+    </form>
+  </section>
+
+  <section class="source-panel workflow-panel" aria-labelledby="overview-funnel-heading">
+    <header class="panel-header"><h2 id="overview-funnel-heading">Funnel by {{ breakdown_labels[breakdown] }}</h2></header>
+    <div class="workflow-panel-body">
+      <p>Stage columns show current account stage counts (ever-reached vs. current-stage awaits confirmation). Date filters scope event-based metrics (credits, positives, contacts touched, deal outcomes). {% if breakdown in ('source', 'play') %}{{ source_overlap_notice }} {% endif %}Zero denominators display -.</p>
+      <div class="table-wrap">
+        <table class="workflow-table">
+          <thead>
+            <tr>
+              <th>{{ breakdown_labels[breakdown] }}</th>
+              {% for stage in funnel_stages %}
+                <th>{{ stage|replace('_', ' ')|title }}</th>
+              {% endfor %}
+              <th>Credits</th>
+              <th>Credits / positive</th>
+              <th>Positives / 100 touched</th>
+              <th>Pipeline (by currency)</th>
+              <th>Won (by currency)</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for row in funnel_rows %}
+              <tr>
+                <td>{{ row.label }}</td>
+                {% for stage in funnel_stages %}
+                  <td>
+                    {{ row.stage_counts[stage] }}
+                    {% if not loop.first %}
+                      {% set prev = funnel_stages[loop.index0 - 1] %}
+                      <small>({{ format_percent(row.conversions[prev ~ '_to_' ~ stage]) }})</small>
+                    {% endif %}
+                  </td>
+                {% endfor %}
+                <td>{{ row.credits|credit_amount }}</td>
+                <td>{{ format_decimal(row.credits_per_positive) }}</td>
+                <td>{{ format_decimal(row.positives_per_100) }}</td>
+                <td>{{ row.pipeline_summary }}</td>
+                <td>{{ row.won_summary }}</td>
+              </tr>
+            {% else %}
+              <tr><td colspan="{{ funnel_stages|length + 6 }}">No accounts match this breakdown yet.</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      <form class="workflow-form" method="post" action="{{ url_for('reporting.export_table', table_name='funnel') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="breakdown" value="{{ breakdown }}">
+        <input type="hidden" name="start_date" value="{{ start_date }}">
+        <input type="hidden" name="end_date" value="{{ end_date }}">
+        <button type="submit">Export funnel CSV</button>
+      </form>
+    </div>
+  </section>
+
+  <section class="source-panel workflow-panel" aria-labelledby="overview-credits-heading">
+    <header class="panel-header"><h2 id="overview-credits-heading">Credit ledger totals</h2></header>
+    <div class="workflow-panel-body">
+      <p>Confirmed entries from the credit ledger (excluding offline estimates). Unattributed opening balance adjustments are shown separately.</p>
+      <dl class="assignment-details">
+        <div><dt>Attributed credits</dt><dd>{{ credits.attributed_total|credit_amount }}</dd></div>
+        <div><dt>Opening balance adjustments</dt><dd>{{ credits.adjustment_total|credit_amount }}</dd></div>
+        <div><dt>Ledger total</dt><dd>{{ credits.grand_total|credit_amount }}</dd></div>
+      </dl>
+    </div>
+  </section>
+
+  <section class="source-panel workflow-panel" aria-labelledby="overview-reps-heading">
+    <header class="panel-header"><h2 id="overview-reps-heading">Rep performance</h2></header>
+    <div class="workflow-panel-body">
+      <p>Attributed to current account owner (owner vs. actor attribution awaits confirmation). Touches 7d / 30d use rolling business-date windows ending {{ business_today.isoformat() }} and include outbound call, email, and LinkedIn activities.</p>
+      <div class="table-wrap">
+        <table class="workflow-table">
+          <thead>
+            <tr>
+              <th>Rep</th>
+              <th>Accounts owned</th>
+              <th>Touches (7d)</th>
+              <th>Touches (30d)</th>
+              <th>Replies</th>
+              <th>Positives</th>
+              <th>Handoffs</th>
+              <th>Won</th>
+              <th>Credits used</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for row in rep_rows %}
+              <tr>
+                <td>{{ row.rep_name }}</td>
+                <td>{{ row.accounts_owned }}</td>
+                <td>{{ row.touches_7d }}</td>
+                <td>{{ row.touches_30d }}</td>
+                <td>{{ row.replies }}</td>
+                <td>{{ row.positives }}</td>
+                <td>{{ row.handoffs }}</td>
+                <td>{{ row.won }}</td>
+                <td>{{ row.credits|credit_amount }}</td>
+              </tr>
+            {% else %}
+              <tr><td colspan="9">No active SDR or Manager users yet.</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      <form class="workflow-form" method="post" action="{{ url_for('reporting.export_table', table_name='reps') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="start_date" value="{{ start_date }}">
+        <input type="hidden" name="end_date" value="{{ end_date }}">
+        <button type="submit">Export rep table CSV</button>
+      </form>
+    </div>
+  </section>
+
+  <section class="source-panel workflow-panel" aria-labelledby="overview-currency-heading">
+    <header class="panel-header"><h2 id="overview-currency-heading">HubSpot deal values by currency</h2></header>
+    <div class="workflow-panel-body">
+      <p>Values are read from the local HubSpot outcome snapshot and grouped by currency. Totals are never summed across currencies. Pipeline includes open deals only.</p>
+      <div class="table-wrap">
+        <table class="workflow-table">
+          <thead>
+            <tr>
+              <th>Currency</th>
+              <th>Pipeline value (open)</th>
+              <th>Pipeline deals</th>
+              <th>Won value</th>
+              <th>Won deals</th>
+              <th>Missing amounts</th>
+              <th>Invalid amounts</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for row in currency_rows %}
+              <tr>
+                <td>{{ row.currency }}</td>
+                <td>{{ format_money(row.pipeline_total) }}</td>
+                <td>{{ row.pipeline_count }}</td>
+                <td>{{ format_money(row.won_total) }}</td>
+                <td>{{ row.won_count }}</td>
+                <td>{{ row.missing_amount_count }}</td>
+                <td>{{ row.invalid_amount_count }}</td>
+              </tr>
+            {% else %}
+              <tr><td colspan="7">No synced HubSpot deal outcomes yet.</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      <form class="workflow-form" method="post" action="{{ url_for('reporting.export_table', table_name='currency_totals') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="start_date" value="{{ start_date }}">
+        <input type="hidden" name="end_date" value="{{ end_date }}">
+        <button type="submit">Export currency totals CSV</button>
+      </form>
+    </div>
+  </section>
+
+  <section class="source-panel workflow-panel" aria-labelledby="overview-campaigns-heading">
+    <header class="panel-header"><h2 id="overview-campaigns-heading">Campaign summary (unique members)</h2></header>
+    <div class="workflow-panel-body">
+      <p>Each count represents unique campaign members rather than raw webhook events. Bounces and unsubscribes are reported separately. Positives count only handoffs created on or after the member joined the campaign. Reply and positive rates use unique sent members as the denominator (sent vs. total members awaits product confirmation).</p>
+      <div class="table-wrap">
+        <table class="workflow-table">
+          <thead>
+            <tr>
+              <th>Campaign</th>
+              <th>Play</th>
+              <th>Channel</th>
+              <th>Status</th>
+              <th>Members</th>
+              <th>Sent</th>
+              <th>Replies</th>
+              <th>Reply rate</th>
+              <th>Positives</th>
+              <th>Positive rate</th>
+              <th>Bounces</th>
+              <th>Unsubscribed</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for row in campaigns %}
+              <tr>
+                <td>{{ row.name }}</td>
+                <td>{{ row.play_name or '-' }}</td>
+                <td>{{ row.channel }}</td>
+                <td>{{ row.status }}</td>
+                <td>{{ row.members }}</td>
+                <td>{{ row.sent }}</td>
+                <td>{{ row.replies }}</td>
+                <td>{{ format_percent(row.reply_rate) }}</td>
+                <td>{{ row.positives }}</td>
+                <td>{{ format_percent(row.positive_rate) }}</td>
+                <td>{{ row.bounces }}</td>
+                <td>{{ row.unsubscribed }}</td>
+              </tr>
+            {% else %}
+              <tr><td colspan="12">No campaigns yet.</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      <form class="workflow-form" method="post" action="{{ url_for('reporting.export_table', table_name='campaigns') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="start_date" value="{{ start_date }}">
+        <input type="hidden" name="end_date" value="{{ end_date }}">
+        <button type="submit">Export campaign summary CSV</button>
+      </form>
+    </div>
+  </section>
+
+  <section class="source-panel workflow-panel" aria-labelledby="overview-sources-heading">
+    <header class="panel-header"><h2 id="overview-sources-heading">Source overlap summary</h2></header>
+    <div class="workflow-panel-body">
+      <p>{{ source_overlap_notice }} Credits per positive show - when positives are 0.</p>
+      <div class="table-wrap">
+        <table class="workflow-table">
+          <thead>
+            <tr>
+              <th>Source</th>
+              <th>Accounts</th>
+              <th>Positives</th>
+              <th>Credits</th>
+              <th>Credits per positive</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for row in sources %}
+              <tr>
+                <td>{{ row.source_name }}</td>
+                <td>{{ row.accounts }}</td>
+                <td>{{ row.positives }}</td>
+                <td>{{ row.credits|credit_amount }}</td>
+                <td>{{ format_decimal(row.credits_per_positive) }}</td>
+              </tr>
+            {% else %}
+              <tr><td colspan="5">No linked source data yet.</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      <form class="workflow-form" method="post" action="{{ url_for('reporting.export_table', table_name='source_overlap') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="start_date" value="{{ start_date }}">
+        <input type="hidden" name="end_date" value="{{ end_date }}">
+        <button type="submit">Export source overlap CSV</button>
+      </form>
+    </div>
+  </section>
+
+  <section class="source-panel workflow-panel" aria-labelledby="overview-pending-heading">
+    <header class="panel-header"><h2 id="overview-pending-heading">Pending product decisions</h2></header>
+    <div class="workflow-panel-body">
+      <p>The following R5-05 metric definitions remain subject to stakeholder confirmation:</p>
+      <ul class="workflow-list">
+        {% for item in pending_decisions %}
+          <li>{{ item }}</li>
+        {% endfor %}
+      </ul>
+    </div>
+  </section>
+{% endblock %}

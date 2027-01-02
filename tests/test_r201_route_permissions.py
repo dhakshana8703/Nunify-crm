@@ -71,6 +71,8 @@ ROUTE_POLICIES = {
         "POST /sources/<slug>/keys/revoke",
         "POST /sources/<slug>/promotion",
         "POST /operations/source-report",
+        "GET /overview",
+        "POST /overview/export/<table_name>",
         "POST /operations/users/<int:user_id>/quota",
         "POST /operations/qualification-settings",
         "POST /operations/scoring-toggle",
@@ -225,7 +227,7 @@ class RoutePermissionsTest(unittest.TestCase):
         }
         for name, value in values.items():
             path = path.replace(f"<int:{name}>", str(value)).replace(f"<{name}>", str(value))
-        return method, path.replace("<slug>", "fixture-source").replace("<path:filename>", "crm.css")
+        return method, path.replace("<slug>", "fixture-source").replace("<table_name>", "source_overlap").replace("<path:filename>", "crm.css")
 
     def login(self, actor, *, app=None):
         client = (app or self.app).test_client()

@@ -6,6 +6,7 @@ FALLBACK = {
     "task_reassigned": "Recorded a task assignment.",
     "account_csv_export": "Exported an account list.",
     "source_report_export": "Exported the source report.",
+    "overview_report_export": "Exported an overview report.",
     "account_deleted": "Archived the account.",
     "contact_deleted": "Archived the contact.",
     "account_merge": "Merged duplicate accounts.",
@@ -114,6 +115,12 @@ def summarize_audit_entry(item, user_labels):
     after = item["after"] if isinstance(item.get("after"), dict) else {}
     if action in ("assignment", "task_reassigned"):
         return _owner(action, before, after, user_labels)
+    if action == "overview_report_export" and _count(after.get("rows")):
+        rows = after["rows"]
+        table = after.get("table")
+        label = {"source_overlap": "source overlap row", "currency_totals": "currency total row",
+                 "campaigns": "campaign summary row"}.get(table, "overview report row")
+        return f"Exported {rows} {label}{'' if rows == 1 else 's'}."
     if action in ("account_csv_export", "source_report_export") and _count(after.get("rows")):
         rows = after["rows"]
         noun = "source report row" if action == "source_report_export" else "account"

@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 
 ENTITY_ACTIONS = {
     "account_csv_export": ("export", None), "source_report_export": ("export", None),
+    "overview_report_export": ("export", None),
     "account_deleted": ("account", None), "contact_deleted": ("person", "person_id"),
     "account_merge": ("account", "to_id"), "assignment": ("account", None),
     "task_reassigned": ("task", "task_id"),
@@ -101,6 +102,7 @@ MERGE_ROWS = {
 }
 SNAPSHOT_FIELDS = {
     "account_csv_export": ("scope", "rows"), "source_report_export": ("scope", "rows"),
+    "overview_report_export": ("scope", "table", "rows", "breakdown", "start_date", "end_date"),
     "account_deleted": ("deleted_at", "deleted_by"), "contact_deleted": ("deleted_at", "deleted_by"),
     "account_merge": MERGE_FIELDS, "assignment": ("owner_id", "method"), "task_reassigned": ("owner_id", "method"),
     "user_role_changed": ("role",), "sdr_quota_updated": ("daily_unlock_quota",),
@@ -210,7 +212,11 @@ def project_event(action, account_id, details, actor_id, at):
     entity, key = ENTITY_ACTIONS[action]
     entity_id = details.get(key) if key else account_id
     before = after = None
-    if action in {"account_csv_export", "source_report_export"}:
+    if action == "overview_report_export":
+        table = details.get("table")
+        entity_id = f"overview:{table}" if isinstance(table, str) and table else "overview"
+        after = _fields(details, ("scope", "table", "rows", "breakdown", "start_date", "end_date"))
+    elif action in {"account_csv_export", "source_report_export"}:
         entity_id = "accounts" if action == "account_csv_export" else "source_report"
         after = _fields(details, ("scope", "rows"))
     elif action in {"account_deleted", "contact_deleted"}:
