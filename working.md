@@ -102,3 +102,39 @@
 - Branch integration decision between `crm-test` (`d2b39eb`) and `r4-completion-demo` (`e05e940`) — no merge, push, or deploy performed.
 - Optional cleanup of 2 pre-existing R1-10 assertion mismatches outside R4-08 scope (`tests/test_r403_crawl_workflow_integration.py:228`, `tests/test_r403_persistence_and_facts.py:313`).
 - Consolidated R4 human UAT across all R4 modules (reusing preserved R4-05 demo assets alongside R4-08 offline fixture runs).
+
+---
+
+## Final R5 Offline Development Checkpoint (`r5-completion-demo`)
+
+- **Date:** 2027-01-02 (IST)
+- **Workspace / Branch:** `instance/r5-completion-demo` (`r5-completion-demo`)
+- **Base R4 checkpoint preserved:** `r4-completion-demo` at `ab688aa` (code `e05e940`, untouched; port `5099` stopped with `0` listeners; `r4_unified_uat` DB/samples/harness preserved)
+- **R5 commit chain:**
+  - `6294138` — `R5-03: enqueue durable external pause intents on webhook reply, bounce, and unsubscribe` (`crm_core/sequencer_stops.py`, `crm_core/campaign.py`, `campaign_store.py`, `tests/test_r503_webhook_activity.py`)
+  - `e4a683d` — `R5-06: integrate planning-window timing triggers and Assignments badge/filter` (ported cleanly from sibling `114bee1`: `audit_log_summary.py`, `crm_core/audit_history.py`, `crm_core/timing_triggers.py`, `docs/R5-06-timing-triggers.md`, `growth_ops.py`, `templates/assignment.html`, `templates/operations.html`, `tests/test_r201_route_permissions.py`, `tests/test_r506_timing_triggers.py`, `timing_trigger_store.py`, `worker.py`, `workflow_web.py`)
+  - `4bd4836` — `R5-05: port Overview shell and add funnel, breakdowns, date filter, rep table, campaign rates, and exports` (ported from sibling `0f0bfdc` and extended: `app.py`, `audit_log_summary.py`, `crm_core/audit_history.py`, `crm_core/reporting.py`, `growth_ops.py`, `reporting_store.py`, `reporting_web.py`, `templates/base.html`, `templates/overview.html`, `tests/test_r201_route_permissions.py`, `tests/test_r505_reporting.py`)
+- **Sibling worktrees untouched (`DIRTY=0`):** `r4-completion-demo` (`ab688aa`), `r5-01-apollo-sequencer` (`87d7b17`), `r5-02-campaigns-plays` (`1aeaaa0`), `r5-03-webhook-activity` (`9150606`), `r5-04-campaign-steps` (`16427eb`), `r5-05-admin-funnel` (`0f0bfdc`), `r5-06-timing-triggers` (`114bee1`).
+
+### Module Status (R5-01 through R5-06)
+| Module | Status | Notes |
+| --- | --- | --- |
+| **R5-01** Apollo sequencer adapter | Complete offline (`8/8`, `1` PG skipped) | Reused existing adapter, Fernet encryption, 7 custom fields, HMAC verification, test connection, and error sanitization unchanged. |
+| **R5-02** Campaigns & plays | Complete offline (`3/3` + `test_campaigns` `1/1`, `2` PG skipped) | Reused seeded plays, campaigns/members schema, eligibility rules, and SDR own-account enforcement (`account_required(..., write=True)`) unchanged. |
+| **R5-03** Webhook activity logging | Complete offline (`5/5`, `1` PG skipped) | All 6 events, HMAC, idempotency, open/click counters, Today reply priority, bounce/unsub safeguards, **plus** durable `sequencer_stop_intents` enqueue on reply/bounce/unsubscribe, `skipped_no_external_id` visibility, and `process_stop_intents()` compatibility with `SequencerAdapter.remove_or_pause_contact` + retry/failure caps. |
+| **R5-04** LinkedIn & call manual steps | Complete offline (`9/9`, `1` PG skipped) | Reused task creation, Log activity progression, and duplicate prevention unchanged. Completion-anchored offset timing preserved pending Goutham confirmation. |
+| **R5-05** Admin funnel & reporting | Complete offline (`9/9`) | Ported `0f0bfdc` and completed 9-stage Funnel with 6 breakdowns (`source`, `organization_type`, `platform`, `play`, `rep`, `region`), date range filter (`400` on invalid), Rep table (`7d/30d` rolling touches), Campaign reply/positive rates (`sent` denominator, `-`/blank on 0), and Admin-only audited CSV export for all 5 tables (`funnel`, `reps`, `campaigns`, `source_overlap`, `currency_totals`). |
+| **R5-06** Event timing triggers | Complete offline (`10/10`) | Ported `114bee1` cleanly alongside R4 `/assignment` & `/operations`: daily worker guard, 30-day inactivity check, idempotent owner tasks, configurable `4-9` month window (Admin-only), `In window - unassigned` badge/filter. |
+
+### Consolidated 16-Module Regression Suite at `4bd4836` (`task-4300`)
+- **Result:** `Ran 95 tests in 135.735s — OK (skipped=5)` (`CONSOLIDATED_EXIT=0`, **`90` passed, `0` failed, `0` errors, `5` PostgreSQL skipped**).
+- **Zero R4 regressions** in `test_r405_contact_discovery` (`4`), `test_r408_collector_integration` (`6`), `test_r408_directory_collector_batch1` (`5`), `test_global_scoring_policy` (`7`), `test_r201_route_permissions` (`8`), `test_core_boundary` (`3`), `test_audit_log_summary` (`6`), and `test_scraper_ingest` (`4`).
+- **Pre-existing non-R5 finding observed in `task-4226`:** `tests/test_r1_batch2_batch3.py::test_r113_collector_incremental_delta_gone_alerts_and_event_tasks` fails (`0 != 1` `tasks_created`) because `bcab0ae` (R4-08 `D5`) set `DEFAULT_PROMOTION_MODE="preview"` while that older R1 test omits `promotion_mode="automatic"`. Left untouched (do not weaken preview-first).
+- **PostgreSQL skipped (`5` in `task-4300`; `CRM_TEST_POSTGRES_URL` unset):** R5-01 (`1`), R5-02 (`2`), R5-03 (`1`), R5-04 (`1`). Also note `test_sources` / `test_r4_02_directory` (`38` PG tests) were verified unchanged at R4 checkpoint `ab688aa`.
+
+### Remaining Stakeholder-Dependent Blockers & Pending Live Verification
+- **R5-04:** Confirm step-offset timing anchor (previous step completion vs. enrollment date).
+- **R5-05:** Confirm the 5 items displayed in `PENDING_DECISIONS` on `/overview` (ever-reached vs. current stage, date range event vs. cohort, automated emails in touches, campaign rate denominator `sent` vs. `members`, rep attribution owner vs. actor).
+- **R5-06:** Confirm the 7 open decisions recorded in `docs/R5-06-timing-triggers.md` §5 (window membership vs. day-over-day crossing, 30-day inactivity definition, cap `0-36`, upper-bound inclusivity, task audit rows, Admin-only role, unified window setting for fit scoring).
+- **Live integration verification pending authorization:** Live Apollo sequence connection/enrollment/pause + webhook forwarding (Apollo lacks native all-6-event webhooks), live HubSpot deal outcome sync, disposable PostgreSQL / Neon branch verification across all R1–R5 PG tests, and R4-08 `D1`/`D2`/`D6`/`D7`.
+- **Readiness:** Ready for combined R4 + R5 offline human UAT once the user chooses to launch a unified R4/R5 demo environment. No push, merge, deploy, or R6 work performed.
