@@ -47,7 +47,19 @@ def _initialize_personas(connection):
                     1 if item["active"] else 0,
                 ),
             )
-    # Map obvious legacy people.persona tags ('P1'/'P2') to matching active persona IDs when unmapped.
+    else:
+        # Preserve customized personas; only add Exhibitor Sales Manager to the exact prior Organizer P2 seed.
+        org_p2 = connection.execute(
+            "SELECT id, title_keywords_json FROM personas WHERE org_type = 'Organizer' AND tier = 'P2' AND name = 'Organizer Show Operations'"
+        ).fetchone()
+        if org_p2 is not None:
+            prior_titles = json.loads(org_p2["title_keywords_json"] or "[]")
+            if prior_titles == ["Conference Producer", "Registration Lead", "Operations Manager"]:
+                connection.execute(
+                    "UPDATE personas SET title_keywords_json = ? WHERE id = ?",
+                    (json.dumps([*prior_titles, "Exhibitor Sales Manager"]), org_p2["id"]),
+                )
+    # Map obvious legacy people.persona tags ('P1'/'P2') only when exactly one active persona matches.
     if people_cols:
         rows = connection.execute("""
             SELECT p.id, p.persona, a.organization_type
@@ -55,17 +67,20 @@ def _initialize_personas(connection):
             WHERE p.persona_id IS NULL AND UPPER(COALESCE(p.persona, '')) IN ('P1', 'P2')
         """).fetchall()
         if rows:
-            seeded = {
-                (r["org_type"].casefold(), r["tier"]): r["id"]
-                for r in connection.execute("SELECT id, org_type, tier FROM personas WHERE active = 1 ORDER BY id")
-            }
+            grouped = {}
+            for r in connection.execute("SELECT id, org_type, tier FROM personas WHERE active = 1 ORDER BY id"):
+                grouped.setdefault((r["org_type"].casefold(), r["tier"]), []).append(r["id"])
             for row in rows:
                 org_key = (row["organization_type"] or "").strip().casefold()
                 if org_key in {"", "unknown"}:
                     org_key = "corporate"
-                pid = seeded.get((org_key, row["persona"].upper())) or seeded.get(("corporate", row["persona"].upper()))
-                if pid is not None:
-                    connection.execute("UPDATE people SET persona_id = ? WHERE id = ?", (pid, row["id"]))
+                matches = (
+                    grouped.get((org_key, row["persona"].upper()))
+                    or grouped.get(("corporate", row["persona"].upper()))
+                    or []
+                )
+                if len(matches) == 1:
+                    connection.execute("UPDATE people SET persona_id = ? WHERE id = ?", (matches[0], row["id"]))
 
 
 def _row_to_persona(row):

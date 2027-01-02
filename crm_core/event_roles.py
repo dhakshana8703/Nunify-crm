@@ -15,9 +15,9 @@ ROLE_PHRASES = (
     ("powered by", "sponsor"),
 )
 _PHRASE_MAP = {phrase: role for phrase, role in ROLE_PHRASES}
-_STOP_BOUNDARY = r"(?:[.,;:\n\r()\[\]|]|\band\s+(?:hosted|produced|managed|organized|sponsored|powered|in partnership)\b|$)"
+_STOP_BOUNDARY = r"(?:[.,;:\n\r()\[\]|]|(?i:\band\s+(?:hosted|produced|managed|organized|sponsored|powered|in partnership)\b)|$)"
 _PHRASE_REGEX = re.compile(
-    r"\b(?P<phrase>" + "|".join(re.escape(p) for p, _ in ROLE_PHRASES) + r")\s+(?P<org>[A-Z][A-Za-z0-9&'.,\- ]{1,80}?)(?=" + _STOP_BOUNDARY + r")",
+    r"\b(?P<phrase>(?i:" + "|".join(re.escape(p) for p, _ in ROLE_PHRASES) + r"))\s+(?P<org>[A-Z][A-Za-z0-9&'.,\- ]{1,80}?)(?=" + _STOP_BOUNDARY + r")",
 )
 VALID_EVENT_ORG_ROLES = ("host", "client", "producer", "sponsor", "venue")
 

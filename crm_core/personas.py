@@ -54,7 +54,7 @@ SEEDED_PERSONAS = (
     },
     {
         "org_type": "Organizer", "tier": "P2", "name": "Organizer Show Operations",
-        "title_keywords": ("Conference Producer", "Registration Lead", "Operations Manager"),
+        "title_keywords": ("Conference Producer", "Registration Lead", "Operations Manager", "Exhibitor Sales Manager"),
         "seniorities": ("manager", "senior"), "departments": ("events", "operations"), "active": True,
     },
     # University

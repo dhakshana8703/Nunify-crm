@@ -1151,6 +1151,23 @@ def extract_website_evidence(
     event_candidate = None
     strong_platform = platform is not None and platform["confidence"] == "high"
     if runs_conference == "yes" and event_name and (start_d is not None or len(parsed_pages) > 1 or strong_platform):
+        page_text = _clean_space(" ".join(
+            block.text for pp in parsed_pages for block in pp.blocks if not block.in_nav
+        ))[:4000]
+        organizer_email = ""
+        for pp in parsed_pages:
+            for link in pp.links:
+                if link.href.casefold().startswith("mailto:"):
+                    candidate_email = link.href[7:].split("?", 1)[0].strip().lower()
+                    if "@" in candidate_email:
+                        organizer_email = candidate_email
+                        break
+            if organizer_email:
+                break
+        if not organizer_email and page_text:
+            email_match = re.search(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}", page_text)
+            if email_match:
+                organizer_email = email_match.group(0).lower()
         event_candidate = {
             "name": event_name,
             "start_date": start_d.isoformat() if start_d else None,
@@ -1159,6 +1176,9 @@ def extract_website_evidence(
             "url": date_url or conf_url,
             "platform": (platform["detail"] or platform["value"]) if platform else None,
             "source": "website_crawl",
+            "page_text": page_text,
+            "organizer_email": organizer_email,
+            "brand_domain": site_root,
         }
 
     return {
