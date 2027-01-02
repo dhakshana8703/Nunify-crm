@@ -263,6 +263,16 @@
         </details>
       </div>
     </section>
+    <section class="source-panel workflow-panel" aria-labelledby="planning-window-heading">
+      <header class="panel-header"><h2 id="planning-window-heading">Planning window bounds</h2></header>
+      <form class="workflow-form workflow-panel-body" method="post" action="{{ url_for('growth_ops.edit_planning_window') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <p>Controls timing-trigger owner tasks, the Today planning cue, and the In window - unassigned badge on Assignments.</p>
+        <label>Minimum months out <input type="number" name="min_months" min="0" max="36" value="{{ planning_window[0] }}" required></label>
+        <label>Maximum months out <input type="number" name="max_months" min="0" max="36" value="{{ planning_window[1] }}" required></label>
+        <button type="submit">Save planning window</button>
+      </form>
+    </section>
   {% endif %}
   <section class="source-panel workflow-panel" aria-labelledby="enrichment-approvals-heading">
     <header class="panel-header">

@@ -24,6 +24,7 @@ from website_crawler import crawl_batch_targets
 from crm_core.hubspot_delivery import SafeHubSpotFailure
 from crm_core.hubspot_outcomes import run_scheduled_hubspot_outcomes
 from crm_core.hubspot_sync import NIGHTLY_SCHEDULE, matches_sync_portal, run_scheduled_hubspot_sync
+from crm_core.timing_triggers import DEFAULT_PLANNING_MAX_MONTHS, DEFAULT_PLANNING_MIN_MONTHS, run_timing_triggers
 from crm_store import configured_database, connect, initialize, is_postgres
 from growth_store import OfflineApollo, SqlGrowthStore, initialize as initialize_growth
 from handoff_email import configured_email_delivery
@@ -37,6 +38,7 @@ from source_connectors import CVENT_DIR, DIRECTORY_DIR, configured_saved_exports
 from source_run_store import initialize as initialize_sources
 from source_schedule import next_calendar_run
 from source_worker_service import work_one as process_source_run
+from timing_trigger_store import SqlTimingTriggerStore, load_planning_window
 
 
 def run_pass(connection, cvent_dir, directory_dir, *, connectors=None, apollo=None,
@@ -78,6 +80,18 @@ def run_pass(connection, cvent_dir, directory_dir, *, connectors=None, apollo=No
     refresh_daily_account_facts(connection, clock())
     with workflow_store.transaction(connection):
         advance_campaign_steps(CampaignStore(connection), crm_business_day(clock()), clock(), timezone_name=timezone_name)
+    default_min = int(os.environ.get("CRM_PLANNING_MONTHS_MIN", str(DEFAULT_PLANNING_MIN_MONTHS)))
+    default_max = int(os.environ.get("CRM_PLANNING_MONTHS_MAX", str(DEFAULT_PLANNING_MAX_MONTHS)))
+    with workflow_store.transaction(connection):
+        min_months, max_months = load_planning_window(connection, default_min, default_max)
+        observed = clock()
+        run_timing_triggers(
+            SqlTimingTriggerStore(connection),
+            today=crm_business_day(observed),
+            observed_at=observed,
+            min_months=min_months,
+            max_months=max_months,
+        )
     run_nightly_fit_recalculation(
         growth,
         clock=clock,

@@ -12,6 +12,7 @@ ENTITY_ACTIONS = {
     "manager_team_membership_updated": ("team", "manager_id"),
     "suppression_add": ("suppression", "rule_id"), "suppression_remove": ("suppression", "rule_id"),
     "qualification_settings": ("config", None), "qualification_overridden": ("account", None),
+    "planning_window_updated": ("config", None),
     "handoff_created": ("handoff", "handoff_id"),
     "handoff_requeued": ("handoff", "handoff_id"),
     "handoff_rerouted": ("handoff", "handoff_id"),
@@ -106,6 +107,7 @@ SNAPSHOT_FIELDS = {
     "manager_team_membership_updated": ("sdr_ids",), "suppression_add": SUPPRESSION_FIELDS,
     "suppression_remove": SUPPRESSION_FIELDS, "qualification_settings": QUALIFICATION_FIELDS,
     "qualification_overridden": QUALIFICATION_OVERRIDE_FIELDS,
+    "planning_window_updated": ("min_months", "max_months"),
     "handoff_created": HANDOFF_FIELDS, "handoff_requeued": ("delivery_status",),
     **SOURCE_FIELDS,
     "handoff_rerouted": ("ae_id", "method"),
@@ -247,6 +249,10 @@ def project_event(action, account_id, details, actor_id, at):
         before = _fields({"override": details.get("previous_override")}, QUALIFICATION_OVERRIDE_FIELDS)
         after = _fields({"override": details.get("override"), "decision": details.get("decision")},
                         QUALIFICATION_OVERRIDE_FIELDS)
+    elif action == "planning_window_updated":
+        entity_id = "planning_window"
+        before = _fields(details.get("before"), ("min_months", "max_months"))
+        after = _fields(details.get("after"), ("min_months", "max_months"))
     elif action == "handoff_created":
         before = _fields(details.get("before"), HANDOFF_FIELDS)
         after = _fields(details.get("after"), HANDOFF_FIELDS) or _fields(details, HANDOFF_FIELDS)

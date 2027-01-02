@@ -16,6 +16,7 @@ FALLBACK = {
     "suppression_remove": "Removed a suppression rule.",
     "qualification_settings": "Saved the account qualification settings.",
     "qualification_overridden": "Updated manual qualification stage override.",
+    "planning_window_updated": "Updated planning window bounds.",
     "handoff_created": "Marked positive and created a handoff.",
     "handoff_requeued": "Queued the handoff for another delivery attempt.",
     "handoff_rerouted": "Rerouted the handoff.",
@@ -192,6 +193,8 @@ def summarize_audit_entry(item, user_labels):
             return f"Changed HubSpot default AE from {previous} to {current}."
         if current:
             return f"Set HubSpot default AE to {current}."
+    if action == "planning_window_updated" and _count(after.get("min_months")) and _count(after.get("max_months")):
+        return f"Set planning window bounds to {after['min_months']}-{after['max_months']} months."
     if action == "qualification_overridden":
         decision = after.get("decision")
         if decision == "qualified":

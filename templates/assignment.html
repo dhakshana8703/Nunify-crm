@@ -69,7 +69,7 @@
       </label>
       <label>Owner status
         <select name="filter">
-          {% for value, text in (('all', 'All accounts'), ('unassigned', 'Unassigned'), ('qualified_unassigned', 'Qualified and unassigned'), ('assigned', 'Assigned')) %}
+          {% for value, text in (('all', 'All accounts'), ('unassigned', 'Unassigned'), ('qualified_unassigned', 'Qualified and unassigned'), ('in_window_unassigned', 'In window - unassigned'), ('assigned', 'Assigned')) %}
             <option value="{{ value }}"{% if selected == value %} selected{% endif %}>{{ text }}</option>
           {% endfor %}
         </select>
@@ -270,6 +270,7 @@
               <p>{{ item.domain or 'Domain unavailable' }} · {{ item.organization_type }}</p>
               {% if item.blocked %}<p><span class="workflow-badge is-blocked">Suppressed</span> {{ item.blocked }}</p>{% endif %}
               {% if item.unrecognized_platform %}<p><span class="workflow-badge is-overdue">Unrecognized vendor</span>{% if item.platform_detail %} {{ item.platform_detail }}{% endif %}</p>{% endif %}
+              {% if item.in_window_unassigned %}<p><span class="workflow-badge">{{ in_window_unassigned_label }}</span> Event in {{ planning_window[0] }}-{{ planning_window[1] }} month planning window</p>{% endif %}
             </div>
           </div>
           {% if reps and not item.blocked %}

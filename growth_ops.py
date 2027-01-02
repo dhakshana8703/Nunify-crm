@@ -23,6 +23,7 @@ from crm_core.suppression_metadata import REASON_LABELS
 from growth_store import OfflineApollo, SqlGrowthStore, initialize
 from hubspot_sync_provider import HubSpotInboundProvider
 from hubspot_sync_store import SqlHubSpotSyncStore
+from timing_trigger_store import load_planning_window, save_planning_window
 from website_crawler import crawl_batch_targets
 from worker_status import last_pass
 from workflow_store import utcnow
@@ -232,6 +233,9 @@ def index():
         auto_usage_today=store.auto_usage(utc_day(observed)),
         nightly_fit_status=store.nightly_recalculation_state(),
         named_personas=named_personas,
+        planning_window=load_planning_window(
+            connection, current_app.config["PLANNING_MONTHS_MIN"], current_app.config["PLANNING_MONTHS_MAX"],
+        ),
         qualification_scopes=QUALIFICATION_SCOPES, qualification_active=bool(store.any_active_qualification_job()),
     )
 
@@ -436,6 +440,30 @@ def set_scoring_enabled():
         else "Workspace scoring criteria paused (OFF). New and crawled accounts stay Discovered; existing scores and overrides remain untouched.",
         "success",
     )
+    return redirect(url_for("growth_ops.index"), code=303)
+
+
+@bp.post("/operations/planning-window")
+def edit_planning_window():
+    connection = db()
+    store = SqlGrowthStore(connection)
+    default_min = current_app.config["PLANNING_MONTHS_MIN"]
+    default_max = current_app.config["PLANNING_MONTHS_MAX"]
+    with _errors(), store.atomic():
+        user = admin(connection=connection)
+        try:
+            save_planning_window(
+                connection,
+                user["id"],
+                request.form.get("min_months", ""),
+                request.form.get("max_months", ""),
+                now(),
+                default_min=default_min,
+                default_max=default_max,
+            )
+        except ValueError as error:
+            raise GrowthInvalid(str(error)) from error
+    flash("Planning window bounds saved.", "success")
     return redirect(url_for("growth_ops.index"), code=303)
 
 

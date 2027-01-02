@@ -77,6 +77,7 @@ ROUTE_POLICIES = {
         "POST /operations/personas",
         "POST /operations/personas/<int:persona_id>",
         "POST /operations/personas/<int:persona_id>/toggle",
+        "POST /operations/planning-window",
         "GET /suppression",
         "POST /suppression",
         "POST /suppression/<int:rule_id>/remove",

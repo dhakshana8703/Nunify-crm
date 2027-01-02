@@ -50,10 +50,12 @@ from crm_core.tasks import (
     acknowledge_reply as acknowledge_reply_rule, can_manage_task, create_task as create_task_rule,
     find_reply, find_task, reassign_task, update_task as update_task_rule,
 )
+from crm_core.timing_triggers import IN_WINDOW_UNASSIGNED_LABEL, in_planning_window
 from crm_core.today_counts import today_counters
 from crm_store import connect
 from my_accounts_store import SqlMyAccountMetrics
 from source_ops import account_sources
+from timing_trigger_store import load_planning_window
 from work_store import SqlWorkStore
 from workflow_store import account_rows, local_date, transaction, utcnow
 
@@ -323,8 +325,11 @@ def today():
         selected_sdr = _queue_sdr_id(sdr_options, request.args.get("sdr"))
         rows = open_followups(store, accounts, selected_sdr, user["timezone"], observed)
     else:
+        min_months, max_months = load_planning_window(
+            db(), current_app.config["PLANNING_MONTHS_MIN"], current_app.config["PLANNING_MONTHS_MAX"],
+        )
         rows = queue_items(store, accounts, bucket, day, user["timezone"], observed,
-                           current_app.config["PLANNING_MONTHS_MIN"], current_app.config["PLANNING_MONTHS_MAX"],
+                           min_months, max_months,
                            sdr_id=sdr_id)
         if sdr_id is not None:
             visible_ids = {account["id"] for account in accounts}
@@ -472,7 +477,7 @@ def assignment():
     scoring_enabled = scoring_is_enabled(growth_rules)
     default_filter = "qualified_unassigned" if scoring_enabled else "unassigned"
     selected = str(param("filter", default_filter)).casefold()
-    if selected not in {"all", "unassigned", "qualified_unassigned", "assigned"}:
+    if selected not in {"all", "unassigned", "qualified_unassigned", "in_window_unassigned", "assigned"}:
         selected = default_filter
     include_suppressed = show_suppressed() or str(param("show_suppressed", "")) == "1"
     rows = readable_accounts(include_suppressed=include_suppressed)
@@ -497,8 +502,21 @@ def assignment():
     if source not in dict(ASSIGNMENT_SOURCES):
         source = "all"
     sources_by_account = account_sources(db(), (row["id"] for row in rows))
+    row_filter = "all" if selected == "in_window_unassigned" else selected
     filtered_rows = assignment_rows(rows, sources_by_account, SqlWorkStore(db()).qualification_scores(),
-                                    selected, source, owner, stage, organization_type)
+                                    row_filter, source, owner, stage, organization_type)
+    min_months, max_months = load_planning_window(
+        db(), current_app.config["PLANNING_MONTHS_MIN"], current_app.config["PLANNING_MONTHS_MAX"],
+    )
+    today_day = user_day()
+    for row in filtered_rows:
+        row["in_window_unassigned"] = (
+            not row["owner_id"]
+            and not row.get("blocked")
+            and in_planning_window(row["next_event"], today_day, min_months, max_months)
+        )
+    if selected == "in_window_unassigned":
+        filtered_rows = [row for row in filtered_rows if row["in_window_unassigned"]]
     regions = sorted({row["region"] for row in rows if row["region"]}, key=str.casefold)
     facts = {key: str(param(key, "")) for key in ("region", "platform", "event_window", "scoring_filter")}
     contact_discovery = str(param("contact_discovery", ""))
@@ -521,7 +539,7 @@ def assignment():
         abort(400, "The minimum fit score must be less than or equal to the maximum.")
     discovery_by_account = growth_store.contact_discovery_by_account(row["id"] for row in filtered_rows)
     filtered_rows = list(assignment_fact_matches(
-        filtered_rows, user_day(), platform_domains=platform_domains,
+        filtered_rows, today_day, platform_domains=platform_domains,
         discovery_by_account=discovery_by_account, **facts,
     ))
 
@@ -558,7 +576,9 @@ def assignment():
         account_request_count=SqlAccountRequestStore(db()).count(),
         regions=regions, platform_options=ASSIGNMENT_PLATFORMS, scoring_enabled=scoring_enabled,
         contact_discovery_options=CONTACT_DISCOVERY_OPTIONS,
-        disqualification_reasons=DISQUALIFICATION_REASONS, saved_views=saved_views, active_view=active_view, **facts,
+        disqualification_reasons=DISQUALIFICATION_REASONS, saved_views=saved_views, active_view=active_view,
+        planning_window=(min_months, max_months),
+        in_window_unassigned_label=IN_WINDOW_UNASSIGNED_LABEL, **facts,
     )
 
 
