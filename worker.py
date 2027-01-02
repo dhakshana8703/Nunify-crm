@@ -41,7 +41,7 @@ from source_worker_service import work_one as process_source_run
 
 def run_pass(connection, cvent_dir, directory_dir, *, connectors=None, apollo=None,
              send_handoff_email=False, simulate_handoffs=False, hubspot_inbound=None, hubspot_outcomes=None,
-             hubspot_portal=None, crawler=None, allow_private_crawl=False):
+             hubspot_portal=None, crawler=None, allow_private_crawl=False, collectors=None, alert_port=None):
     clock = workflow_store.utcnow
     growth = SqlGrowthStore(connection)
     handoffs = SqlHandoffStore(connection)
@@ -55,7 +55,7 @@ def run_pass(connection, cvent_dir, directory_dir, *, connectors=None, apollo=No
             queue_eligible_auto_searches(growth, observed=clock())
     credit = enrich_next(growth, apollo if apollo is not None else OfflineApollo(), clock=clock)
     sources = process_source_run(connection, cvent_dir=cvent_dir, directory_dir=directory_dir, connectors=connectors,
-                                 clock=clock)
+                                 clock=clock, collectors=collectors, alert_port=alert_port)
     qualification = run_qualification_batch(growth, partial(score_qualification, growth), clock=clock,
                                             limit=QUALIFICATION_BATCH_SIZE)
     crawl = run_website_crawl_batch(

@@ -369,17 +369,37 @@ def process_next(store: WorkerRepository, readers, clock, *, saved_evaluator=eva
         elif (collector is not None and collector_store is not None
               and collector_store.collector_state(run["source_slug"])["enabled"]):
             from crm_core.collector_runner import run_collector_cycle
+            from crm_core.directory_collector import CollectorCursor, DEFAULT_PROMOTION_MODE
 
             observed = clock()
             with store.transaction():
                 if store.owns(run):
-                    run_collector_cycle(
+                    cstate = collector_store.collector_state(run["source_slug"])
+                    cursor = CollectorCursor.from_dict(cstate["cursor"])
+                    saved_pol = store.saved_policy(
+                        run["source_slug"],
+                        DEFAULT_DIRECTORY_POLICY if run["source_slug"] == "directory" else {},
+                    )
+                    outcome = run_collector_cycle(
                         collector_store, collector,
                         source_slug=run["source_slug"], run_id=run["id"],
-                        source_config={"timezone": timezone_name},
+                        source_config={
+                            "timezone": timezone_name,
+                            "delay_min_seconds": cstate["delay_min_seconds"],
+                            "delay_max_seconds": cstate["delay_max_seconds"],
+                        },
                         observed_at=observed, today=business_day(observed, timezone_name),
-                        mode="incremental", alert_port=alert_port,
+                        mode=cursor.mode,
+                        promotion_mode=saved_pol.get("promotion_mode", DEFAULT_PROMOTION_MODE),
+                        policy=saved_pol,
+                        alert_port=alert_port,
                     )
+                    if outcome.get("interrupted"):
+                        fail_run(
+                            store, run,
+                            str(outcome.get("error") or "Collector interrupted; checkpoint saved.")[:240],
+                            observed=observed, retryable=True, alert_port=alert_port,
+                        )
         elif reader is None:
             _process_intake(store, run, clock)
         else:

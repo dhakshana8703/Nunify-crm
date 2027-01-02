@@ -40,6 +40,39 @@ class SqlCollectorStore:
             (source_slug, 1 if enabled else 0, at),
         )
 
+    def save_delay_bounds(self, source_slug, delay_min, delay_max, observed_at):
+        from crm_core.directory_collector import validate_delay_range
+
+        low, high = validate_delay_range(delay_min, delay_max)
+        at = timestamp(observed_at)
+        self.connection.execute(
+            """INSERT INTO source_collector_state
+               (source_slug, enabled, delay_min_seconds, delay_max_seconds, cursor_json, updated_at)
+               VALUES (?, 0, ?, ?, '{}', ?)
+               ON CONFLICT(source_slug) DO UPDATE SET
+                   delay_min_seconds = excluded.delay_min_seconds,
+                   delay_max_seconds = excluded.delay_max_seconds,
+                   updated_at = excluded.updated_at""",
+            (source_slug, low, high, at),
+        )
+        return low, high
+
+    def listing_summary(self, source_slug):
+        counts = {"active": 0, "gone": 0, "US": 0, "Canada": 0, "International": 0, "total": 0}
+        rows = self.connection.execute(
+            "SELECT status, collection_region, COUNT(*) AS cnt FROM source_listing_state "
+            "WHERE source_slug = ? GROUP BY status, collection_region",
+            (source_slug,),
+        ).fetchall()
+        for row in rows:
+            cnt = int(row["cnt"] or 0)
+            counts["total"] += cnt
+            if row["status"] in ("active", "gone"):
+                counts[row["status"]] += cnt
+            if row["collection_region"] in ("US", "Canada", "International"):
+                counts[row["collection_region"]] += cnt
+        return counts
+
     def save_collector_cursor(self, source_slug, cursor, observed_at):
         at = timestamp(observed_at)
         self.connection.execute(
@@ -111,9 +144,38 @@ class SqlCollectorStore:
             (state, timestamp(observed_at), error, run_id),
         )
 
-    def promote_or_stage_record(self, source_slug, run_id, row_number, record):
-        payload = json.dumps(record, sort_keys=True)
-        result, detail = evaluate_intake(self.intake, source_slug, record)
+    def promote_or_stage_record(self, source_slug, run_id, row_number, record, *,
+                                promotion_mode="preview", policy=None):
+        from crm_core.directory_fields import DEFAULT_DIRECTORY_POLICY, directory_upload_policy_reason
+        from organization_identity import is_platform_domain, organization_host, root_domain
+
+        normalized = dict(record)
+        domain_text = str(normalized.get("domain") or normalized.get("website") or "").strip()
+        if domain_text and not normalized.get("domain"):
+            normalized["domain"] = domain_text
+        if source_slug == "directory" and not normalized.get("organization_type"):
+            normalized["organization_type"] = "Association"
+
+        payload = json.dumps(normalized, sort_keys=True)
+        host = organization_host(domain_text)
+        if host and self.intake.organization_blocked(host):
+            result, detail = "suppressed", "Domain is on the suppression list."
+        else:
+            active_policy = policy if isinstance(policy, dict) and policy else (
+                (self.runs.saved_policy(source_slug) or DEFAULT_DIRECTORY_POLICY)
+                if source_slug == "directory" and hasattr(self.runs, "saved_policy")
+                else (DEFAULT_DIRECTORY_POLICY if source_slug == "directory" else None)
+            )
+            policy_detail = (
+                directory_upload_policy_reason(normalized, normalized, active_policy)
+                if source_slug == "directory" and active_policy else ""
+            )
+            if policy_detail:
+                result, detail = "staged", policy_detail
+            else:
+                preview = (promotion_mode != "automatic")
+                result, detail = evaluate_intake(self.intake, source_slug, normalized, preview=preview)
+
         self.connection.execute(
             """INSERT INTO source_run_rows(run_id, row_number, payload_json, result, detail)
                VALUES (?, ?, ?, ?, ?)
@@ -129,13 +191,13 @@ class SqlCollectorStore:
         account_id = owner_id = None
         owner_tz = "UTC"
         suppressed = (result == "suppressed")
-        if result in {"imported", "unchanged"} and record.get("domain"):
-            from organization_identity import root_domain
-
-            rd = root_domain(record["domain"])
+        eligible_for_crawl = False
+        if result in {"imported", "unchanged"} and domain_text:
+            rd = root_domain(domain_text)
             if rd:
                 acct = self.connection.execute(
-                    """SELECT a.id, COALESCE(a.suppressed, 0) AS suppressed, w.owner_id, u.timezone
+                    """SELECT a.id, COALESCE(a.suppressed, 0) AS suppressed, w.owner_id, u.timezone,
+                              a.website_crawled_at
                        FROM accounts a
                        LEFT JOIN account_work w ON w.account_id = a.id
                        LEFT JOIN users u ON u.id = w.owner_id
@@ -148,13 +210,69 @@ class SqlCollectorStore:
                     suppressed = suppressed or bool(acct["suppressed"])
                     owner_id = acct["owner_id"]
                     owner_tz = acct["timezone"] or "UTC"
+                    eligible_for_crawl = (not suppressed and not is_platform_domain(rd))
         return {
             "status": status,
             "account_id": account_id,
             "owner_id": owner_id,
             "owner_timezone": owner_tz,
             "suppressed": suppressed,
+            "eligible_for_crawl": eligible_for_crawl,
         }
+
+    def queue_website_crawls(self, account_ids, observed_at, *, planning=(4, 9)):
+        """Queue one R4-03 website crawl batch for newly promoted eligible accounts."""
+        from crm_core.growth import WEBSITE_CRAWL_KIND, local_day, merged_crawl_config
+        from crm_core.website_crawl import is_crawl_fresh
+        from growth_store import SqlGrowthStore
+        from organization_identity import is_platform_domain
+
+        unique_ids = sorted({int(aid) for aid in account_ids if aid is not None})
+        if not unique_ids:
+            return None
+        growth = SqlGrowthStore(self.connection)
+        if growth.any_active_qualification_job():
+            return None
+        eligible = []
+        for aid in unique_ids:
+            if growth.restriction_for(aid):
+                continue
+            row = self.connection.execute(
+                "SELECT domain, root_domain, website_crawled_at FROM accounts WHERE id = ? AND deleted_at IS NULL",
+                (aid,),
+            ).fetchone()
+            if row is None:
+                continue
+            domain = (row["domain"] or row["root_domain"] or "").strip()
+            if not domain or is_platform_domain(domain):
+                continue
+            if is_crawl_fresh(row["website_crawled_at"], observed_at, force=False):
+                continue
+            eligible.append(aid)
+        if not eligible:
+            return None
+        actor_id = self._system_actor_id()
+        actor = {"id": actor_id, "role": "admin", "timezone": "UTC"}
+        crawl_cfg = merged_crawl_config(growth.rules())
+        job_id = growth.create_qualification_job(
+            actor_id,
+            "all",
+            crawl_cfg,
+            observed_at,
+            local_day(actor, observed_at),
+            planning,
+            job_kind=WEBSITE_CRAWL_KIND,
+            force_recrawl=False,
+        )
+        growth.save_qualification_targets(job_id, eligible)
+        growth.audit(
+            actor_id,
+            None,
+            "website_crawl_queued",
+            {"job_id": job_id, "accounts": len(eligible), "origin": "source_collector"},
+            observed_at,
+        )
+        return job_id
 
     def _system_actor_id(self):
         row = self.connection.execute("SELECT id FROM users WHERE email = ?", (SYSTEM_ACTOR_EMAIL,)).fetchone()
