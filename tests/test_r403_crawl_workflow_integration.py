@@ -225,7 +225,7 @@ class CrawlWorkflowIntegrationTest(unittest.TestCase):
         acc_html = riya.get(f"/accounts/{self.dir_acc}").data
         self.assertIn(b"Detected by website crawl", acc_html)
         self.assertIn(b"2027 MedAssoc Annual Conference", acc_html)
-        self.assertIn(b"Role: Host", acc_html)
+        self.assertIn(b'class="stage-pill role-pill is-role-host">Host</span>', acc_html)
         self.assertIn(b"Exhibitor sponsor", acc_html)
         self.assertEqual(jordan.get(f"/accounts/{self.dir_acc}").status_code, 403)
 

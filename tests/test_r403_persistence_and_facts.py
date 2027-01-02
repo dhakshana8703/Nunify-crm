@@ -310,8 +310,14 @@ class R403PersistenceAndFactsTest(unittest.TestCase):
             self.assertEqual((winner_row["platform"], winner_row["platform_detail"], winner_row["next_event_date"]),
                              ("other_detected", "Whova", "2027-07-12"))
             self.assertIsNotNone(winner_row["website_crawled_at"])
-            self.assertEqual({s["signal_type"] for s in store.account_signals(winner)},
-                             {"runs_conference", "next_event_date", "platform"})
+            signals = {s["signal_type"]: s for s in store.account_signals(winner)}
+            self.assertEqual(
+                set(signals),
+                {"runs_conference", "next_event_date", "platform", "event_role_review"},
+            )
+            # Duplicate unmerged 'Alpha Assoc' accounts lacked root_domain during crawl, so R1-10 flags review.
+            review_detail = signals["event_role_review"]["detail"]
+            self.assertTrue(any(c["role"] == "host" and c["name"] == "Alpha Assoc" for c in review_detail["candidates"]))
             self.assertEqual(len(store.account_events(winner)), 1)
             self.assertEqual(store.account_signals(loser), [])
             self.assertEqual(store.account_events(loser), [])
