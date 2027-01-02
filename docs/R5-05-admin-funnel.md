@@ -97,3 +97,37 @@ All 5 provisional definitions remain surfaced inside `PENDING_DECISIONS` on `/ov
 | UAT-R505-5 | AC5 | Admin | Inspect **Campaign summary** across active campaigns (including a campaign with `0` sent). | Shows unique members, sent, replies, reply rate (`-` when sent=0), positives, positive rate, bounces, unsubscribed. |
 | UAT-R505-6 | AC6 | Admin | Click CSV export on all 5 tables (`funnel`, `reps`, `campaigns`, `source_overlap`, `currency_totals`), then open `/audit-log`. | Each downloads formula-safe CSV with `Cache-Control: no-store`; `/audit-log` records each export with Admin actor and scope/filters. |
 | UAT-R505-7 | AC3 | Admin | *(Live — blocked)* Sync real HubSpot deal amounts & currencies via R3-05. | Blocked pending live HubSpot authorization; local snapshot verified offline. |
+
+---
+
+## 12. DEF-R505-02 — Overview Crash Fix and Pending Source Review Visibility (`r1-r5-consolidated`)
+
+### Root cause and correction
+- **Defect (`DEF-R505-02`):** `reporting_store.py:133` (`_account_labels_by_breakdown("source")`) queried `source_records` without filtering `account_id IS NOT NULL`, then ran `int(row["account_id"])`, causing HTTP 500 `TypeError` whenever an unlinked review record existed (`CHECK ((account_id IS NULL) = (review_reason IS NOT NULL))`).
+- **Fix:** Added `WHERE r.account_id IS NOT NULL` to the `source_records` leg of `_account_labels_by_breakdown("source")`. Zero schema changes, zero data changes, zero changes to `"No source"` or multi-source overlap semantics.
+
+### Pending source review metric definition
+- **Section title:** `Source records awaiting review` (on `/overview`, Admin-only).
+- **Source table:** `source_records` (reusing the same table backing `crm_store.unlinked_source_count()` and `/review`). Staged run rows in `source_run_rows` (`/source-review`) are **not** summed into this count to avoid double-counting.
+- **Inclusion rules:**
+  - `r.account_id IS NULL` AND `r.review_reason IS NOT NULL`.
+  - Records with `state = 'held'` in `source_review_decisions` remain counted as pending.
+  - Counted per individual source record (`COUNT(*)`), **not** unique potential companies.
+  - **Not** filtered by `start_date` / `end_date` (labeled explicitly as current pending backlog).
+- **Exclusion rules:**
+  - Linked records (`r.account_id IS NOT NULL`).
+  - Records whose matching `source_review_decisions.decision_key = r.source || ':' || r.source_id` has resolved state `'excluded'` or `'linked'` (when `source_review_decisions` table exists).
+- **Source breakdown behavior:**
+  - Grouped by `(r.source, COALESCE(s.name, r.source))` via `LEFT JOIN ingest_sources s ON s.slug = r.source` (falling back to raw `r.source` if `ingest_sources` is absent).
+  - `total` equals `sum(item["pending_count"] for item in by_source)`.
+  - Zero is displayed only when the database confirms zero eligible rows. Query errors are **never** caught or converted to zero.
+- **Known UI distinction / caveat:** `source_records` holds unlinked rows for both `cvent` and `directory`, while `/review` (**Directory review**) displays `source = 'directory'` only; staged Cvent and Directory run reviews live in `/source-review`. Both links are shown transparently on `/overview`.
+
+### Regression test coverage (`tests.test_r505_reporting`, `11/11` passed)
+- Verified on SQLite (`CRM_TEST_POSTGRES_URL` unset): `test_def_r505_02_pending_source_review_and_funnel_isolation` (all linked = `0`, one unlinked = `1`, multi-source breakdown & same-company record counting, `excluded` excluded vs `held` retained, date-filter independence, linking drops `3 -> 2`, funnel/`No source`/multi-source unchanged, Overview & funnel CSV HTTP `200`, Manager `403`), `test_def_r505_02_query_failure_does_not_return_zero` (exceptions propagate), plus all 9 existing R5-05 tests.
+- Adjacent checks: `tests.test_r201_route_permissions` (`8/8`), `tests.test_core_boundary` (`3/3`).
+
+### Remaining verification requirements
+- Execute `/overview`, `POST /overview/export/funnel`, and `SqlReportingStore.pending_review_summary()` against hosted PostgreSQL / Neon with real unlinked `source_records` rows and verify SQL error handling and `source_review_decisions` join performance.
+- Human visual confirmation of the **Source records awaiting review** panel on the Render testing service after push/deploy.
+

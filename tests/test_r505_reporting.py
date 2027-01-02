@@ -440,3 +440,140 @@ class ReportingIntegrationTest(unittest.TestCase):
         source_names = [row[0] for row in csv_rows[1:]]
         self.assertIn("'=BAD()", source_names)
         self.assertNotIn("=BAD()", source_names)
+
+    def test_def_r505_02_pending_source_review_and_funnel_isolation(self):
+        # 1) Baseline: all source_records linked -> pending count is 0.
+        with closing(connect(self.database, read_only=True)) as db:
+            base_summary = SqlReportingStore(db).pending_review_summary()
+            self.assertEqual(base_summary, {"total": 0, "by_source": []})
+
+        # Seed a live account with no source record to confirm "No source" stays intact.
+        with closing(connect(self.database)) as db, transaction(db):
+            db.execute(
+                "INSERT INTO accounts(identity_key, name, domain) VALUES ('nosrc', 'No Source Org', 'nosrc.example.org')"
+            )
+            before_funnel = {r["label"]: r["stage_counts"]["discovered"] for r in SqlReportingStore(db).funnel_rows("source")}
+            self.assertEqual(before_funnel.get("No source"), 1)
+            self.assertEqual(before_funnel.get("cvent"), 1)
+            self.assertEqual(before_funnel.get("directory"), 1)
+
+        # 2) One unlinked review record -> Overview & CSV return 200, pending total = 1.
+        with closing(connect(self.database)) as db, transaction(db):
+            db.execute(
+                "INSERT INTO source_records(source, source_id, source_url, source_file, account_id, review_reason, details_json, raw_json) "
+                "VALUES ('cvent', 'unlinked-c1', 'https://web.cvent.com/event/u1', 'f', NULL, 'Missing domain', '{\"event_name\":\"Alpha Expo\"}', '{}')"
+            )
+        admin, csrf = self._login("admin")
+        resp1 = admin.get("/overview")
+        self.assertEqual(resp1.status_code, 200)
+        html1 = resp1.get_data(as_text=True)
+        self.assertIn("Source records awaiting review", html1)
+        self.assertIn("These records require review before they can be linked to CRM companies.", html1)
+        self.assertIn("Cvent", html1)
+        self.assertIn('href="/review"', html1)
+
+        f_csv = admin.post("/overview/export/funnel", data={"breakdown": "source"}, headers={"X-CSRF-Token": csrf})
+        self.assertEqual(f_csv.status_code, 200)
+        csv_rows = list(csv.reader(io.StringIO(f_csv.get_data(as_text=True))))
+        by_label = {row[0]: row for row in csv_rows[1:]}
+        self.assertEqual(int(by_label["No source"][1]), 1)
+        self.assertEqual(int(by_label["cvent"][1]), 1)
+        self.assertEqual(int(by_label["directory"][1]), 1)
+
+        # 3) Multiple pending records across sources + two records referencing same potential company
+        # 4) Plus one excluded/dismissed decision matching source_review_decisions (must NOT count as pending).
+        with closing(connect(self.database)) as db, transaction(db):
+            admin_id = self.users["admin"]
+            db.execute(
+                "INSERT INTO source_records(source, source_id, source_url, source_file, account_id, review_reason, details_json, raw_json) "
+                "VALUES ('cvent', 'unlinked-c2', 'https://web.cvent.com/event/u2', 'f', NULL, 'Needs review', '{\"event_name\":\"Alpha Expo 2\",\"organizer_company\":\"Same Co\"}', '{}')"
+            )
+            db.execute(
+                "INSERT INTO source_records(source, source_id, source_url, source_file, account_id, review_reason, details_json, raw_json) "
+                "VALUES ('directory', 'unlinked-d1', 'https://dir.example/u1', 'f', NULL, 'Shared domain', '{\"name\":\"Same Co\"}', '{}')"
+            )
+            db.execute(
+                "INSERT INTO source_records(source, source_id, source_url, source_file, account_id, review_reason, details_json, raw_json) "
+                "VALUES ('cvent', 'excluded-c3', 'https://web.cvent.com/event/ex3', 'f', NULL, 'Rejected duplicate', '{}', '{}')"
+            )
+            run_id = db.execute(
+                "INSERT INTO source_runs(source_slug, input_name, trigger, state, queued_at) "
+                "VALUES ('cvent', 'f', 'manual', 'partial', '2026-12-01T00:00:00+00:00')"
+            ).lastrowid
+            db.execute(
+                "INSERT INTO source_run_rows(run_id, row_number, payload_json, result, detail, deleted_at) "
+                "VALUES (?, 1, '{\"source_id\":\"excluded-c3\"}', 'review', 'Rejected', '2026-12-02T00:00:00+00:00')",
+                (run_id,),
+            )
+            db.execute(
+                "INSERT INTO source_review_decisions(decision_key, run_id, row_number, state, reason, evidence_url, account_id, actor_id, decided_at) "
+                "VALUES ('cvent:excluded-c3', ?, 1, 'excluded', 'Not relevant', '', NULL, ?, '2026-12-02T00:00:00+00:00')",
+                (run_id, admin_id),
+            )
+
+        with closing(connect(self.database, read_only=True)) as db:
+            raw_null_count = db.execute("SELECT COUNT(*) FROM source_records WHERE account_id IS NULL").fetchone()[0]
+            self.assertEqual(raw_null_count, 4)  # 3 pending + 1 excluded in source_review_decisions
+            summary = SqlReportingStore(db).pending_review_summary()
+            self.assertEqual(summary["total"], 3)
+            self.assertEqual(
+                [(r["source_slug"], r["source_name"], r["pending_count"]) for r in summary["by_source"]],
+                [("cvent", "Cvent", 2), ("directory", "Directory of Associations", 1)],
+            )
+            self.assertEqual(summary["total"], sum(r["pending_count"] for r in summary["by_source"]))
+            # Existing funnel counts remain untouched by pending records (and multi-source shared account intact).
+            after_funnel = {r["label"]: r["stage_counts"]["discovered"] for r in SqlReportingStore(db).funnel_rows("source")}
+            self.assertEqual(after_funnel, before_funnel)
+            overlap = {r["source_name"]: r["accounts"] for r in SqlReportingStore(db).source_overlap_rows()}
+            self.assertEqual(overlap["cvent"], 1)
+            self.assertEqual(overlap["directory"], 1)
+
+        # Also verify 'held' decision stays pending while 'excluded' does not.
+        with closing(connect(self.database)) as db, transaction(db):
+            admin_id = self.users["admin"]
+            run_id = db.execute("SELECT id FROM source_runs WHERE source_slug = 'cvent' LIMIT 1").fetchone()[0]
+            db.execute(
+                "INSERT INTO source_run_rows(run_id, row_number, payload_json, result, detail) "
+                "VALUES (?, 2, '{\"source_id\":\"unlinked-c2\"}', 'review', 'Held for research')",
+                (run_id,),
+            )
+            db.execute(
+                "INSERT INTO source_review_decisions(decision_key, run_id, row_number, state, reason, evidence_url, account_id, actor_id, decided_at) "
+                "VALUES ('cvent:unlinked-c2', ?, 2, 'held', 'Researching organizer', '', NULL, ?, '2026-12-02T00:00:00+00:00')",
+                (run_id, admin_id),
+            )
+            self.assertEqual(SqlReportingStore(db).pending_review_summary()["total"], 3)
+
+        # Future date filter does NOT zero out current pending review backlog.
+        resp_future = admin.get("/overview?start_date=2030-01-01&end_date=2030-01-31")
+        self.assertEqual(resp_future.status_code, 200)
+        html_future = resp_future.get_data(as_text=True)
+        self.assertIn("Total pending records", html_future)
+        self.assertIn("Directory of Associations", html_future)
+        self.assertIn("3", html_future)
+
+        # 5) Link one pending record -> pending count drops from 3 to 2 immediately.
+        with closing(connect(self.database)) as db, transaction(db):
+            db.execute(
+                "UPDATE source_records SET account_id = ?, review_reason = NULL WHERE source = 'directory' AND source_id = 'unlinked-d1'",
+                (self.acc_shared,),
+            )
+            updated_summary = SqlReportingStore(db).pending_review_summary()
+            self.assertEqual(updated_summary["total"], 2)
+            self.assertEqual(
+                [(r["source_slug"], r["pending_count"]) for r in updated_summary["by_source"]],
+                [("cvent", 2)],
+            )
+
+        # Non-admin RBAC unchanged.
+        manager, _ = self._login("manager")
+        self.assertEqual(manager.get("/overview").status_code, 403)
+
+    def test_def_r505_02_query_failure_does_not_return_zero(self):
+        from unittest.mock import MagicMock
+
+        broken_db = MagicMock()
+        broken_db.dialect = "sqlite"
+        broken_db.execute.side_effect = RuntimeError("simulated database failure")
+        with self.assertRaisesRegex(RuntimeError, "simulated database failure"):
+            SqlReportingStore(broken_db).pending_review_summary()

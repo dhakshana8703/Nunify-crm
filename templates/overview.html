@@ -273,6 +273,28 @@
     </div>
   </section>
 
+  <section class="source-panel workflow-panel" aria-labelledby="overview-review-backlog-heading">
+    <header class="panel-header"><h2 id="overview-review-backlog-heading">Source records awaiting review</h2></header>
+    <div class="workflow-panel-body">
+      <p>These records require review before they can be linked to CRM companies. Current pending backlog (not filtered by the date range above). Counts represent individual source records, not unique companies.</p>
+      <dl class="assignment-details">
+        <div><dt>Total pending records</dt><dd>{{ pending_review.total }}</dd></div>
+        {% for item in pending_review.by_source %}
+          <div><dt>{{ item.source_name }}</dt><dd>{{ item.pending_count }}</dd></div>
+        {% endfor %}
+      </dl>
+      {% if pending_review.total == 0 %}
+        <p>Zero eligible pending source records confirmed.</p>
+      {% endif %}
+      <p>
+        <a class="text-link" href="{{ url_for('review') }}">Open Directory review</a>
+        -
+        <a class="text-link" href="{{ url_for('source_review.index') }}">Open Source review</a>
+      </p>
+      <p><small>Directory review lists unlinked Directory records; staged Cvent and Directory run reviews are managed in Source review.</small></p>
+    </div>
+  </section>
+
   <section class="source-panel workflow-panel" aria-labelledby="overview-pending-heading">
     <header class="panel-header"><h2 id="overview-pending-heading">Pending product decisions</h2></header>
     <div class="workflow-panel-body">

@@ -202,6 +202,7 @@ def overview():
         currency_rows=store.deal_currency_rows(start_date=start_date, end_date=end_date),
         campaigns=store.campaign_member_summary(start_date=start_date, end_date=end_date),
         sources=store.source_overlap_rows(start_date=start_date, end_date=end_date),
+        pending_review=store.pending_review_summary(),
         source_overlap_notice=SOURCE_OVERLAP_NOTICE,
         pending_decisions=PENDING_DECISIONS,
         format_decimal=format_decimal,

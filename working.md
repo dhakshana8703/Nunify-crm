@@ -181,4 +181,16 @@
   - **Still held / unresolved (Task 4 Stakeholder Decision Register):** `A-9` (`DEF-R405-01` stage exclusions), R4-08 `D1`/`D2`/`D6`/`D7`, R5-04 timing anchor, R5-05 `PENDING_DECISIONS` (5), R5-06 §5 rules (7), `B-6` single-URL Cvent extractor priority, `E-3` `payload_json` sufficiency for non-HTML imports.
   - **Deferred (not executed):** PostgreSQL/Neon branch verification, live cron, live Apollo/HubSpot/Cvent/Directory/SMTP, production deploy, and human UAT sign-off.
 
+---
+
+## DEF-R505-02 Fix & Pending Source Review Visibility (`r1-r5-consolidated`)
+
+- **Date:** 2027-01-03 (IST)
+- **Branch:** `r1-r5-consolidated` (branched at `e4625c0`; `r1-r2-audit-fixes` remains untouched at `e4625c0`).
+- **Root cause:** `reporting_store.py:133` called `int(row["account_id"])` on nullable `source_records.account_id` rows without filtering `WHERE r.account_id IS NOT NULL`, crashing `/overview` on Render when unlinked review rows existed.
+- **Changes:** Added `WHERE r.account_id IS NOT NULL` in `_account_labels_by_breakdown("source")`, added `SqlReportingStore.pending_review_summary()` (reusing `source_records` + `ingest_sources` names, excluding `source_review_decisions` `state IN ('excluded', 'linked')`, keeping `'held'`, never swallowing SQL errors, date-filter independent), rendered **Source records awaiting review** in `templates/overview.html` (with links to `/review` and `/source-review`), updated `docs/R5-05-admin-funnel.md` §12, and added regression tests in `tests/test_r505_reporting.py`.
+- **Verified offline (SQLite only):** `test_r505_reporting` **`11/11`**, `test_r201_route_permissions` **`8/8`**, `test_core_boundary` **`3/3`**.
+- **Not yet executed:** Hosted PostgreSQL/Neon verification and push to `github/r1-r5-consolidated` (paused awaiting Render database isolation confirmation).
+
+
 

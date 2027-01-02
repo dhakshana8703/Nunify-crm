@@ -4,6 +4,7 @@ from collections import defaultdict
 from decimal import Decimal
 
 from credit_reporting_store import credit_sum_function
+from crm_store import table_exists
 from crm_core.reporting import (
     FUNNEL_STAGES,
     aggregate_deal_values,
@@ -125,9 +126,12 @@ class SqlReportingStore:
         live_ids = {int(row["id"]) for row in live_rows}
         if breakdown == "source":
             src_rows = self.connection.execute("""
-                SELECT r.account_id, r.source AS label FROM source_records r
+                SELECT r.account_id, r.source AS label
+                FROM source_records r
+                WHERE r.account_id IS NOT NULL
                 UNION
-                SELECT e.account_id, e.source_slug AS label FROM imported_source_evidence e
+                SELECT e.account_id, e.source_slug AS label
+                FROM imported_source_evidence e
             """).fetchall()
             for row in src_rows:
                 aid = int(row["account_id"])
@@ -422,6 +426,53 @@ class SqlReportingStore:
             item["positive_rate"] = safe_ratio(int(item["positives"]), sent)
             result.append(item)
         return result
+
+    def pending_review_summary(self):
+        """Return current eligible unlinked source_records backlog (never catches SQL errors)."""
+        excluded_clause = ""
+        if table_exists(self.connection, "source_review_decisions"):
+            excluded_clause = """
+              AND NOT EXISTS (
+                  SELECT 1 FROM source_review_decisions d
+                  WHERE d.decision_key = r.source || ':' || r.source_id
+                    AND d.state IN ('excluded', 'linked')
+              )"""
+        if table_exists(self.connection, "ingest_sources"):
+            sql = f"""
+                SELECT r.source AS source_slug,
+                       COALESCE(s.name, r.source) AS source_name,
+                       COUNT(*) AS pending_count
+                FROM source_records r
+                LEFT JOIN ingest_sources s ON s.slug = r.source
+                WHERE r.account_id IS NULL
+                  AND r.review_reason IS NOT NULL{excluded_clause}
+                GROUP BY r.source, COALESCE(s.name, r.source)
+                ORDER BY COALESCE(s.name, r.source), r.source
+            """
+        else:
+            sql = f"""
+                SELECT r.source AS source_slug,
+                       r.source AS source_name,
+                       COUNT(*) AS pending_count
+                FROM source_records r
+                WHERE r.account_id IS NULL
+                  AND r.review_reason IS NOT NULL{excluded_clause}
+                GROUP BY r.source
+                ORDER BY r.source
+            """
+        rows = self.connection.execute(sql).fetchall()
+        by_source = [
+            {
+                "source_slug": row["source_slug"],
+                "source_name": row["source_name"],
+                "pending_count": int(row["pending_count"]),
+            }
+            for row in rows
+        ]
+        return {
+            "total": sum(item["pending_count"] for item in by_source),
+            "by_source": by_source,
+        }
 
     def audit(self, actor_id, action, details, observed):
         audit(self.connection, actor_id, None, action, details, observed)
