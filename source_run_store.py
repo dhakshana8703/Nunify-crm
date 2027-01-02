@@ -183,8 +183,7 @@ def _migrate_health_zero_records(connection):
         constraints = connection.execute("""
             SELECT c.conname, pg_get_constraintdef(c.oid) AS def
             FROM pg_constraint c
-            JOIN pg_class t ON t.oid = c.conrelid
-            WHERE t.relname = 'source_health_events' AND c.contype = 'c'
+            WHERE c.conrelid = to_regclass('source_health_events') AND c.contype = 'c'
         """).fetchall()
         if any("zero_records" in (row[1] or "") for row in constraints):
             return

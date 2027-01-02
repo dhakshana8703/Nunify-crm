@@ -546,14 +546,20 @@ def save_suppression_rule(connection, kind, value, reason, actor_id, observed_at
     return rule_id
 
 
+def _people_outreach_select(connection, prefix=""):
+    has_col = "outreach_status" in {row[1] for row in connection.execute("PRAGMA table_info(people)")}
+    return f"{prefix}outreach_status" if has_col else "NULL AS outreach_status"
+
+
 def pause_restricted_campaign_members(connection, observed_at, *, actor_id=None, person_id=None):
     if not connection.execute("PRAGMA table_info(campaign_members)").fetchone():
         return
     parameters = () if person_id is None else (person_id,)
     person_filter = "" if person_id is None else " AND p.id = ?"
-    members = connection.execute("""
+    outreach_col = _people_outreach_select(connection, "p.")
+    members = connection.execute(f"""
         SELECT m.id, m.campaign_id, p.id AS person_id, p.account_id, p.email,
-               p.status, p.outreach_status, p.do_not_contact, a.domain
+               p.status, {outreach_col}, p.do_not_contact, a.domain
         FROM campaign_members m JOIN people p ON p.id = m.person_id
         JOIN accounts a ON a.id = p.account_id
         WHERE m.status = 'active'
@@ -596,8 +602,9 @@ def suppression_reason(connection, account_id, person_id=None, *, candidate_emai
         return None
     if account["deleted_at"]:
         return "Company deleted"
+    outreach_col = _people_outreach_select(connection)
     person = connection.execute(
-        "SELECT email, status, outreach_status, do_not_contact, deleted_at FROM people WHERE id = ? AND account_id = ?",
+        f"SELECT email, status, {outreach_col}, do_not_contact, deleted_at FROM people WHERE id = ? AND account_id = ?",
         (person_id, account_id),
     ).fetchone() if person_id is not None else None
     if person and person["deleted_at"]:

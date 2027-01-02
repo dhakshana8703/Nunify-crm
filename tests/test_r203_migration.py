@@ -170,6 +170,7 @@ class ActivityProvenanceTests(unittest.TestCase):
                 return db.execute(statement, *params)
 
             failing_db = MagicMock(wraps=db)
+            failing_db.dialect = getattr(db, "dialect", "sqlite")
             failing_db.execute.side_effect = fail_backfill
             failing_db.__enter__.side_effect = db.__enter__
             failing_db.__exit__.side_effect = db.__exit__

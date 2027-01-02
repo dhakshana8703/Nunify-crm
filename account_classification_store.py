@@ -287,7 +287,7 @@ class SqlAccountClassificationStore:
     def pending_review(self, *, include_suppressed=False):
         where = _active_accounts_filter(self.connection, "a")
         sup_cols = {row[1] for row in self.connection.execute("PRAGMA table_info(accounts)")}
-        sup_clause = " AND COALESCE(a.suppressed, 0) = 0" if (not include_suppressed and "suppressed" in sup_cols) else ""
+        sup_clause = " AND NOT COALESCE(a.suppressed, FALSE)" if (not include_suppressed and "suppressed" in sup_cols) else ""
         rows = self.connection.execute(f"""
             SELECT a.id, a.name, a.domain, a.organization_type,
                    a.type_rule, a.type_confidence, a.type_review_status, a.apollo_industry
