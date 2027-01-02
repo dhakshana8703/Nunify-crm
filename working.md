@@ -58,3 +58,47 @@
 - **v2 pre-freeze verification:** `test_r1_review_and_scheduler_fixes` (`3/3`), `test_source_scheduling` (`6/6`), `test_r1_goal_completion` (`7/7`), `test_r1_batch2_batch3` (`5/5`), `test_r201_route_permissions` (`8/8`), `test_core_boundary` (`3/3`) = **`32/32` OK (`0` failures, `0` errors)**.
 - **Prior adjacent suite (`task-3181`):** `test_r1_batch1_integrations` (`5/5`), `test_r102_merge` + `test_r102_normalization` (`12/12`), `test_sources` (SQLite subset passed, 25 PG skipped).
 - **External / unrun:** PostgreSQL 17/Neon automated tests (`CRM_TEST_POSTGRES_URL` unset), live Apollo, live HubSpot, live sequencer stop delivery, live SMTP Admin emails, live Cvent/Directory scraping, and historical data backfills.
+
+---
+
+## Final R4 Offline Development Checkpoint (`r4-completion-demo`)
+
+- **Date:** 2027-01-02 (IST)
+- **Workspace / Branch:** `instance/r4-completion-demo` (`r4-completion-demo`)
+- **Final code commit:** `e05e940` (`e05e940e1c431d7330587bdf54725f4760bb3837`)
+- **Commit chain:** `7c85c36` (global scoring ON/OFF baseline) -> `3c2d1cc` (R4-05 Contact discovery badge & filter) -> `bcab0ae` (R4-08 offline fixture collector, preview-first policy, R4-03 crawl chaining, full-refresh mode) -> `e05e940` (R4-08 Admin delay controls, checkpoint/listing visibility, integration tests)
+- **Scope note:** Offline development only; R5 not started; no manual demo server running (port `5099` stopped, R4-05 demo fixtures/scripts preserved in conversation scratch). Sibling worktrees untouched.
+
+### Verified 8-Module Regression Suite at `e05e940` (`task-4079`)
+- **Command:** `PYTHONPATH=.;tests python -B -m unittest tests.test_r408_collector_integration tests.test_r408_directory_collector_batch1 tests.test_r201_route_permissions tests.test_core_boundary tests.test_scraper_ingest tests.test_r4_02_directory tests.test_sources tests.test_global_scoring_policy -v`
+- **Result:** `Ran 109 tests in 184.716s — OK (skipped=38)` (`SUITE_EXIT=0`, **`71` passed, `0` failed, `0` errors, `38` skipped**).
+- **Per-module results (SQLite + pure core):**
+  - `tests.test_r408_collector_integration`: `6` passed
+  - `tests.test_r408_directory_collector_batch1`: `5` passed
+  - `tests.test_r201_route_permissions`: `8` passed
+  - `tests.test_core_boundary`: `3` passed
+  - `tests.test_scraper_ingest`: `4` passed
+  - `tests.test_r4_02_directory`: `13` passed, `13` PostgreSQL skipped
+  - `tests.test_sources`: `25` passed, `25` PostgreSQL skipped
+  - `tests.test_global_scoring_policy`: `7` passed
+- **PostgreSQL skipped (`38` total, `CRM_TEST_POSTGRES_URL` unset):**
+  - `13` skipped: `Set CRM_TEST_POSTGRES_URL to run R4-02 PostgreSQL tests.`
+  - `25` skipped: `Set CRM_TEST_POSTGRES_URL to run file-upload PostgreSQL regression checks.`
+- **Regressions:** None. The earlier `task-4012` failure in `test_automatic_promotion_chains_r403_crawl_and_respects_scoring_toggle` is resolved at `e05e940`. No code changes were required during this checkpoint.
+
+### Outstanding Stakeholder Decisions (Unresolved)
+- **`D1` — Directory access gate:** Approved service email/session mechanism for `directoryofassociations.com`'s email gate (`results_gate_submit=1`), or keep live collection paused (do not ship fabricated emails).
+- **`D2` — Directory `"recently updated"` endpoint:** Separate authorization for a read-only live-site check to confirm whether a recently-updated endpoint exists (plus current HTML layout).
+- **`D6` — Admin health alert email delivery:** Outbound SMTP email helper/delivery mechanism and send timing (plus in-app badge timing) for `zero_records` / `low_yield` alerts.
+- **`D7` — Formal `gone` rule sign-off:** Confirm `missing_runs` increments strictly on 3 consecutive completed full refreshes (never incremental/partial/failed) and marks `source_listing_state.status = 'gone'` without deleting CRM accounts.
+
+### Pending Authorized Live Integration Verification
+- Disposable PostgreSQL / Neon branch run for the `38` skipped PG tests (and broader PG regressions).
+- Authorized live Apollo verification (keeping free people searches separate from paid contact unlocks).
+- Authorized live Directory of Associations collection (blocked on `D1` and `D2`).
+- Authorized live HubSpot, sequencer stop delivery, SMTP Admin email alerts (`D6`), and hosted worker checks.
+
+### Pending Branch Integration & Consolidated Human UAT
+- Branch integration decision between `crm-test` (`d2b39eb`) and `r4-completion-demo` (`e05e940`) — no merge, push, or deploy performed.
+- Optional cleanup of 2 pre-existing R1-10 assertion mismatches outside R4-08 scope (`tests/test_r403_crawl_workflow_integration.py:228`, `tests/test_r403_persistence_and_facts.py:313`).
+- Consolidated R4 human UAT across all R4 modules (reusing preserved R4-05 demo assets alongside R4-08 offline fixture runs).
